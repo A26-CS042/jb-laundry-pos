@@ -1,0 +1,212 @@
+// Prisma Schema untuk JB Laundry - POS & Rekap Kas Otomatis MVP
+// Capstone Project A26-CS042 (Dicoding - GoTo Asah 2026)
+// Arsitektur: Decoupled PostgreSQL Relational Schema + AI Service Logs
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -------------------------------------------------------------
+// ENUMS
+// -------------------------------------------------------------
+
+enum UserRole {
+  OWNER
+  STAFF
+}
+
+enum ServiceCategory {
+  KILOAN
+  SATUAN
+}
+
+enum PackageType {
+  REGULER
+  EXPRESS
+  KILAT
+  SATUAN
+}
+
+enum ServiceUnit {
+  KG
+  PCS
+}
+
+enum OrderSource {
+  WALK_IN
+  WHATSAPP
+}
+
+enum OrderStatus {
+  RECEIVED
+  PROCESSING
+  READY
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+}
+
+enum PaymentMethod {
+  CASH
+  QRIS
+  BCA_TRANSFER
+}
+
+// -------------------------------------------------------------
+// MODELS (5 TABEL UTAMA + RIWAYAT HASIL GEN AI)
+// -------------------------------------------------------------
+
+/// Tabel 1: Pengguna (Owner & Staf Kasir)
+model User {
+  id            String   @id @default(uuid())
+  name          String   @db.VarChar(100)
+  email         String   @unique @db.VarChar(150)
+  password_hash String   @db.VarChar(255)
+  role          UserRole @default(STAFF)
+  is_active     Boolean  @default(true)
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  // Relasi
+  orders       Order[]        @relation("UserCreatedOrders")
+  transactions Transaction[]  @relation("UserRecordedTransactions")
+  ai_logs      AiParsingLog[] @relation("UserRequestedAiLogs")
+
+  @@map("users")
+}
+
+/// Tabel 2: Katalog Layanan Resmi JB Laundry
+model Service {
+  id                     String          @id @default(uuid())
+  code                   String          @unique @db.VarChar(20) // Contoh: CKR, CKE, CKK, SPR, SPT
+  name                   String          @db.VarChar(100)
+  category               ServiceCategory
+  package_type           PackageType
+  unit                   ServiceUnit
+  price                  Int // Rupiah (integer)
+  default_duration_hours Int // Durasi estimasi dasar pengerjaan dalam jam
+  is_active              Boolean         @default(true)
+  created_at             DateTime        @default(now())
+  updated_at             DateTime        @updatedAt
+
+  // Relasi
+  orders Order[]
+
+  @@map("services")
+}
+
+/// Tabel 3: Pesanan Laundry Kasir
+model Order {
+  id             String      @id @default(uuid())
+  order_code     String      @unique @db.VarChar(30) // Contoh: JBL-20261116-001
+  customer_name  String      @db.VarChar(100)
+  customer_phone String      @db.VarChar(25) // Digunakan untuk nota digital via wa.me/
+  pickup_address String?     @db.Text
+  order_source   OrderSource @default(WALK_IN)
+
+  service_id String
+  service    Service @relation(fields: [service_id], references: [id])
+
+  weight_kg    Decimal? @db.Decimal(5, 2) // Digunakan untuk paket kiloan (> 0)
+  quantity     Int? // Digunakan untuk paket satuan (>= 1)
+  item_details Json? // Rincian multi-item jika satuan
+  total_price  Int // Total tagihan dalam rupiah
+
+  // Integrasi Hasil Model Data Science (Turnaround Time Prediction)
+  estimated_completion_at DateTime? // Target MAE < 4 jam dari DS
+
+  // Integrasi Hasil Gen AI Service (WhatsApp Parser NER & Intent)
+  raw_whatsapp_text     String? @db.Text
+  ai_intent_result      String? @db.VarChar(50)
+  ai_extracted_metadata Json? // Menyimpan entities, confidence, intent
+
+  order_status   OrderStatus   @default(RECEIVED)
+  payment_status PaymentStatus @default(UNPAID)
+  notes          String?       @db.Text
+
+  created_by String
+  creator    User   @relation("UserCreatedOrders", fields: [created_by], references: [id])
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  // Relasi
+  transactions Transaction[]
+  ai_logs      AiParsingLog[]
+
+  @@map("orders")
+}
+
+/// Tabel 4: Transaksi Pembayaran Kasir
+model Transaction {
+  id       String @id @default(uuid())
+  order_id String
+  order    Order  @relation(fields: [order_id], references: [id], onDelete: Cascade)
+
+  daily_recap_id String?
+  daily_recap    DailyCashRecap? @relation(fields: [daily_recap_id], references: [id], onDelete: SetNull)
+
+  payment_method PaymentMethod // CASH | QRIS | BCA_TRANSFER
+  amount         Int // Jumlah uang yang dibayar dalam rupiah
+  paid_at        DateTime      @default(now())
+
+  recorded_by String
+  recorder    User   @relation("UserRecordedTransactions", fields: [recorded_by], references: [id])
+
+  notes      String?  @db.Text
+  created_at DateTime @default(now())
+
+  @@map("transactions")
+}
+
+/// Tabel 5: Rekapitulasi Kas Harian Otomatis
+model DailyCashRecap {
+  id                 String   @id @default(uuid())
+  recap_date         DateTime @unique @db.Date
+  total_orders       Int      @default(0)
+  total_cash         Int      @default(0) // Total pendapatan Cash
+  total_qris         Int      @default(0) // Total pendapatan QRIS
+  total_bca_transfer Int      @default(0) // Total pendapatan Transfer BCA
+  total_revenue      Int      @default(0) // Akumulasi kas masuk
+
+  // Integrasi Hasil Model Data Science (Demand Prediction)
+  predicted_demand_next_day Float? // Prediksi perkiraan beban order/berat besok hari
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  // Relasi
+  transactions Transaction[]
+
+  @@map("daily_cash_recap")
+}
+
+/// Tabel 6: Riwayat Hasil Layanan Gen AI (WhatsApp Parsing Logs)
+/// Memenuhi rubrik: Riwayat hasil layanan Gen AI tersimpan secara persisten di database
+model AiParsingLog {
+  id                 String  @id @default(uuid())
+  raw_chat_text      String  @db.Text
+  detected_intent    String  @db.VarChar(50)
+  confidence_score   Float?
+  extracted_entities Json // entities: customer_name, service_name, weight, pickup_address, notes
+  is_fallback        Boolean @default(false)
+
+  order_id String?
+  order    Order?  @relation(fields: [order_id], references: [id], onDelete: SetNull)
+
+  requested_by String?
+  user         User?   @relation("UserRequestedAiLogs", fields: [requested_by], references: [id], onDelete: SetNull)
+
+  created_at DateTime @default(now())
+
+  @@map("ai_parsing_logs")
+}

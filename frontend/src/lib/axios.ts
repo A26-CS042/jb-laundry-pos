@@ -7,11 +7,11 @@
  * yang bertindak sebagai Backend Gateway.
  */
 
-import axios from 'axios';
+import axios, { AxiosInstance, InternalAxiosRequestConfig, AxiosResponse, AxiosError } from 'axios';
 
-const apiBaseUrl = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
+const apiBaseUrl: string = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000/api/v1';
 
-const apiClient = axios.create({
+export const apiClient: AxiosInstance = axios.create({
   baseURL: apiBaseUrl,
   timeout: 10000,
   headers: {
@@ -20,22 +20,20 @@ const apiClient = axios.create({
   },
 });
 
-// Interceptor Request: Sisipkan token autentikasi jika ada
 apiClient.interceptors.request.use(
-  (config) => {
+  (config: InternalAxiosRequestConfig) => {
     const token = localStorage.getItem('token');
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
     return config;
   },
-  (error) => Promise.reject(error)
+  (error: unknown) => Promise.reject(error)
 );
 
-// Interceptor Response: Standarisasi penanganan error
 apiClient.interceptors.response.use(
-  (response) => response.data,
-  (error) => {
+  (response: AxiosResponse) => response.data,
+  (error: AxiosError<{ message?: string; status?: string; errors?: unknown }>) => {
     const customError = {
       message: error.response?.data?.message || 'Terjadi gangguan koneksi ke server backend.',
       status: error.response?.data?.status || 'error',

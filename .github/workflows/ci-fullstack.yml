@@ -13,7 +13,7 @@ on:
 
 jobs:
   backend-validation:
-    name: Backend Validation (Prisma & Express)
+    name: Backend Validation (Prisma & TypeScript)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Source Code
@@ -44,16 +44,24 @@ jobs:
         env:
           DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/jb_laundry_test?schema=public"
 
+      - name: Typecheck Backend (tsc)
+        working-directory: backend
+        run: npm run typecheck
+
+      - name: Build Backend (tsc)
+        working-directory: backend
+        run: npm run build
+
       - name: Verify Express App Module Integrity
         working-directory: backend
-        run: node -e "require('./src/app'); console.log('[SUCCESS] Express application loaded cleanly.');"
+        run: node -e "require('./dist/app'); console.log('[SUCCESS] Express application loaded cleanly.');"
         env:
           PORT: 5000
           NODE_ENV: test
           DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/jb_laundry_test?schema=public"
 
   frontend-build:
-    name: Frontend Build Verification (Vite React)
+    name: Frontend Build Verification (Vite React TypeScript)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Source Code
@@ -67,6 +75,10 @@ jobs:
       - name: Install Frontend Dependencies
         working-directory: frontend
         run: npm install
+
+      - name: Typecheck Frontend (tsc)
+        working-directory: frontend
+        run: npm run typecheck
 
       - name: Execute Vite Production Build
         working-directory: frontend

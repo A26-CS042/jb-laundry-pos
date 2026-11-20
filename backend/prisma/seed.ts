@@ -1,5 +1,5 @@
 /**
- * Prisma Database Seed Script
+ * Prisma Database Seed Script (TypeScript)
  * Proyek Capstone: A26-CS042 - JB Laundry POS & Rekap Kas Otomatis MVP
  * 
  * Mengisi data awal:
@@ -7,13 +7,13 @@
  * 2. Katalog Tarif Resmi JB Laundry (Kiloan & Satuan)
  */
 
-const { PrismaClient } = require('@prisma/client');
-const bcrypt = require('bcryptjs');
+import { PrismaClient, ServiceCategory, PackageType, ServiceUnit } from '@prisma/client';
+import bcrypt from 'bcryptjs';
 
 const prisma = new PrismaClient();
 
-async function main() {
-  console.log('--- Memulai Seeding Basis Data JB Laundry ---');
+async function main(): Promise<void> {
+  console.log('[INFO] Memulai Seeding Basis Data JB Laundry');
 
   // 1. Seed Pengguna (Users)
   const salt = await bcrypt.genSalt(10);
@@ -43,10 +43,18 @@ async function main() {
     },
   });
 
-  console.log(`[Users] Akun siap: Owner (${owner.name}) & Staf (${staff.name})`);
+  console.log(`[INFO] [Users] Akun siap: Owner (${owner.name}) & Staf (${staff.name})`);
 
   // 2. Seed Katalog Layanan Resmi JB Laundry (Services)
-  const servicesData = [
+  const servicesData: Array<{
+    code: string;
+    name: string;
+    category: ServiceCategory;
+    package_type: PackageType;
+    unit: ServiceUnit;
+    price: number;
+    default_duration_hours: number;
+  }> = [
     {
       code: 'CKR',
       name: 'Cuci Komplit Reguler (Cuci, Kering, Setrika)',
@@ -129,13 +137,13 @@ async function main() {
     });
   }
 
-  console.log(`[Services] ${servicesData.length} katalog layanan resmi berhasil di-seed`);
-  console.log('--- Seeding Basis Data Selesai Sukses ---');
+  console.log(`[INFO] [Services] ${servicesData.length} katalog layanan resmi berhasil di-seed`);
+  console.log('[SUCCESS] Seeding Basis Data Selesai Sukses');
 }
 
 main()
-  .catch((e) => {
-    console.error('Terjadi error saat menjalankan seed:', e);
+  .catch((e: unknown) => {
+    console.error('[ERROR] Terjadi error saat menjalankan seed:', e);
     process.exit(1);
   })
   .finally(async () => {

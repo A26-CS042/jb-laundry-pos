@@ -1,15 +1,11 @@
 /**
  * Skema Validasi Joi untuk Transaksi Pembayaran Kasir & Rekap Kas
  * Proyek Capstone: A26-CS042 - JB Laundry POS
- * 
- * Aturan Pembayaran:
- * - payment_method wajib berupa: CASH, QRIS, atau BCA_TRANSFER.
- * - amount harus berupa bilangan bulat positif.
  */
 
-const Joi = require('joi');
+import Joi from 'joi';
 
-const createTransaction = Joi.object({
+export const createTransaction = Joi.object({
   order_id: Joi.string().uuid().required().messages({
     'string.empty': 'ID pesanan tidak boleh kosong.',
     'string.guid': 'Format ID pesanan harus berupa UUID yang valid.',
@@ -34,14 +30,14 @@ const createTransaction = Joi.object({
   }),
 });
 
-const generateDailyRecap = Joi.object({
+export const generateDailyRecap = Joi.object({
   recap_date: Joi.date().iso().required().messages({
     'date.base': 'Format tanggal rekap harus berupa format tanggal ISO yang valid (YYYY-MM-DD).',
     'any.required': 'Tanggal rekapitulasi kas harian wajib ditentukan.',
   }),
 });
 
-module.exports = {
+export default {
   createTransaction,
   generateDailyRecap,
 };

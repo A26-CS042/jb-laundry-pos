@@ -1,7 +1,11 @@
 import React from 'react';
 import { cn } from '../../lib/utils';
 
-export const Input = React.forwardRef(
+export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> {
+  error?: string;
+}
+
+export const Input = React.forwardRef<HTMLInputElement, InputProps>(
   ({ className, type = 'text', error, ...props }, ref) => {
     return (
       <div className="w-full">
@@ -22,3 +26,4 @@ export const Input = React.forwardRef(
 );
 
 Input.displayName = 'Input';
+export default Input;

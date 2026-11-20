@@ -3,20 +3,20 @@
  * Menangani routing dengan konvensi URL baku /api/v1/<resource>
  */
 
-const express = require('express');
-const router = express.Router();
+import { Router, Request, Response, NextFunction } from 'express';
+import validate from '../../middlewares/validate.middleware';
+import { parseWhatsAppChat } from '../../validations/order.validation';
+import aiDsClient from '../../services/aiDsClient.service';
+import { success } from '../../utils/response';
+import prisma from '../../config/prisma';
 
-const validate = require('../../middlewares/validate.middleware');
-const { parseWhatsAppChat } = require('../../validations/order.validation');
-const aiDsClient = require('../../services/aiDsClient.service');
-const { success, processing } = require('../../utils/response');
-const prisma = require('../../config/prisma');
+export const router: Router = Router();
 
 /**
  * GET /api/v1/health
  * Health check endpoint untuk memverifikasi kesiapan gateway backend
  */
-router.get('/health', async (req, res) => {
+router.get('/health', (_req: Request, res: Response): Response => {
   return success(res, {
     statusCode: 200,
     message: 'Backend Express API Gateway JB Laundry siap melayani.',
@@ -39,29 +39,24 @@ router.get('/health', async (req, res) => {
 router.post(
   '/ai/parse-whatsapp',
   validate(parseWhatsAppChat),
-  async (req, res, next) => {
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const { raw_chat_text } = req.body;
-      const requestedBy = req.user?.id || null;
+      const { raw_chat_text } = req.body as { raw_chat_text: string };
+      const requestedBy = (req as Request & { user?: { id: string } }).user?.id || null;
 
       const aiResponse = await aiDsClient.parseWhatsAppChat({
         rawChatText: raw_chat_text,
         requestedBy,
       });
 
-      return success(res, {
+      success(res, {
         statusCode: 200,
-        message: aiResponse.isFallback
-          ? 'Teks berhasil diproses menggunakan parser lokal fallback.'
-          : 'Teks pesan WhatsApp berhasil diurai oleh model AI NLP.',
+        message: aiResponse.message,
         data: aiResponse.data,
-        meta: {
-          log_id: aiResponse.logId,
-          is_fallback: aiResponse.isFallback,
-        },
+        meta: aiResponse.meta,
       });
-    } catch (err) {
-      return next(err);
+    } catch (err: unknown) {
+      next(err);
     }
   }
 );
@@ -70,31 +65,44 @@ router.post(
  * GET /api/v1/services
  * Mendapatkan katalog tarif layanan resmi JB Laundry
  */
-router.get('/services', async (req, res, next) => {
+router.get('/services', async (_req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    let services = [];
+    let services: Array<{
+      id?: string;
+      code: string;
+      name: string;
+      category: string;
+      price: number;
+      unit: string;
+    }> = [];
+
     try {
       services = await prisma.service.findMany({
         where: { is_active: true },
         orderBy: [{ category: 'asc' }, { price: 'asc' }],
       });
-    } catch (dbErr) {
-      console.warn('[Prisma Warning] Basis data belum diinisialisasi atau offline. Menggunakan katalog fallback mock.');
+    } catch (_dbErr: unknown) {
+      console.warn('[WARN] [Prisma] Basis data belum terhubung. Menggunakan katalog fallback mock.');
       services = [
         { code: 'CKR', name: 'Cuci Komplit Reguler', category: 'KILOAN', price: 7000, unit: 'KG' },
         { code: 'CKE', name: 'Cuci Komplit Express', category: 'KILOAN', price: 10000, unit: 'KG' },
         { code: 'CKK', name: 'Cuci Komplit Kilat', category: 'KILOAN', price: 15000, unit: 'KG' },
+        { code: 'CKLR', name: 'Cuci Kering Lipat Reguler', category: 'KILOAN', price: 5000, unit: 'KG' },
+        { code: 'SPR', name: 'Cuci Sprei Satuan', category: 'SATUAN', price: 15000, unit: 'PCS' },
+        { code: 'BC', name: 'Cuci Bed Cover Satuan', category: 'SATUAN', price: 25000, unit: 'PCS' },
+        { code: 'SPT', name: 'Deep Clean Sepatu Satuan', category: 'SATUAN', price: 30000, unit: 'PCS' },
+        { code: 'JAS', name: 'Dry Clean Jas / Blazer Satuan', category: 'SATUAN', price: 35000, unit: 'PCS' },
       ];
     }
 
-    return success(res, {
+    success(res, {
       statusCode: 200,
       message: 'Katalog layanan resmi JB Laundry berhasil dimuat.',
       data: services,
     });
-  } catch (err) {
-    return next(err);
+  } catch (err: unknown) {
+    next(err);
   }
 });
 
-module.exports = router;
+export default router;

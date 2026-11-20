@@ -3,9 +3,9 @@
  * Tim A26-CS042 - JB Laundry POS
  */
 
-const Joi = require('joi');
+import Joi from 'joi';
 
-const register = Joi.object({
+export const register = Joi.object({
   name: Joi.string().trim().min(3).max(100).required().messages({
     'string.base': 'Nama lengkap harus berupa teks.',
     'string.empty': 'Nama lengkap tidak boleh kosong.',
@@ -31,7 +31,7 @@ const register = Joi.object({
   }),
 });
 
-const login = Joi.object({
+export const login = Joi.object({
   email: Joi.string().trim().email().required().messages({
     'string.empty': 'Alamat email tidak boleh kosong.',
     'string.email': 'Format alamat email tidak valid.',
@@ -43,7 +43,7 @@ const login = Joi.object({
   }),
 });
 
-module.exports = {
+export default {
   register,
   login,
 };

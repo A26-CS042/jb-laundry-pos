@@ -3,9 +3,9 @@
  * Tim A26-CS042
  */
 
-const Joi = require('joi');
+import Joi from 'joi';
 
-const createService = Joi.object({
+export const createService = Joi.object({
   code: Joi.string().trim().uppercase().min(2).max(20).required().messages({
     'string.empty': 'Kode layanan tidak boleh kosong.',
     'string.min': 'Kode layanan minimal 2 karakter.',
@@ -43,7 +43,7 @@ const createService = Joi.object({
   is_active: Joi.boolean().default(true),
 });
 
-const updateService = Joi.object({
+export const updateService = Joi.object({
   name: Joi.string().trim().min(3).max(100),
   price: Joi.number().integer().positive().messages({
     'number.positive': 'Harga layanan harus bernilai lebih dari Rp 0.',
@@ -54,7 +54,7 @@ const updateService = Joi.object({
   'object.min': 'Minimal satu bidang harus dikirimkan untuk memperbarui layanan.',
 });
 
-module.exports = {
+export default {
   createService,
   updateService,
 };

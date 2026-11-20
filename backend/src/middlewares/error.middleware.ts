@@ -1,14 +1,21 @@
 /**
  * Global Error Handler Middleware
- * Menangani error dari Prisma ORM, validasi Joi, jaringan microservice, dan error tak terduga.
  */
 
-const { error } = require('../utils/response');
+import { Request, Response, NextFunction } from 'express';
+import { error } from '../utils/response';
 
-const errorHandler = (err, req, res, next) => {
-  console.error('[Global Error Logger]:', err);
+interface CustomError extends Error {
+  code?: string;
+  statusCode?: number;
+  status?: number;
+  meta?: { target?: string[] };
+  isAxiosError?: boolean;
+}
 
-  // 1. Tangani Error Prisma P2002 (Unique Constraint Violation)
+export const errorHandler = (err: CustomError, _req: Request, res: Response, _next: NextFunction): Response => {
+  console.error('[ERROR] [Global Error Handler]:', err);
+
   if (err.code === 'P2002') {
     const targetField = err.meta?.target ? err.meta.target.join(', ') : 'bidang unik';
     return error(res, {
@@ -18,7 +25,6 @@ const errorHandler = (err, req, res, next) => {
     });
   }
 
-  // 2. Tangani Error Prisma P2025 (Record Not Found)
   if (err.code === 'P2025') {
     return error(res, {
       statusCode: 404,
@@ -26,7 +32,6 @@ const errorHandler = (err, req, res, next) => {
     });
   }
 
-  // 3. Tangani Error Prisma P2003 (Foreign Key Constraint Failed)
   if (err.code === 'P2003') {
     return error(res, {
       statusCode: 400,
@@ -34,7 +39,6 @@ const errorHandler = (err, req, res, next) => {
     });
   }
 
-  // 4. Tangani Error Jaringan Axios (Microservice AI / DS Down)
   if (err.isAxiosError) {
     return error(res, {
       statusCode: 503,
@@ -43,7 +47,6 @@ const errorHandler = (err, req, res, next) => {
     });
   }
 
-  // 5. Error JSON Body Parser Syntax Error
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     return error(res, {
       statusCode: 400,
@@ -51,7 +54,6 @@ const errorHandler = (err, req, res, next) => {
     });
   }
 
-  // 6. Default Server Error
   const statusCode = err.statusCode || 500;
   const message = err.message || 'Terjadi kesalahan internal pada server.';
 
@@ -62,4 +64,4 @@ const errorHandler = (err, req, res, next) => {
   });
 };
 
-module.exports = errorHandler;
+export default errorHandler;

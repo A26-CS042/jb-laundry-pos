@@ -1,17 +1,11 @@
 /**
  * Skema Validasi Joi untuk Pesanan Kasir (Kiloan & Satuan) & Parser WhatsApp
  * Proyek Capstone: A26-CS042 - JB Laundry POS
- * 
- * Mematuhi kriteria validasi input:
- * 1. Berat kiloan (weight_kg) wajib angka positif > 0 kg.
- * 2. Satuan kuantitas minimal 1 pcs dan validasi item_details.
- * 3. Parser WhatsApp chat teks wajib minimal 3 karakter.
  */
 
-const Joi = require('joi');
+import Joi from 'joi';
 
-// Skema per item rincian satuan
-const itemDetailSchema = Joi.object({
+export const itemDetailSchema = Joi.object({
   service_id: Joi.string().uuid().required().messages({
     'string.empty': 'ID layanan satuan tidak boleh kosong.',
     'string.guid': 'Format ID layanan satuan harus berupa UUID yang valid.',
@@ -33,8 +27,7 @@ const itemDetailSchema = Joi.object({
   }),
 });
 
-// Skema pembuatan pesanan baru (POST /api/v1/orders)
-const createOrder = Joi.object({
+export const createOrder = Joi.object({
   customer_name: Joi.string().trim().min(2).max(100).required().messages({
     'string.empty': 'Nama pelanggan tidak boleh kosong.',
     'string.min': 'Nama pelanggan minimal memiliki 2 karakter.',
@@ -64,9 +57,6 @@ const createOrder = Joi.object({
     'any.only': 'Kategori cucian harus berupa KILOAN atau SATUAN.',
     'any.required': 'Kategori cucian wajib ditentukan.',
   }),
-
-  // Validasi bersyarat berdasarkan Kategori:
-  // Jika KILOAN -> weight_kg WAJIB diisi dan bernilai positif (> 0 kg)
   weight_kg: Joi.when('category', {
     is: 'KILOAN',
     then: Joi.number().positive().precision(2).required().messages({
@@ -76,8 +66,6 @@ const createOrder = Joi.object({
     }),
     otherwise: Joi.number().positive().allow(null),
   }),
-
-  // Jika SATUAN -> quantity minimal 1 dan item_details opsional / array item
   quantity: Joi.when('category', {
     is: 'SATUAN',
     then: Joi.number().integer().min(1).required().messages({
@@ -88,7 +76,6 @@ const createOrder = Joi.object({
     }),
     otherwise: Joi.number().integer().allow(null),
   }),
-
   item_details: Joi.when('category', {
     is: 'SATUAN',
     then: Joi.array().items(itemDetailSchema).min(1).optional().messages({
@@ -96,19 +83,15 @@ const createOrder = Joi.object({
     }),
     otherwise: Joi.any().allow(null),
   }),
-
   notes: Joi.string().trim().allow(null, '').max(500).messages({
     'string.max': 'Catatan khusus cucian maksimal 500 karakter.',
   }),
-
-  // Bidang opsional jika bersumber dari ekstraksi AI WhatsApp Parser
   raw_whatsapp_text: Joi.string().allow(null, ''),
   ai_intent_result: Joi.string().allow(null, ''),
   ai_extracted_metadata: Joi.object().allow(null),
 });
 
-// Skema untuk input WhatsApp Chat Parser (POST /api/v1/ai/parse-whatsapp)
-const parseWhatsAppChat = Joi.object({
+export const parseWhatsAppChat = Joi.object({
   raw_chat_text: Joi.string().trim().min(3).required().messages({
     'string.base': 'Teks chat WhatsApp harus berupa string teks.',
     'string.empty': 'Teks chat WhatsApp tidak boleh kosong.',
@@ -117,7 +100,8 @@ const parseWhatsAppChat = Joi.object({
   }),
 });
 
-module.exports = {
+export default {
   createOrder,
   parseWhatsAppChat,
+  itemDetailSchema,
 };

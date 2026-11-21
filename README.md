@@ -1,5 +1,6 @@
 # JB Laundry POS & Rekap Kas Otomatis (A26-CS042)
 
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 [![Vite](https://img.shields.io/badge/Vite-6-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vitejs.dev/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind-3.4-06B6D4?style=flat-square&logo=tailwindcss&logoColor=white)](https://tailwindcss.com/)
@@ -11,7 +12,7 @@
 
 ## 1. Deskripsi Singkat
 
-JB Laundry POS & Rekap Kas Otomatis adalah aplikasi web kasir digital dan pembukuan kas harian yang dikembangkan untuk UMKM JB Laundry. Aplikasi ini mempermudah pencatatan pesanan kiloan maupun satuan, pembuatan nota digital, penerimaan pembayaran multi-metode (Cash, QRIS, Transfer BCA), serta rekapitulasi kas harian otomatis tanpa pencatatan manual di buku kas.
+JB Laundry POS & Rekap Kas Otomatis adalah aplikasi web kasir digital dan pembukuan kas harian yang dikembangkan untuk UMKM JB Laundry. Aplikasi ini mempermudah pencatatan pesanan kiloan maupun satuan, pembuatan nota digital, penerimaan pembayaran multi-metode (Cash, QRIS, Transfer BCA), serta rekapitulasi kas harian otomatis tanpa pencatatan manual di buku kas. Seluruh kode backend dan frontend telah dimigrasikan penuh ke **TypeScript**.
 
 ---
 
@@ -19,13 +20,13 @@ JB Laundry POS & Rekap Kas Otomatis adalah aplikasi web kasir digital dan pembuk
 
 ```mermaid
 flowchart LR
-    A["Frontend (React + Vite)"] -->|"REST API (Axios)"| B["Backend API (Express.js)"]
+    A["Frontend (React + Vite TS)"] -->|"REST API (Axios)"| B["Backend API (Express.js TS)"]
     B -->|"ORM (Prisma)"| C[("Database (PostgreSQL)")]
     B -->|"Server-to-Server (Axios)"| D["AI & DS Service (FastAPI)"]
 ```
 
 > [!NOTE]
-> Frontend berkomunikasi secara eksklusif dengan Backend Express (`/api/v1`). Akses ke microservice eksternal (AI WhatsApp Parser dan model Data Science) ditangani sepenuhnya oleh backend dengan mekanisme fallback lokal.
+> Frontend berkomunikasi secara eksklusif dengan Backend Express (`/api/v1`). Akses ke microservice eksternal (AI WhatsApp Parser `/api/v1/parse-chat` dan model Data Science `/api/v1/predict-turnaround`, `/api/v1/predict-demand`) ditangani sepenuhnya oleh backend dengan mekanisme fallback lokal.
 
 ---
 
@@ -34,10 +35,10 @@ flowchart LR
 ```text
 .
 ├── backend/
-│   ├── prisma/        # Skema PostgreSQL, ERD, dan data seed
-│   └── src/           # Server Express.js, routes, middlewares, validations
+│   ├── prisma/        # Skema PostgreSQL, ERD, dan data seed (TypeScript)
+│   └── src/           # Server Express.js, routes, middlewares, validations, types
 └── frontend/
-    └── src/           # Aplikasi React.js, komponen UI, dan konfigurasi Axios
+    └── src/           # Aplikasi React.js (TSX), komponen UI, dan konfigurasi Axios
 ```
 
 ---
@@ -71,7 +72,7 @@ npx prisma db push
 npm run prisma:seed
 npm run dev
 ```
-Backend berjalan pada `http://localhost:5000`.
+Backend berjalan pada `http://localhost:5000` (`npm run typecheck` untuk memeriksa tipe data TypeScript).
 
 ### Frontend
 ```bash
@@ -80,7 +81,7 @@ npm install
 cp .env.example .env
 npm run dev
 ```
-Frontend berjalan pada `http://localhost:5173`.
+Frontend berjalan pada `http://localhost:5173` (`npm run typecheck` untuk memeriksa tipe data TypeScript).
 
 ---
 

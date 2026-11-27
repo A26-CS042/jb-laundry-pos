@@ -66,9 +66,22 @@ npm run prisma:seed
 # Menjalankan unit test kalkulasi tarif & validasi Joi (tanpa DB)
 npm test
 
+# Menjalankan pengujian integrasi seluruh endpoint /api/v1 ke database uji
+npm run test:integration
+
 # Membuka GUI interaktif visual basis data
 npx prisma studio
 ```
+
+---
+
+### Pengujian Integrasi
+
+`npm run test:integration` menjalankan aplikasi Express sungguhan terhadap PostgreSQL dan stub FastAPI lokal (`tests/integration/`):
+
+* **Database uji:** memakai `TEST_DATABASE_URL`, atau `DATABASE_URL` dengan nama database diganti `jb_laundry_test`. Migrasi diterapkan otomatis (`prisma migrate deploy`) dan seluruh tabel dikosongkan di antara pengujian, sehingga runner **menolak berjalan** bila nama database tidak berakhiran `_test`. Database pengembangan (`jb_laundry_db`) tidak disentuh.
+* **Cakupan:** seluruh endpoint `/api/v1`, penolakan input tidak valid oleh Joi (tanpa data tersimpan), persistensi `orders`, `transactions`, dan `ai_parsing_logs`, pembayaran bersamaan, serta fallback saat FastAPI error, timeout, atau offline (stub dengan `FASTAPI_TIMEOUT_MS=500`).
+* **CI:** dijalankan otomatis di GitHub Actions dengan container PostgreSQL sementara.
 
 ---
 

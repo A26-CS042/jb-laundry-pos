@@ -1,144 +1,90 @@
 /**
- * Prisma Database Seed Script (TypeScript)
+ * Prisma Database Seed Script
  * Proyek Capstone: A26-CS042 - JB Laundry POS & Rekap Kas Otomatis MVP
- * 
+ *
  * Mengisi data awal:
- * 1. Akun Pemilik (Pak Mujahidin) & Staf Kasir (Daffa Ramadhia Nova)
- * 2. Katalog Tarif Resmi JB Laundry (Kiloan & Satuan)
+ * 1. Akun demo Pemilik & Staf Kasir (data sintetis, bukan data asli)
+ * 2. Tarif resmi model 3-dimensi DS (Project Hub, 26 Nov 2026)
+ * 3. Aturan pembulatan harga di tabel settings
  */
 
-import { PrismaClient, ServiceCategory, PackageType, ServiceUnit } from '@prisma/client';
+import { PrismaClient, TariffDimension, PricingUnit } from '@prisma/client';
 import bcrypt from 'bcryptjs';
 
 const prisma = new PrismaClient();
 
+const DEMO_PASSWORD = 'Password123!';
+
+const tariffs: Array<{
+  dimension: TariffDimension;
+  code: string;
+  name: string;
+  pricing_unit: PricingUnit;
+  price: number;
+  default_duration_hours: number | null;
+}> = [
+  { dimension: 'LAUNDRY_TYPE', code: 'REGULER', name: 'Cuci Komplit Reguler', pricing_unit: 'PER_KG', price: 7000, default_duration_hours: 72 },
+  { dimension: 'LAUNDRY_TYPE', code: 'EXPRESS', name: 'Cuci Komplit Express', pricing_unit: 'PER_KG', price: 10000, default_duration_hours: 24 },
+  { dimension: 'LAUNDRY_TYPE', code: 'KILAT', name: 'Cuci Komplit Kilat', pricing_unit: 'PER_KG', price: 12000, default_duration_hours: 12 },
+  // KHUSUS = jasa setrika saja; tarif & durasi diambil dari varian setrika.
+  { dimension: 'LAUNDRY_TYPE', code: 'KHUSUS', name: 'Khusus Setrika (Tanpa Cuci)', pricing_unit: 'PER_KG', price: 0, default_duration_hours: null },
+
+  { dimension: 'ADDITIONAL_SERVICE', code: 'TIDAK_ADA', name: 'Tanpa Layanan Tambahan', pricing_unit: 'PER_ORDER', price: 0, default_duration_hours: null },
+  // Rp6.000/kg masih menunggu konfirmasi final pemilik (Jun/Ags tercatat Rp5.000/kg).
+  { dimension: 'ADDITIONAL_SERVICE', code: 'SETRIKA', name: 'Setrika', pricing_unit: 'PER_KG', price: 6000, default_duration_hours: null },
+  { dimension: 'ADDITIONAL_SERVICE', code: 'SETRIKA_EXPRESS', name: 'Setrika Express', pricing_unit: 'PER_KG', price: 8000, default_duration_hours: null },
+  { dimension: 'ADDITIONAL_SERVICE', code: 'SETRIKA_KILAT', name: 'Setrika Kilat', pricing_unit: 'PER_KG', price: 10000, default_duration_hours: null },
+  { dimension: 'ADDITIONAL_SERVICE', code: 'TREATMENT', name: 'Treatment Noda / Khusus', pricing_unit: 'PER_ORDER', price: 10000, default_duration_hours: null },
+  { dimension: 'ADDITIONAL_SERVICE', code: 'LAINNYA', name: 'Lainnya (Sesuai Nota)', pricing_unit: 'PER_ORDER', price: 0, default_duration_hours: null },
+];
+
+const settings: Array<{ key: string; value: string; description: string }> = [
+  {
+    key: 'price_rounding_mode',
+    value: 'NEAREST',
+    description: 'Mode pembulatan biaya kiloan: NEAREST (ke ribuan terdekat) atau FLOOR (ke bawah).',
+  },
+  {
+    key: 'price_rounding_unit',
+    value: '1000',
+    description: 'Kelipatan pembulatan biaya kiloan dalam Rupiah.',
+  },
+];
+
 async function main(): Promise<void> {
   console.log('[INFO] Memulai Seeding Basis Data JB Laundry');
 
-  // 1. Seed Pengguna (Users)
-  const salt = await bcrypt.genSalt(10);
-  const defaultPasswordHash = await bcrypt.hash('Password123!', salt);
+  const passwordHash = await bcrypt.hash(DEMO_PASSWORD, 10);
 
   const owner = await prisma.user.upsert({
-    where: { email: 'mujahidin@jblaundry.com' },
+    where: { email: 'pemilik.demo@example.com' },
     update: {},
-    create: {
-      name: 'Pak Mujahidin',
-      email: 'mujahidin@jblaundry.com',
-      password_hash: defaultPasswordHash,
-      role: 'OWNER',
-      is_active: true,
-    },
+    create: { name: 'Pemilik Demo', email: 'pemilik.demo@example.com', password_hash: passwordHash, role: 'OWNER' },
   });
 
   const staff = await prisma.user.upsert({
-    where: { email: 'daffa@jblaundry.com' },
+    where: { email: 'kasir.demo@example.com' },
     update: {},
-    create: {
-      name: 'Daffa Ramadhia Nova',
-      email: 'daffa@jblaundry.com',
-      password_hash: defaultPasswordHash,
-      role: 'STAFF',
-      is_active: true,
-    },
+    create: { name: 'Kasir Demo', email: 'kasir.demo@example.com', password_hash: passwordHash, role: 'STAFF' },
   });
 
-  console.log(`[INFO] [Users] Akun siap: Owner (${owner.name}) & Staf (${staff.name})`);
+  console.log(`[INFO] [Users] Akun demo siap: ${owner.name} & ${staff.name}`);
 
-  // 2. Seed Katalog Layanan Resmi JB Laundry (Services)
-  const servicesData: Array<{
-    code: string;
-    name: string;
-    category: ServiceCategory;
-    package_type: PackageType;
-    unit: ServiceUnit;
-    price: number;
-    default_duration_hours: number;
-  }> = [
-    {
-      code: 'CKR',
-      name: 'Cuci Komplit Reguler (Cuci, Kering, Setrika)',
-      category: 'KILOAN',
-      package_type: 'REGULER',
-      unit: 'KG',
-      price: 7000,
-      default_duration_hours: 48,
-    },
-    {
-      code: 'CKE',
-      name: 'Cuci Komplit Express (1 Hari Jadi)',
-      category: 'KILOAN',
-      package_type: 'EXPRESS',
-      unit: 'KG',
-      price: 10000,
-      default_duration_hours: 24,
-    },
-    {
-      code: 'CKK',
-      name: 'Cuci Komplit Kilat (Same-Day 6 Jam)',
-      category: 'KILOAN',
-      package_type: 'KILAT',
-      unit: 'KG',
-      price: 15000,
-      default_duration_hours: 6,
-    },
-    {
-      code: 'CKLR',
-      name: 'Cuci Kering Lipat Reguler (Tanpa Setrika)',
-      category: 'KILOAN',
-      package_type: 'REGULER',
-      unit: 'KG',
-      price: 5000,
-      default_duration_hours: 48,
-    },
-    {
-      code: 'SPR',
-      name: 'Cuci Sprei Satuan',
-      category: 'SATUAN',
-      package_type: 'SATUAN',
-      unit: 'PCS',
-      price: 15000,
-      default_duration_hours: 48,
-    },
-    {
-      code: 'BC',
-      name: 'Cuci Bed Cover Satuan',
-      category: 'SATUAN',
-      package_type: 'SATUAN',
-      unit: 'PCS',
-      price: 25000,
-      default_duration_hours: 48,
-    },
-    {
-      code: 'SPT',
-      name: 'Deep Clean Sepatu Satuan',
-      category: 'SATUAN',
-      package_type: 'SATUAN',
-      unit: 'PCS',
-      price: 30000,
-      default_duration_hours: 72,
-    },
-    {
-      code: 'JAS',
-      name: 'Dry Clean Jas / Blazer Satuan',
-      category: 'SATUAN',
-      package_type: 'SATUAN',
-      unit: 'PCS',
-      price: 35000,
-      default_duration_hours: 72,
-    },
-  ];
-
-  for (const s of servicesData) {
+  for (const t of tariffs) {
     await prisma.service.upsert({
-      where: { code: s.code },
-      update: s,
-      create: s,
+      where: { dimension_code: { dimension: t.dimension, code: t.code } },
+      update: t,
+      create: t,
     });
   }
+  console.log(`[INFO] [Services] ${tariffs.length} tarif layanan 3-dimensi berhasil di-seed`);
 
-  console.log(`[INFO] [Services] ${servicesData.length} katalog layanan resmi berhasil di-seed`);
-  console.log('[SUCCESS] Seeding Basis Data Selesai Sukses');
+  for (const s of settings) {
+    await prisma.setting.upsert({ where: { key: s.key }, update: s, create: s });
+  }
+  console.log(`[INFO] [Settings] ${settings.length} pengaturan bisnis berhasil di-seed`);
+
+  console.log('[SUCCESS] Seeding Basis Data Selesai');
 }
 
 main()

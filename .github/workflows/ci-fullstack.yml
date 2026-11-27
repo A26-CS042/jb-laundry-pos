@@ -48,6 +48,10 @@ jobs:
         working-directory: backend
         run: npm run typecheck
 
+      - name: Unit Test Backend (pricing & Joi)
+        working-directory: backend
+        run: npm test
+
       - name: Build Backend (tsc)
         working-directory: backend
         run: npm run build

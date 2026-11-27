@@ -8,30 +8,35 @@ Layanan backend gerbang API berbasis **Node.js**, **Express.js**, dan **Prisma O
 
 Backend dibangun dengan pemisahan tanggung jawab yang modular dan terstruktur:
 
-* `src/config/`: Mengelola variabel lingkungan (`env.js`), koneksi basis data singleton (`prisma.js`), dan klien Axios Server-to-Server (`axios.js`).
+* `src/config/`: Variabel lingkungan (`env.ts`), koneksi basis data singleton (`prisma.ts`), dan klien Axios Server-to-Server (`axios.ts`).
 * `src/middlewares/`:
-  * `validate.middleware.js`: Menjalankan validasi payload otomatis menggunakan skema Joi sebelum memasuki kontroler rute.
-  * `error.middleware.js`: Menangani galat terpusat (Prisma P2002, P2025, network error Axios, dan validasi).
-* `src/validations/`: Definisi skema aturan validasi request body dan query parameters.
-* `src/services/`: Logika bisnis dan integrasi klien ke microservice eksternal AI & Data Science (`aiDsClient.service.js`).
-* `src/routes/v1/`: Definisi endpoint REST API dengan awalan `/api/v1`.
-* `src/utils/`: Standardisasi format pengembalian respons JSON (`response.js`).
+  * `validate.middleware.ts`: Validasi body/query/params dengan skema Joi sebelum masuk kontroler.
+  * `error.middleware.ts`: Penanganan galat terpusat (`AppError`, Prisma P2002/P2025/P2034, DB tidak terjangkau, network error Axios).
+* `src/validations/`: Skema Joi request body, query, dan params.
+* `src/routes/v1/`: Definisi endpoint dengan awalan `/api/v1` (`orders`, `transactions`, `services`, `ai`).
+* `src/controllers/`: Penerjemah HTTP request/response yang tipis.
+* `src/services/`: Logika bisnis: kalkulasi tarif (`pricing.service.ts`), pemuatan tarif & pembulatan dari DB (`tariff.service.ts`), pesanan, pembayaran, dan klien AI/DS (`aiDsClient.service.ts`).
+* `src/utils/`: Format respons JSON, `AppError`, `asyncHandler`, dan generator kode order.
+
+Kontrak lengkap endpoint ada di [`docs/api-contract.md`](../docs/api-contract.md).
 
 ---
 
 ## 2. Aturan Validasi Input (Joi)
 
-Seluruh payload yang masuk ke backend diperiksa secara ketat oleh skema Joi di `src/validations/`:
+Model layanan mengikuti standar 3-dimensi DS (`clothing_type`, `laundry_type`, `additional_service`).
 
-1. **`order.validation.js`:**
-   * Kategori `KILOAN`: Berat cucian (`weight_kg`) wajib bernilai angka desimal positif $> 0$ kg.
-   * Kategori `SATUAN`: Kuantitas wajib $\ge 1$ pcs dan setiap item pada `item_details` wajib menyertakan `service_id` valid serta tarif satuan.
-   * `parseWhatsAppChat`: Teks chat mentah (`raw_chat_text`) wajib memiliki panjang minimal 3 karakter.
-2. **`transaction.validation.js`:**
-   * Metode pembayaran (`payment_method`) dibatasi secara ketat hanya menerima: `CASH`, `QRIS`, atau `BCA_TRANSFER`.
-   * Nominal bayar (`amount`) wajib berupa bilangan bulat positif.
-3. **`service.validation.js`:**
-   * Kode layanan unik (`code`), nama, kategori, unit (`KG` atau `PCS`), tarif dalam rupiah, dan durasi pengerjaan dasar (jam).
+1. **`order.validation.ts`:**
+   * `BIASA` / `BIASA_SATUAN`: `weight_kg` wajib $> 0$ kg (maks 999.99). `SATUAN`: `weight_kg` harus 0.
+   * `SATUAN` / `BIASA_SATUAN`: `satuan_price` wajib bilangan bulat $> 0$. `BIASA`: harus 0.
+   * `laundry_type = KHUSUS` wajib memilih `SETRIKA`, `SETRIKA_EXPRESS`, atau `SETRIKA_KILAT`.
+   * `parseWhatsAppChat`: `raw_chat_text` minimal 3 karakter.
+2. **`transaction.validation.ts`:**
+   * `payment_method` hanya `CASH`, `QRIS`, atau `BCA_TRANSFER`; `amount` bilangan bulat positif dan tidak melebihi sisa tagihan (dicek di service).
+3. **`service.validation.ts`:**
+   * Tarif per dimensi (`dimension`, `code`, `pricing_unit`, `price`, `default_duration_hours`).
+
+Tarif dan aturan pembulatan disimpan di tabel `services` dan `settings`, bukan di kode.
 
 ---
 
@@ -49,11 +54,17 @@ npm run prisma:format
 # Meng-generate Prisma Client TypeScript/JavaScript engine
 npm run prisma:generate
 
-# Mendorong perubahan skema langsung ke basis data PostgreSQL (Dev)
-npx prisma db push
+# Membuat & menerapkan migrasi skema ke basis data PostgreSQL (Dev)
+npm run prisma:migrate
 
-# Mengisi basis data dengan data akun dan katalog tarif resmi JB Laundry
+# Menerapkan migrasi yang sudah ada (Staging / Production)
+npx prisma migrate deploy
+
+# Mengisi basis data dengan akun demo, tarif 3-dimensi, dan aturan pembulatan
 npm run prisma:seed
+
+# Menjalankan unit test kalkulasi tarif & validasi Joi (tanpa DB)
+npm test
 
 # Membuka GUI interaktif visual basis data
 npx prisma studio
@@ -90,15 +101,31 @@ curl -X POST http://localhost:5000/api/v1/ai/parse-whatsapp \
   -d '{"raw_chat_text": "Halo kak mau cuci kiloan 5 kg tolong dijemput ya"}'
 ```
 
-### C. Uji Penolakan Validasi Berat Kiloan Negatif (Joi)
+### C. Buat Pesanan Kiloan
 ```bash
 curl -X POST http://localhost:5000/api/v1/orders \
   -H "Content-Type: application/json" \
   -d '{
-    "customer_name": "Budi",
-    "customer_phone": "081234567890",
-    "service_id": "00000000-0000-0000-0000-000000000000",
-    "category": "KILOAN",
+    "customer_name": "Pelanggan Demo 1",
+    "customer_phone": "081200000001",
+    "clothing_type": "BIASA",
+    "laundry_type": "REGULER",
+    "additional_service": "TIDAK_ADA",
+    "weight_kg": 3.5
+  }'
+```
+
+Respons `201 Created` dengan `total_price: 25000` (3,5 kg x Rp7.000 = Rp24.500, dibulatkan ke Rp1.000 terdekat).
+
+### D. Uji Penolakan Validasi Berat Kiloan Negatif (Joi)
+```bash
+curl -X POST http://localhost:5000/api/v1/orders \
+  -H "Content-Type: application/json" \
+  -d '{
+    "customer_name": "Pelanggan Demo 1",
+    "customer_phone": "081200000001",
+    "clothing_type": "BIASA",
+    "laundry_type": "REGULER",
     "weight_kg": -3
   }'
 ```
@@ -111,8 +138,15 @@ Respons yang diharapkan: Status HTTP `400 Bad Request` dengan pesan error:
   "errors": [
     {
       "field": "weight_kg",
-      "message": "Berat cucian kiloan harus berupa angka positif lebih dari 0 kg."
+      "message": "Berat cucian kiloan harus lebih dari 0 kg."
     }
   ]
 }
+```
+
+### E. Catat Pembayaran
+```bash
+curl -X POST http://localhost:5000/api/v1/transactions \
+  -H "Content-Type: application/json" \
+  -d '{ "order_id": "<id dari langkah C>", "payment_method": "QRIS", "amount": 25000 }'
 ```

@@ -3,7 +3,9 @@
  */
 
 import { Request, Response, NextFunction } from 'express';
+import { Prisma } from '@prisma/client';
 import { error } from '../utils/response';
+import AppError from '../utils/appError';
 
 interface CustomError extends Error {
   code?: string;
@@ -14,7 +16,28 @@ interface CustomError extends Error {
 }
 
 export const errorHandler = (err: CustomError, _req: Request, res: Response, _next: NextFunction): Response => {
+  if (err instanceof AppError) {
+    if (err.statusCode >= 500) console.error('[ERROR] [Global Error Handler]:', err);
+    return error(res, { statusCode: err.statusCode, message: err.message, errors: err.errors });
+  }
+
+  // Serialization failure yang tetap bentrok setelah retry di service (dua kasir mencatat bersamaan).
+  if (err.code === 'P2034') {
+    console.warn('[WARN] [Global Error Handler]: Konflik transaksi Serializable (P2034) setelah retry.');
+    return error(res, {
+      statusCode: 409,
+      message: 'Data sedang diperbarui oleh kasir lain. Silakan muat ulang lalu coba kembali.',
+    });
+  }
+
   console.error('[ERROR] [Global Error Handler]:', err);
+
+  if (err instanceof Prisma.PrismaClientInitializationError) {
+    return error(res, {
+      statusCode: 503,
+      message: 'Basis data sedang tidak dapat dijangkau. Silakan coba beberapa saat lagi.',
+    });
+  }
 
   if (err.code === 'P2002') {
     const targetField = err.meta?.target ? err.meta.target.join(', ') : 'bidang unik';

@@ -311,6 +311,43 @@ Default: besok. Meneruskan prediksi Demand Forecasting dari FastAPI (`POST /api/
 
 `source`: `MODEL` (dari FastAPI), `BASELINE`, atau `null`. Daftar pelanggan berisiko churn akan ditambahkan setelah kontrak API churn dari tim AI/DS tersedia (CS042-43 / CS042-82).
 
+### `GET /reports/cash?from&to` (laporan kas untuk PDF)
+
+Default: hari ini. Aturan tanggal sama dengan dasbor (WIB, maksimal 366 hari). Data siap dipetakan ke template jsPDF: label tanggal dan Rupiah sudah diformat dalam Bahasa Indonesia. Total per metode dan tabel harian dihitung dari baris transaksi yang sama dengan yang dicetak, jadi selalu cocok. Nomor HP pelanggan tidak ikut.
+
+```json
+{
+  "status": "success",
+  "message": "Laporan kas 6 Oktober 2026 - 8 Oktober 2026 siap dicetak.",
+  "data": {
+    "report": {
+      "title": "Laporan Rekapitulasi Kas",
+      "business_name": "JB Laundry",
+      "period": { "from": "2026-10-06", "to": "2026-10-08", "timezone": "Asia/Jakarta", "days": 3, "label": "6 Oktober 2026 - 8 Oktober 2026" },
+      "generated_at": "2026-10-12T05:00:00.000Z",
+      "generated_at_label": "Senin, 12 Oktober 2026 pukul 12.00 WIB"
+    },
+    "summary": { "cash_in_total": 41000, "cash_in_total_label": "Rp41.000", "transactions": 3 },
+    "by_method": [
+      { "method": "CASH", "label": "Tunai", "amount": 21000, "amount_label": "Rp21.000", "transactions": 1 },
+      { "method": "QRIS", "label": "QRIS", "amount": 10000, "amount_label": "Rp10.000", "transactions": 1 },
+      { "method": "BCA_TRANSFER", "label": "Transfer BCA", "amount": 10000, "amount_label": "Rp10.000", "transactions": 1 }
+    ],
+    "operational": { "orders": 3, "total_weight_kg": 5.5, "total_billed": 76000, "total_billed_label": "Rp76.000", "outstanding": 35000, "outstanding_label": "Rp35.000" },
+    "daily": [
+      { "date": "2026-10-06", "label": "Selasa, 6 Okt 2026", "cash": 21000, "qris": 10000, "bca_transfer": 0, "total": 31000, "total_label": "Rp31.000", "transactions": 2 }
+    ],
+    "transactions": [
+      { "no": 1, "paid_at": "2026-10-05T17:35:00.000Z", "paid_at_label": "06/10/2026 00.35", "order_code": "JBL-20261006-001", "customer_name": "Pelanggan Demo 1", "service_label": "Cuci Komplit Reguler - 3 kg", "payment_method": "CASH", "payment_method_label": "Tunai", "amount": 21000, "amount_label": "Rp21.000" }
+    ],
+    "is_empty": false,
+    "empty_message": null
+  }
+}
+```
+
+Periode tanpa kas masuk tetap `200` dengan `is_empty: true`, total 0, dan `empty_message` seperti "Nihil transaksi: tidak ada kas masuk pada periode 1 September 2026." untuk ditampilkan di PDF.
+
 ### `POST /ai/parse-whatsapp`
 
 Tidak berubah di CS042-13. Format entitas akan diselaraskan ke 3-dimensi saat kontrak `POST /api/v1/parse-chat` FastAPI (CS042-16) final, di CS042-45.

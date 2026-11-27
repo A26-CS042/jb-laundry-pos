@@ -7,21 +7,15 @@
  * tautan wa.me untuk kasir.
  */
 
-import { Order, PaymentMethod, Service, Transaction } from '@prisma/client';
+import { Order, Service, Transaction } from '@prisma/client';
 import prisma from '../config/prisma';
 import { BUSINESS_NAME, PUBLIC_WEB_URL } from '../config/env';
 import AppError from '../utils/appError';
-import { formatDateTimeId, formatRupiah, formatWeightKg } from '../utils/format';
+import { formatDateTimeId, formatRupiah, formatWeightKg, PAYMENT_METHOD_LABELS } from '../utils/format';
 import { maskPhone, toWaNumber } from '../utils/phone';
 import { IRONING_SERVICES } from './pricing.service';
 
 const HOUR_MS = 3_600_000;
-
-const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
-  CASH: 'Tunai',
-  QRIS: 'QRIS',
-  BCA_TRANSFER: 'Transfer BCA',
-};
 
 type ServiceInfo = Pick<Service, 'name' | 'default_duration_hours'>;
 

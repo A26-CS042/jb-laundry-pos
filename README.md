@@ -102,6 +102,7 @@ Frontend berjalan pada `http://localhost:5173` (`npm run typecheck` untuk memeri
 | `GET` | `/api/v1/dashboard/revenue-trend` | Tren kas masuk & order harian/mingguan/bulanan |
 | `GET` | `/api/v1/dashboard/service-distribution` | Distribusi layanan terlaris |
 | `GET` | `/api/v1/dashboard/load-projection` | Proyeksi beban harian (model DS atau baseline) |
+| `GET` | `/api/v1/reports/cash` | Data laporan rekap kas harian/mingguan siap cetak PDF |
 | `POST` | `/api/v1/transactions` | Mencatat pembayaran Cash / QRIS / Transfer BCA |
 
 Kontrak request/response lengkap: [docs/api-contract.md](./docs/api-contract.md).

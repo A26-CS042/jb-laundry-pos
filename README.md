@@ -96,6 +96,8 @@ Frontend berjalan pada `http://localhost:5173` (`npm run typecheck` untuk memeri
 | `POST` | `/api/v1/orders` | Membuat pesanan dengan kalkulasi tagihan otomatis |
 | `GET` | `/api/v1/orders` | Riwayat pesanan (paginasi & filter status) |
 | `GET` | `/api/v1/orders/:id` | Rincian pesanan beserta riwayat pembayaran |
+| `GET` | `/api/v1/orders/:id/receipt` | Nota digital publik (nomor HP disamarkan) |
+| `GET` | `/api/v1/orders/:id/whatsapp-link` | Tautan `wa.me` berisi ringkasan nota untuk kasir |
 | `POST` | `/api/v1/transactions` | Mencatat pembayaran Cash / QRIS / Transfer BCA |
 
 Kontrak request/response lengkap: [docs/api-contract.md](./docs/api-contract.md).

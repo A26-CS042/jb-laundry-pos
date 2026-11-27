@@ -172,6 +172,60 @@ Respons `201`:
 
 Penolakan: `409` bila order sudah lunas atau dibatalkan, `422` bila `amount` melebihi sisa tagihan.
 
+### `GET /orders/:id/receipt` (publik)
+
+Data nota digital untuk halaman `/nota/:orderId`. Dapat dibuka siapa pun yang memegang tautan (ID order berupa UUID acak), jadi hanya memuat data yang wajar tercetak di nota: nomor HP disamarkan, alamat jemput, catatan, dan data chat/AI tidak ikut. Respons diberi header `Cache-Control: no-store` dan `X-Robots-Tag: noindex, nofollow`.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "id": "uuid",
+    "order_code": "JBL-20261127-001",
+    "business_name": "JB Laundry",
+    "customer_name": "Pelanggan Demo 1",
+    "customer_phone_masked": "0812****0001",
+    "order_source": "WALK_IN",
+    "order_status": "RECEIVED",
+    "created_at": "2026-11-27T03:00:00.000Z",
+    "service": {
+      "clothing_type": "BIASA",
+      "laundry_type": "REGULER",
+      "laundry_type_name": "Cuci Komplit Reguler",
+      "additional_service": "TREATMENT",
+      "additional_service_name": "Treatment Noda / Khusus",
+      "weight_kg": 3.5
+    },
+    "pricing": { "price_per_kg": 7000, "kiloan_subtotal": 25000, "additional_fee": 10000, "satuan_price": 0, "total_price": 35000 },
+    "payment": { "status": "UNPAID", "amount_paid": 0, "amount_due": 35000, "methods": [], "last_paid_at": null },
+    "estimated_completion": { "at": "2026-11-30T03:00:00.000Z", "source": "SLA" },
+    "receipt_url": "http://localhost:5173/nota/uuid"
+  }
+}
+```
+
+`estimated_completion.source`: `MODEL` bila prediksi DS sudah tersimpan di order, `SLA` bila dihitung dari `default_duration_hours` tarif (Reguler 72 jam, Express 24, Kilat 12), atau `null` bila belum ada (misal `KHUSUS` yang durasinya belum diisi). `404` bila ID tidak ditemukan.
+
+### `GET /orders/:id/whatsapp-link` (kasir)
+
+Tautan `wa.me` siap buka untuk tombol "Kirim WhatsApp" di layar kasir. Memuat nomor lengkap pelanggan, jadi endpoint ini wajib dilindungi begitu modul autentikasi tersedia.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "order_id": "uuid",
+    "order_code": "JBL-20261127-001",
+    "wa_number": "6281200000001",
+    "text": "Halo Kak Pelanggan Demo 1,\nterima kasih sudah mempercayakan cucian ke JB Laundry.\n\nNo. Nota: JBL-20261127-001\nLayanan: Cuci Komplit Reguler (3,5 kg)\nTambahan: Treatment Noda / Khusus\nTotal: Rp35.000\nPembayaran: Belum dibayar\nEstimasi selesai: Senin, 30 November 2026 pukul 10.00 WIB\n\nNota digital: http://localhost:5173/nota/uuid",
+    "url": "https://wa.me/6281200000001?text=Halo%20Kak%20...",
+    "receipt_url": "http://localhost:5173/nota/uuid"
+  }
+}
+```
+
+Nomor `08…`/`+62…`/`62…` dinormalisasi ke `62…`. Teks pesan tidak memuat nomor HP, alamat, maupun catatan internal, dan seluruhnya di-encode di parameter `text`. `422` bila nomor tidak bisa dipakai untuk wa.me.
+
 ### `POST /ai/parse-whatsapp`
 
 Tidak berubah di CS042-13. Format entitas akan diselaraskan ke 3-dimensi saat kontrak `POST /api/v1/parse-chat` FastAPI (CS042-16) final, di CS042-45.
@@ -179,4 +233,5 @@ Tidak berubah di CS042-13. Format entitas akan diselaraskan ke 3-dimensi saat ko
 ## 5. Catatan
 
 - `created_by` / `recorded_by` bernilai `null` sampai modul autentikasi tersedia.
+- Alamat tautan nota memakai `PUBLIC_WEB_URL` (default sama dengan `CLIENT_ORIGIN`); nama usaha di nota memakai `BUSINESS_NAME`.
 - Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`).

@@ -1,0 +1,365 @@
+import React, { useEffect, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
+import { ArrowLeft, Download, Send } from 'lucide-react';
+import { Badge } from '../components/ui/badge';
+import { Button } from '../components/ui/button';
+import { cn } from '../lib/utils';
+import { useApp } from '../context/AppContext';
+import { OrderRecord, UiOrderStatus } from '../types/pos';
+import {
+  formatCompletionEstimate,
+  formatIndonesianDateInfo,
+  formatRupiah,
+  formatWeightId,
+  getPaymentMethodLabel,
+  toWhatsAppLink,
+} from '../utils/format';
+import { fetchPublicReceipt } from '../services/posApi';
+
+function getStatusLabel(status: UiOrderStatus): string {
+  if (status === 'RECEIVED') return 'Diterima';
+  if (status === 'WASHING') return 'Dicuci';
+  if (status === 'IRONING') return 'Disetrika';
+  if (status === 'READY_PICKUP') return 'Siap Ambil';
+  if (status === 'READY_DELIVERY') return 'Siap Antar';
+  return 'Selesai';
+}
+
+export function PublicReceiptPage(): JSX.Element {
+  const { orderId } = useParams<{ orderId?: string }>();
+  const { orders } = useApp();
+
+  const localMatch =
+    orders.find((o) => o.id === orderId || o.orderCode === orderId) || orders[0];
+
+  const [order, setOrder] = useState<OrderRecord>(localMatch);
+
+  useEffect(() => {
+    setOrder(localMatch);
+  }, [localMatch]);
+
+  useEffect(() => {
+    if (!orderId) return;
+    let active = true;
+    fetchPublicReceipt(orderId).then((remote) => {
+      if (!active || !remote) return;
+      const created = new Date(remote.created_at);
+      const dateInfo = formatIndonesianDateInfo(created);
+      const est = remote.estimated_completion.at
+        ? formatCompletionEstimate(new Date(remote.estimated_completion.at), 0)
+        : { dateLabel: '-', timeLabel: '-', windowRange: '-' };
+
+      let mappedStatus: UiOrderStatus = 'RECEIVED';
+      if (remote.order_status === 'PROCESSING') mappedStatus = 'WASHING';
+      else if (remote.order_status === 'READY') mappedStatus = 'READY_PICKUP';
+      else if (remote.order_status === 'COMPLETED') mappedStatus = 'COMPLETED';
+
+      setOrder((prev) => ({
+        ...prev,
+        id: remote.id,
+        orderCode: remote.order_code,
+        customerName: remote.customer_name,
+        customerPhone: prev.customerPhone || '081200000001',
+        orderSource: remote.order_source,
+        washModeLabel: remote.service.laundry_type_name,
+        weightKg: remote.service.weight_kg,
+        pricePerKg: remote.pricing.price_per_kg,
+        rawKiloanPrice: remote.pricing.kiloan_subtotal,
+        totalPrice: remote.pricing.total_price,
+        paymentStatus: remote.payment.status,
+        status: mappedStatus,
+        createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
+        estimateDateLabel: est.dateLabel,
+        estimateTimeLabel: est.timeLabel,
+      }));
+    });
+    return () => {
+      active = false;
+    };
+  }, [orderId]);
+
+  const shareText = `Nota Digital JB Laundry\nNo. Nota: #${order.orderCode}\nPelanggan: ${
+    order.customerName
+  }\nTotal: ${formatRupiah(order.totalPrice)} (${
+    order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas'
+  })\nEstimasi selesai: ${order.estimateDateLabel} ${order.estimateTimeLabel}\nTautan: ${
+    window.location.href
+  }`;
+
+  return (
+    <div className="min-h-screen bg-slate-50 py-8 px-4">
+      <div className="max-w-[540px] mx-auto flex flex-col gap-4">
+        {/* Back link (hidden saat print) */}
+        <div className="no-print flex items-center justify-between">
+          <Link
+            to="/pesanan"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-brand-600"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Kembali ke Daftar Pesanan</span>
+          </Link>
+          <Link
+            to="/kasir"
+            className="text-xs font-semibold text-brand-600 hover:underline"
+          >
+            Buka Kasir
+          </Link>
+        </div>
+
+        {/* Header Outlet */}
+        <header className="text-center flex flex-col items-center gap-2 pt-1">
+          <div className="w-11 h-11 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-base">
+            JB
+          </div>
+          <div>
+            <h1 className="text-lg font-bold text-slate-900">JB Laundry — Java Brothers</h1>
+            <p className="text-xs text-slate-500 leading-[18px]">
+              Laundry kiloan &amp; satuan · Jl. Raya Duren Sawit No. 21, Jakarta Timur
+            </p>
+            <p className="text-xs text-slate-500 leading-[18px]">
+              WhatsApp outlet 0812-0000-0000 · Buka 07.00–21.00
+            </p>
+          </div>
+        </header>
+
+        {/* Kartu Nota Digital */}
+        <article className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5">
+          {/* Header Nota */}
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs text-slate-500">Nota digital</p>
+              <h2 className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
+                #{order.orderCode}
+              </h2>
+            </div>
+            <div className="flex flex-col items-end gap-1.5">
+              <Badge variant="neutral">Status: {getStatusLabel(order.status)}</Badge>
+              <Badge variant={order.paymentStatus === 'PAID' ? 'success' : 'warning'}>
+                {order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas'}
+              </Badge>
+            </div>
+          </div>
+
+          <div className="h-px bg-slate-200" />
+
+          {/* Metadata 2 Kolom */}
+          <div className="grid grid-cols-2 gap-y-3.5 gap-x-4 text-sm">
+            <div>
+              <p className="text-xs text-slate-500">No. Nota</p>
+              <p className="font-semibold text-slate-900 tabular-nums mt-0.5">
+                #{order.orderCode}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Pelanggan</p>
+              <p className="font-semibold text-slate-900 mt-0.5">{order.customerName}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Tanggal masuk</p>
+              <p className="font-semibold text-slate-900 mt-0.5">{order.createdAtLabel}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Estimasi selesai</p>
+              <p className="font-semibold text-slate-900 mt-0.5">
+                {order.estimateDateLabel} ·{' '}
+                {order.estimateTimeLabel.replace('pukul ', '').replace(' WIB', '')}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Kasir</p>
+              <p className="font-semibold text-slate-900 mt-0.5">{order.cashierName}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-500">Pembayaran</p>
+              <p className="font-semibold text-slate-900 mt-0.5">
+                {getPaymentMethodLabel(order.paymentMethod)}
+              </p>
+            </div>
+          </div>
+
+          <div className="h-px bg-slate-200" />
+
+          {/* Rincian Biaya */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between text-xs text-slate-500">
+              <span>Rincian</span>
+              <span>Jumlah</span>
+            </div>
+
+            {order.weightKg > 0 && (
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Kiloan · {order.washModeLabel}
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {order.packageLabel} · {formatWeightId(order.weightKg)} kg ×{' '}
+                    {formatRupiah(order.pricePerKg)}
+                  </p>
+                </div>
+                <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                  {formatRupiah(order.rawKiloanPrice)}
+                </p>
+              </div>
+            )}
+
+            {(order.additionalFee ?? 0) > 0 && (
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Treatment Noda / Khusus
+                  </p>
+                  <p className="text-xs text-slate-500">Biaya flat per nota</p>
+                </div>
+                <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                  {formatRupiah(order.additionalFee ?? 0)}
+                </p>
+              </div>
+            )}
+
+            {order.selectedSatuan.map((entry) => (
+              <div key={entry.item.id} className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Satuan · {entry.item.name}
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {entry.quantity} × {formatRupiah(entry.item.price)}
+                  </p>
+                </div>
+                <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                  {formatRupiah(entry.subtotal)}
+                </p>
+              </div>
+            ))}
+
+            {(order.customSatuanPrice ?? 0) > 0 && (
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Item Satuan Lainnya
+                  </p>
+                  <p className="text-xs text-slate-500">Input nominal manual</p>
+                </div>
+                <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                  {formatRupiah(order.customSatuanPrice ?? 0)}
+                </p>
+              </div>
+            )}
+
+            {order.selectedDryClean?.map((entry) => (
+              <div key={`dc-${entry.item.id}`} className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Dry Clean · {entry.item.name}
+                  </p>
+                  <p className="text-xs text-slate-500 tabular-nums">
+                    {entry.quantity} × {formatRupiah(entry.item.price)}
+                  </p>
+                </div>
+                <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                  {formatRupiah(entry.subtotal)}
+                </p>
+              </div>
+            ))}
+
+            {(order.customDryCleanPrice ?? 0) > 0 && (
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    Dry Clean Lainnya
+                  </p>
+                  <p className="text-xs text-slate-500">Input nominal manual</p>
+                </div>
+                <p className="text-sm font-semibold text-slate-900 tabular-nums">
+                  {formatRupiah(order.customDryCleanPrice ?? 0)}
+                </p>
+              </div>
+            )}
+
+            <div className="border-t border-dashed border-slate-300 my-1" />
+
+            <div className="flex items-center justify-between text-sm text-slate-600">
+              <span>Subtotal</span>
+              <span className="tabular-nums">{formatRupiah(order.subtotalRaw)}</span>
+            </div>
+
+            {order.roundingDelta !== 0 && (
+              <div className="flex items-center justify-between text-sm text-slate-600">
+                <span>Pembulatan</span>
+                <span className="tabular-nums">{formatRupiah(order.roundingDelta)}</span>
+              </div>
+            )}
+
+            {/* Total Box */}
+            <div className="rounded-xl bg-brand-50 px-4 py-3.5 flex items-center justify-between">
+              <span className="text-base font-bold text-slate-900">Total</span>
+              <span className="text-[28px] font-bold text-slate-900 tabular-nums">
+                {formatRupiah(order.totalPrice)}
+              </span>
+            </div>
+
+            {order.paymentStatus === 'PAID' &&
+              order.paymentMethod === 'CASH' &&
+              order.cashReceived > 0 && (
+                <div className="space-y-1.5 pt-1 text-sm text-slate-600">
+                  <div className="flex items-center justify-between">
+                    <span>Dibayar tunai</span>
+                    <span className="tabular-nums">{formatRupiah(order.cashReceived)}</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span>Kembalian</span>
+                    <span className="tabular-nums">{formatRupiah(order.changeAmount)}</span>
+                  </div>
+                </div>
+              )}
+          </div>
+        </article>
+
+        {/* Ketentuan Pengambilan */}
+        <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2">
+          <h3 className="text-sm font-bold text-slate-900">Ketentuan pengambilan</h3>
+          <ul className="text-xs text-slate-600 space-y-1 list-disc pl-4 leading-[18px]">
+            <li>Tunjukkan nota ini (layar HP atau cetak) saat mengambil cucian.</li>
+            <li>Cek cucian di tempat. Keluhan paling lambat 1×24 jam setelah diambil.</li>
+            <li>Cucian yang tidak diambil lebih dari 30 hari di luar tanggung jawab kami.</li>
+          </ul>
+          {order.notes && (
+            <p className="text-xs text-slate-500 pt-1">
+              Catatan cucian: <span className="text-slate-700">{order.notes}</span>
+            </p>
+          )}
+        </section>
+
+        {/* Tombol Aksi */}
+        <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <a
+            href={toWhatsAppLink(order.customerPhone, shareText)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg bg-brand-600 text-white hover:bg-brand-800 font-semibold text-sm transition-all"
+          >
+            <Send className="w-4 h-4" />
+            <span>Kirim / Bagikan via WhatsApp</span>
+          </a>
+
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => window.print()}
+            className="w-full"
+          >
+            <Download className="w-4 h-4 text-slate-600" />
+            <span>Unduh / Cetak Nota</span>
+          </Button>
+        </div>
+
+        <p className="text-center text-xs text-slate-500 pb-4">
+          Halaman ini bisa dibuka tanpa login. Tautan khusus untuk nota #{order.orderCode}.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+export default PublicReceiptPage;

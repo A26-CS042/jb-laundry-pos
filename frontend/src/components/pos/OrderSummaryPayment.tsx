@@ -100,8 +100,8 @@ export function OrderSummaryPayment({
 
   const roundingLabel =
     roundingRule.mode === 'FLOOR'
-      ? 'Pembulatan ke bawah (ribuan)'
-      : 'Pembulatan (ribuan terdekat)';
+      ? 'Pembulatan tunai ke bawah (ribuan)'
+      : 'Pembulatan tunai (ribuan terdekat)';
 
   const queueNote =
     orderCount !== null
@@ -240,6 +240,13 @@ export function OrderSummaryPayment({
             <div className="flex items-center justify-between gap-2 text-sm text-slate-600 leading-[21px]">
               <span>{roundingLabel}</span>
               <span className="tabular-nums">{formatRupiah(pricing.roundingDelta)}</span>
+            </div>
+          )}
+
+          {!payOnPickup && paymentMethod !== 'CASH' && pricing.subtotalRaw % 1000 !== 0 && (
+            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 leading-[18px]">
+              <span>Pembulatan</span>
+              <span>Tidak berlaku ({paymentMethod === 'QRIS' ? 'QRIS' : 'Transfer'} bayar penuh)</span>
             </div>
           )}
 

@@ -160,6 +160,8 @@ export function CashierPosPage(): JSX.Element {
     );
   }, [dryCleanQuantities]);
 
+  const applyRounding = !payOnPickup && paymentMethod === 'CASH';
+
   const pricing = useMemo(
     () =>
       calculatePosPrice({
@@ -173,6 +175,7 @@ export function CashierPosPage(): JSX.Element {
         hasTreatment,
         customSatuanPrice,
         customDryCleanPrice,
+        applyRounding,
       }),
     [
       serviceTab,
@@ -185,6 +188,7 @@ export function CashierPosPage(): JSX.Element {
       hasTreatment,
       customSatuanPrice,
       customDryCleanPrice,
+      applyRounding,
     ]
   );
 
@@ -482,15 +486,16 @@ export function CashierPosPage(): JSX.Element {
       }
 
       if (!payOnPickup) {
+        const payableTotal = pricing.totalPrice > 0 ? pricing.totalPrice : activeOrder.total_price;
         try {
           await createTransaction({
             order_id: activeOrder.id,
             payment_method: paymentMethod,
-            amount: activeOrder.total_price,
+            amount: payableTotal,
             notes:
-              paymentMethod === 'CASH' && cashReceived > activeOrder.total_price
+              paymentMethod === 'CASH' && cashReceived > payableTotal
                 ? `Tunai diterima ${formatRupiah(cashReceived)}, kembalian ${formatRupiah(
-                    cashReceived - activeOrder.total_price
+                    cashReceived - payableTotal
                   )}`
                 : null,
           });
@@ -506,7 +511,7 @@ export function CashierPosPage(): JSX.Element {
         }
       }
 
-      const finalTotal = activeOrder.total_price;
+      const finalTotal = pricing.totalPrice > 0 ? pricing.totalPrice : activeOrder.total_price;
       const finalChange =
         !payOnPickup && paymentMethod === 'CASH'
           ? Math.max(0, cashReceived - finalTotal)

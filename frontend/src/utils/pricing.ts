@@ -146,7 +146,27 @@ export function getWashModeLabel(washMode: KiloanWashMode): string {
 }
 
 /**
+ * Menghitung pembulatan nominal rupiah sesuai aturan (default: ribuan terdekat, <= Rp500 ke bawah).
+ */
+export function roundPriceToRule(amount: number, rule: RoundingRule): number {
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return 0;
+  }
+  const unit = Math.max(1, rule.unit);
+  const roundedAmount = Math.round(amount);
+  const base = Math.floor(roundedAmount / unit) * unit;
+
+  if (rule.mode === 'FLOOR') {
+    return base;
+  }
+
+  const remainder = roundedAmount - base;
+  return remainder <= unit / 2 ? base : base + unit;
+}
+
+/**
  * Menghitung pembulatan biaya kiloan menggunakan aritmetika integer (seperseratus kg).
+ * Untuk mode NEAREST, sisa <= setengah unit (mis. <= Rp500) dibulatkan ke bawah.
  */
 export function roundKiloanPrice(weightKg: number, pricePerKg: number, rule: RoundingRule): number {
   if (!Number.isFinite(weightKg) || weightKg <= 0 || pricePerKg <= 0) {
@@ -155,13 +175,14 @@ export function roundKiloanPrice(weightKg: number, pricePerKg: number, rule: Rou
   const unit = Math.max(1, rule.unit);
   const rawHundredths = Math.round(weightKg * 100) * pricePerKg;
   const unitHundredths = unit * 100;
+  const steps = Math.floor(rawHundredths / unitHundredths);
 
-  const steps =
-    rule.mode === 'FLOOR'
-      ? Math.floor(rawHundredths / unitHundredths)
-      : Math.floor((rawHundredths + unitHundredths / 2) / unitHundredths);
+  if (rule.mode === 'FLOOR') {
+    return steps * unit;
+  }
 
-  return steps * unit;
+  const remainderHundredths = rawHundredths - steps * unitHundredths;
+  return remainderHundredths <= unitHundredths / 2 ? steps * unit : (steps + 1) * unit;
 }
 
 export interface CalculatePosPriceParams {
@@ -175,6 +196,8 @@ export interface CalculatePosPriceParams {
   hasTreatment?: boolean;
   customSatuanPrice?: number;
   customDryCleanPrice?: number;
+  /** Pembulatan ke ribuan terdekat hanya aktif untuk pembayaran Tunai. */
+  applyRounding?: boolean;
 }
 
 /**
@@ -191,6 +214,7 @@ export function calculatePosPrice({
   hasTreatment = false,
   customSatuanPrice = 0,
   customDryCleanPrice = 0,
+  applyRounding = true,
 }: CalculatePosPriceParams): PriceCalculationResult {
   const activeTariffMap = getTariffMapForMode(catalog, washMode);
   const activeTariff = activeTariffMap[speedPackage];
@@ -198,7 +222,12 @@ export function calculatePosPrice({
   const validWeight = serviceTab === 'KILOAN' && Number.isFinite(weightKg) && weightKg > 0 ? weightKg : 0;
   const pricePerKg = serviceTab === 'KILOAN' ? activeTariff.pricePerKg : 0;
   const rawKiloanPrice = validWeight > 0 ? Math.round((Math.round(validWeight * 100) * pricePerKg) / 100) : 0;
-  const kiloanSubtotal = validWeight > 0 ? roundKiloanPrice(validWeight, pricePerKg, catalog.rounding) : 0;
+  const kiloanSubtotal =
+    validWeight > 0
+      ? applyRounding
+        ? roundKiloanPrice(validWeight, pricePerKg, catalog.rounding)
+        : rawKiloanPrice
+      : 0;
 
   const additionalFee =
     serviceTab === 'KILOAN' && washMode !== 'IRON_ONLY' && hasTreatment ? catalog.treatmentFee : 0;
@@ -214,7 +243,7 @@ export function calculatePosPrice({
   const combinedSatuanPrice = satuanSubtotal + dryCleanSubtotal;
 
   const subtotalRaw = rawKiloanPrice + additionalFee + combinedSatuanPrice;
-  const totalPrice = kiloanSubtotal + additionalFee + combinedSatuanPrice;
+  const totalPrice = applyRounding ? roundPriceToRule(subtotalRaw, catalog.rounding) : subtotalRaw;
   const roundingDelta = totalPrice - subtotalRaw;
 
   return {

@@ -4,6 +4,7 @@ import {
   List,
   LogOut,
   MessageSquare,
+  Package,
   ReceiptText,
   TrendingUp,
 } from 'lucide-react';
@@ -27,7 +28,7 @@ export function AppShell({
   children,
 }: AppShellProps): JSX.Element {
   const navigate = useNavigate();
-  const { user, logout, orders, chatHistory, pushToast } = useApp();
+  const { user, logout, orders, pickupQueue, aiInbox, pushToast } = useApp();
 
   const handleLogout = (): void => {
     logout();
@@ -83,7 +84,36 @@ export function AppShell({
             </NavLink>
 
             <NavLink
-              to="/chat-parser"
+              to="/antrean-pickup"
+              className={({ isActive }) =>
+                cn(
+                  'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
+                  isActive
+                    ? 'bg-brand-100 text-brand-800 font-semibold'
+                    : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
+                )
+              }
+            >
+              {({ isActive }) => (
+                <>
+                  <Package
+                    className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
+                  />
+                  <span className="flex-1 truncate">Antrean Pick-Up</span>
+                  <span
+                    className={cn(
+                      'inline-flex items-center justify-center px-2 h-5 rounded-full text-xs font-semibold tabular-nums',
+                      isActive ? 'bg-white/80 text-brand-800' : 'bg-slate-100 text-slate-700'
+                    )}
+                  >
+                    {pickupQueue.length}
+                  </span>
+                </>
+              )}
+            </NavLink>
+
+            <NavLink
+              to="/ai-intent"
               className={({ isActive }) =>
                 cn(
                   'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
@@ -98,14 +128,14 @@ export function AppShell({
                   <MessageSquare
                     className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
                   />
-                  <span className="flex-1 truncate">Chat Parser WA</span>
+                  <span className="flex-1 truncate">AI Intent &amp; Chat WA</span>
                   <span
                     className={cn(
                       'inline-flex items-center justify-center px-2 h-5 rounded-full text-xs font-semibold tabular-nums',
                       isActive ? 'bg-white/80 text-brand-800' : 'bg-slate-100 text-slate-700'
                     )}
                   >
-                    {chatHistory.length}
+                    {aiInbox.length}
                   </span>
                 </>
               )}
@@ -229,7 +259,7 @@ export function AppShell({
       {/* Bottom Navigation Mobile (68px) */}
       <nav
         aria-label="Navigasi bawah mobile"
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 h-[68px] bg-white border-t border-slate-200 grid grid-cols-4"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 h-[68px] bg-white border-t border-slate-200 grid grid-cols-5"
       >
         <NavLink
           to="/kasir"
@@ -242,8 +272,8 @@ export function AppShell({
         >
           {({ isActive }) => (
             <>
-              <ReceiptText className="w-[22px] h-[22px]" />
-              <span className={cn('text-xs leading-[18px]', isActive ? 'font-bold' : 'font-medium')}>
+              <ReceiptText className="w-[20px] h-[20px]" />
+              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
                 Kasir
               </span>
             </>
@@ -251,7 +281,7 @@ export function AppShell({
         </NavLink>
 
         <NavLink
-          to="/chat-parser"
+          to="/antrean-pickup"
           className={({ isActive }) =>
             cn(
               'flex flex-col items-center justify-center gap-1 h-full relative',
@@ -261,8 +291,27 @@ export function AppShell({
         >
           {({ isActive }) => (
             <>
-              <MessageSquare className="w-[22px] h-[22px]" />
-              <span className={cn('text-xs leading-[18px]', isActive ? 'font-bold' : 'font-medium')}>
+              <Package className="w-[20px] h-[20px]" />
+              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
+                Pick-Up
+              </span>
+            </>
+          )}
+        </NavLink>
+
+        <NavLink
+          to="/ai-intent"
+          className={({ isActive }) =>
+            cn(
+              'flex flex-col items-center justify-center gap-1 h-full relative',
+              isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-800'
+            )
+          }
+        >
+          {({ isActive }) => (
+            <>
+              <MessageSquare className="w-[20px] h-[20px]" />
+              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
                 Chat WA
               </span>
             </>
@@ -280,8 +329,8 @@ export function AppShell({
         >
           {({ isActive }) => (
             <>
-              <List className="w-[22px] h-[22px]" />
-              <span className={cn('text-xs leading-[18px]', isActive ? 'font-bold' : 'font-medium')}>
+              <List className="w-[20px] h-[20px]" />
+              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
                 Pesanan
               </span>
             </>
@@ -299,8 +348,8 @@ export function AppShell({
         >
           {({ isActive }) => (
             <>
-              <TrendingUp className="w-[22px] h-[22px]" />
-              <span className={cn('text-xs leading-[18px]', isActive ? 'font-bold' : 'font-medium')}>
+              <TrendingUp className="w-[20px] h-[20px]" />
+              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
                 Rekap Kas
               </span>
             </>

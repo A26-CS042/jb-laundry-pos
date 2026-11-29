@@ -1,10 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
+  AiInboxMessage,
+  AiInboxStatus,
   AuthUser,
   ChatParserHistoryItem,
   CreatedOrderData,
   OrderRecord,
   PaymentMethod,
+  PickupQueueItem,
   ToastItem,
   ToastType,
   UiOrderStatus,
@@ -12,6 +15,7 @@ import {
 } from '../types/pos';
 import { fetchOrdersList } from '../services/posApi';
 import { formatCompletionEstimate, formatIndonesianDateInfo, formatWeightId } from '../utils/format';
+import { buildIntentAutoReply } from '../utils/pickupAi';
 
 const USER_STORAGE_KEY = 'jb_laundry_user';
 
@@ -367,6 +371,157 @@ function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
   };
 }
 
+const INITIAL_PICKUP_QUEUE: PickupQueueItem[] = [
+  {
+    id: 'pickup-014',
+    orderCode: 'JBL-20261128-014',
+    receivedTime: '18.40',
+    customerName: 'Budi Santoso',
+    customerPhone: '0812-0000-0001',
+    locationType: 'POS_WISMA_SANI',
+    pickupLocation: 'Pos Wisma Sani',
+    bagType: 'TOTEBAG_JB',
+    bagLabel: 'Totebag JB Laundry',
+    checklist: [
+      { id: 'kemeja', label: 'Kemeja', quantity: 2 },
+      { id: 'kaos', label: 'Kaos', quantity: 5 },
+      { id: 'celana-panjang', label: 'Celana Panjang', quantity: 2 },
+      { id: 'celana-pendek', label: 'Celana Pendek', quantity: 1 },
+      { id: 'handuk', label: 'Handuk', quantity: 1 },
+      { id: 'daleman', label: 'Daleman', quantity: 3 },
+      { id: 'kaos-kaki', label: 'Kaos Kaki', quantity: 2 },
+    ],
+    totalPieces: 16,
+    detectedSatuan: [{ itemId: 'sprei', name: 'Sprei', price: 20000, quantity: 1 }],
+    note: 'Ada 1 sprei, baju putih tolong dipisah ya, sudah ditaruh di pos Mas Darmin',
+    aiTags: [
+      { label: '1 Sprei', variant: 'info', kind: 'satuan' },
+      { label: 'Pisah Baju Putih', variant: 'warning', kind: 'warning' },
+    ],
+    status: 'MENUNGGU_TIMBANG',
+  },
+  {
+    id: 'pickup-015',
+    orderCode: 'JBL-20261128-015',
+    receivedTime: '19.05',
+    customerName: 'Rina Wulandari',
+    customerPhone: '0812-0000-0002',
+    locationType: 'POS_WISMA_SANI',
+    pickupLocation: 'Pos Wisma Sani',
+    bagType: 'TAS_KAIN_SENDIRI',
+    bagLabel: 'Tas Kain Sendiri',
+    checklist: [
+      { id: 'kemeja', label: 'Kemeja', quantity: 2 },
+      { id: 'kaos', label: 'Kaos', quantity: 3 },
+      { id: 'celana-panjang', label: 'Celana Panjang', quantity: 2 },
+      { id: 'hijab', label: 'Hijab', quantity: 2 },
+    ],
+    totalPieces: 9,
+    detectedSatuan: [],
+    note: '',
+    aiTags: [],
+    status: 'MENUNGGU_JEMPUT',
+  },
+  {
+    id: 'pickup-016',
+    orderCode: 'JBL-20261128-016',
+    receivedTime: '19.21',
+    customerName: 'Hendra',
+    customerPhone: '0817-0000-0005',
+    locationType: 'RUMAH',
+    pickupLocation: 'Jl. Swadaya Raya No. 12',
+    bagType: 'KANTONG_PLASTIK',
+    bagLabel: 'Kantong Plastik',
+    checklist: [
+      { id: 'kaos', label: 'Kaos', quantity: 5 },
+      { id: 'celana-pendek', label: 'Celana Pendek', quantity: 3 },
+      { id: 'handuk', label: 'Handuk', quantity: 2 },
+      { id: 'kaos-kaki', label: 'Kaos Kaki', quantity: 2 },
+    ],
+    totalPieces: 12,
+    detectedSatuan: [],
+    note: 'Jemput sebelum jam 8 malam',
+    aiTags: [],
+    status: 'MENUNGGU_JEMPUT',
+  },
+];
+
+const DEFAULT_PICKUP_URL =
+  typeof window !== 'undefined' ? `${window.location.origin}/pickup` : 'http://localhost:5173/pickup';
+
+const INITIAL_AI_INBOX: AiInboxMessage[] = [
+  {
+    id: 'inbox-1',
+    initials: 'RW',
+    customerName: 'Rina Wulandari',
+    customerPhone: '081200000002',
+    timeLabel: '19.04',
+    rawText: 'Oke pak, saya mau ngelaundry ya, cucian udah saya taruh di pos Wisma Sani',
+    intent: 'PEMESANAN',
+    confidence: 96,
+    isFallback: false,
+    status: 'MENUNGGU_FORM',
+    routeLabel: 'Form Pick-Up Publik (/pickup) -> Antrean Pick-Up',
+    suggestedReply: buildIntentAutoReply('PEMESANAN', 'Rina Wulandari', DEFAULT_PICKUP_URL),
+  },
+  {
+    id: 'inbox-2',
+    initials: 'AP',
+    customerName: 'Andi Pratama',
+    customerPhone: '081300000003',
+    timeLabel: '19.02',
+    rawText: 'Pak, cuci express 24 jam per kilo berapa? Bisa cuci bedcover?',
+    intent: 'TANYA_TARIF',
+    confidence: 95,
+    isFallback: false,
+    status: 'DIJAWAB_OTOMATIS',
+    routeLabel: 'Sistem RAG Tarif & SOP -> Jawaban Otomatis',
+    suggestedReply: buildIntentAutoReply('TANYA_TARIF', 'Andi Pratama', DEFAULT_PICKUP_URL),
+  },
+  {
+    id: 'inbox-3',
+    initials: 'HG',
+    customerName: 'Hendra Gunawan',
+    customerPhone: '081700000005',
+    timeLabel: '18.47',
+    rawText: 'Baju saya kurang satu kemarin waktu diantar, kemeja warna biru belum ada.',
+    intent: 'KELUHAN',
+    confidence: 94,
+    isFallback: false,
+    status: 'ESKALASI_OWNER',
+    routeLabel: 'Eskalasi ke Owner -> Ditangani Manual',
+    suggestedReply: buildIntentAutoReply('KELUHAN', 'Hendra Gunawan', DEFAULT_PICKUP_URL),
+  },
+  {
+    id: 'inbox-4',
+    initials: 'SR',
+    customerName: 'Siti Rahmawati',
+    customerPhone: '081500000004',
+    timeLabel: '18.20',
+    rawText: 'Halo kak, mau tanya pesanan atas nama Siti Rahmawati sudah selesai disetrika belum ya?',
+    intent: 'TANYA_STATUS',
+    confidence: 92,
+    isFallback: false,
+    status: 'DIJAWAB_OTOMATIS',
+    routeLabel: 'Sistem RAG Status & Nota Digital -> Jawaban Otomatis',
+    suggestedReply: buildIntentAutoReply('TANYA_STATUS', 'Siti Rahmawati', DEFAULT_PICKUP_URL),
+  },
+  {
+    id: 'inbox-5',
+    initials: 'WA',
+    customerName: 'Nomor +62 819-3311-0099',
+    customerPhone: '081933110099',
+    timeLabel: '17.55',
+    rawText: 'Bisa pesan nasi goreng spesial sama es teh manis diantar ke kamar?',
+    intent: 'OUT_OF_DOMAIN',
+    confidence: 98,
+    isFallback: false,
+    status: 'DITOLAK_SOPAN',
+    routeLabel: 'Guardrails Di Luar Topik -> Penolakan Sopan',
+    suggestedReply: buildIntentAutoReply('OUT_OF_DOMAIN', 'Kak', DEFAULT_PICKUP_URL),
+  },
+];
+
 interface AppContextValue {
   user: AuthUser;
   login: (role: UserRole, username: string, remember: boolean) => void;
@@ -375,6 +530,12 @@ interface AppContextValue {
   addOrder: (order: OrderRecord) => void;
   updateOrderStatus: (orderId: string, status: UiOrderStatus) => void;
   markOrderPaid: (orderId: string, method: PaymentMethod) => void;
+  pickupQueue: PickupQueueItem[];
+  addPickupQueueItem: (item: PickupQueueItem) => void;
+  completePickupItem: (pickupId: string) => void;
+  aiInbox: AiInboxMessage[];
+  addAiInboxMessage: (item: AiInboxMessage) => void;
+  updateAiInboxStatus: (inboxId: string, status: AiInboxStatus) => void;
   chatHistory: ChatParserHistoryItem[];
   addChatHistory: (item: ChatParserHistoryItem) => void;
   toasts: ToastItem[];
@@ -405,6 +566,8 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
   });
 
   const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
+  const [pickupQueue, setPickupQueue] = useState<PickupQueueItem[]>(INITIAL_PICKUP_QUEUE);
+  const [aiInbox, setAiInbox] = useState<AiInboxMessage[]>(INITIAL_AI_INBOX);
   const [chatHistory, setChatHistory] = useState<ChatParserHistoryItem[]>(INITIAL_CHAT_HISTORY);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -503,6 +666,24 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     );
   }, []);
 
+  const addPickupQueueItem = useCallback((item: PickupQueueItem) => {
+    setPickupQueue((prev) => [item, ...prev]);
+  }, []);
+
+  const completePickupItem = useCallback((pickupId: string) => {
+    setPickupQueue((prev) => prev.filter((item) => item.id !== pickupId));
+  }, []);
+
+  const addAiInboxMessage = useCallback((item: AiInboxMessage) => {
+    setAiInbox((prev) => [item, ...prev]);
+  }, []);
+
+  const updateAiInboxStatus = useCallback((inboxId: string, status: AiInboxStatus) => {
+    setAiInbox((prev) =>
+      prev.map((item) => (item.id === inboxId ? { ...item, status } : item))
+    );
+  }, []);
+
   const addChatHistory = useCallback((item: ChatParserHistoryItem) => {
     setChatHistory((prev) => [item, ...prev].slice(0, 10));
   }, []);
@@ -517,6 +698,12 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         addOrder,
         updateOrderStatus,
         markOrderPaid,
+        pickupQueue,
+        addPickupQueueItem,
+        completePickupItem,
+        aiInbox,
+        addAiInboxMessage,
+        updateAiInboxStatus,
         chatHistory,
         addChatHistory,
         toasts,

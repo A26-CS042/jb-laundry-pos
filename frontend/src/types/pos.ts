@@ -352,3 +352,70 @@ export interface DashboardData {
   dailyRows: DailyCashRow[];
   isFromBackend: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Antrean Pick-Up & AI 4-Intent Router Inbox (Owner UAT Iteration)
+// ---------------------------------------------------------------------------
+
+export type PickupLocationType = 'POS_WISMA_SANI' | 'OUTLET' | 'RUMAH';
+
+export type PickupBagType =
+  | 'TOTEBAG_JB'
+  | 'KANTONG_PLASTIK'
+  | 'TAS_KAIN_SENDIRI'
+  | 'LAINNYA';
+
+export type PickupQueueStatus = 'MENUNGGU_TIMBANG' | 'MENUNGGU_JEMPUT';
+
+export interface PickupChecklistEntry {
+  id: string;
+  label: string;
+  quantity: number;
+}
+
+export interface PickupAlertTag {
+  label: string;
+  variant: 'info' | 'warning' | 'danger';
+  kind: 'location' | 'warning' | 'urgent' | 'satuan';
+}
+
+export interface PickupQueueItem {
+  id: string;
+  orderCode: string;
+  receivedTime: string;
+  customerName: string;
+  customerPhone: string;
+  locationType: PickupLocationType;
+  pickupLocation: string;
+  bagType: PickupBagType;
+  bagLabel: string;
+  checklist: PickupChecklistEntry[];
+  totalPieces: number;
+  detectedSatuan: Array<{ itemId: string; name: string; price: number; quantity: number }>;
+  note: string;
+  aiTags: PickupAlertTag[];
+  status: PickupQueueStatus;
+}
+
+export type AiInboxStatus =
+  | 'MENUNGGU_FORM'
+  | 'DIJAWAB_OTOMATIS'
+  | 'ESKALASI_OWNER'
+  | 'DITOLAK_SOPAN'
+  | 'MASUK_ANTREAN';
+
+export interface AiInboxMessage {
+  id: string;
+  initials: string;
+  customerName: string;
+  customerPhone: string;
+  timeLabel: string;
+  rawText: string;
+  intent: AiIntentType;
+  confidence: number;
+  isFallback: boolean;
+  status: AiInboxStatus;
+  routeLabel: string;
+  suggestedReply: string;
+  extractedDraft?: AiParsedDraft;
+}

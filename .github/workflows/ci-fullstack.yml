@@ -15,6 +15,21 @@ jobs:
   backend-validation:
     name: Backend Validation (Prisma & TypeScript)
     runs-on: ubuntu-latest
+    services:
+      # Database sementara khusus pengujian integrasi; dibuang setelah job selesai.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: jb_laundry_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v4
@@ -51,6 +66,12 @@ jobs:
       - name: Unit Test Backend (pricing & Joi)
         working-directory: backend
         run: npm test
+
+      - name: Integration Test Backend (PostgreSQL & FastAPI fallback)
+        working-directory: backend
+        run: npm run test:integration
+        env:
+          TEST_DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/jb_laundry_test?schema=public"
 
       - name: Build Backend (tsc)
         working-directory: backend

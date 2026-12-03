@@ -12,6 +12,7 @@ import { PaymentMethod, Prisma } from '@prisma/client';
 import prisma from '../config/prisma';
 import { BUSINESS_TIMEZONE } from '../config/env';
 import aiDsClient from './aiDsClient.service';
+import { DailyHistoryRecord } from '../types/aiDs.types';
 import {
   addDays,
   DateRange,
@@ -25,6 +26,7 @@ import {
 
 const PAYMENT_METHODS: PaymentMethod[] = ['CASH', 'QRIS', 'BCA_TRANSFER'];
 const BASELINE_WEEKS = 4;
+const DEMAND_LOOKBACK_DAYS = 21;
 
 const DEFAULT_SUMMARY_DAYS = 1;
 const DEFAULT_TREND_DAYS = 30;
@@ -51,7 +53,10 @@ export const getCashSummary = async (query: Partial<DateRange>) => {
   const [byMethod, orderTotals, paidTowardOrders] = await Promise.all([
     prisma.transaction.groupBy({
       by: ['payment_method'],
-      where: { paid_at: { gte: start, lt: end } },
+      where: {
+        paid_at: { gte: start, lt: end },
+        order: { order_status: notCancelled },
+      },
       _sum: { amount: true },
       _count: { _all: true },
     }),
@@ -148,8 +153,10 @@ export const getRevenueTrend = async (query: Partial<DateRange> & { granularity:
              SUM(t.amount)::bigint AS amount,
              COUNT(*)::int AS transactions
       FROM transactions t
+      JOIN orders o ON o.id = t.order_id
       WHERE t.paid_at >= (${startIso}::timestamptz AT TIME ZONE 'UTC')
         AND t.paid_at < (${endIso}::timestamptz AT TIME ZONE 'UTC')
+        AND o.order_status <> 'CANCELLED'
       GROUP BY 1, 2
       ORDER BY 1`),
     prisma.$queryRaw<OrderTrendRow[]>(Prisma.sql`
@@ -278,15 +285,68 @@ const loadSameWeekdays = async (target: string): Promise<DailyLoad[]> => {
   });
 };
 
-export const getLoadProjection = async (query: { date?: string }) => {
-  const target = query.date ?? addDays(toBusinessDateString(new Date()), 1);
+/**
+ * Riwayat harian kontinu (Query 7 CS042-46) untuk menyuplai payload `history[]`
+ * ke endpoint POST /api/v1/predict-demand di ai-service.
+ */
+export const loadDailyHistory = async (
+  endDate: string,
+  lookbackDays: number = DEMAND_LOOKBACK_DAYS
+): Promise<DailyHistoryRecord[]> => {
+  const fromDate = addDays(endDate, -(lookbackDays - 1));
+  const { start, end } = toUtcBounds({ from: fromDate, to: endDate });
 
-  const prediction = await aiDsClient.predictDailyDemand({ date: target });
+  const rows = await prisma.$queryRaw<
+    Array<{ bucket: string; total_berat_kg: number; total_transaksi: number; total_omzet_rp: number }>
+  >(Prisma.sql`
+    SELECT to_char((o.created_at AT TIME ZONE 'UTC') AT TIME ZONE ${BUSINESS_TIMEZONE}, 'YYYY-MM-DD') AS bucket,
+           ROUND(COALESCE(SUM(o.weight_kg), 0)::numeric, 1)::float8 AS total_berat_kg,
+           COUNT(*)::int AS total_transaksi,
+           COALESCE(SUM(o.total_price), 0)::bigint::float8 AS total_omzet_rp
+    FROM orders o
+    WHERE o.created_at >= (${start.toISOString()}::timestamptz AT TIME ZONE 'UTC')
+      AND o.created_at < (${end.toISOString()}::timestamptz AT TIME ZONE 'UTC')
+      AND o.order_status <> 'CANCELLED'
+    GROUP BY 1`);
+
+  const byDate = new Map(rows.map((r) => [r.bucket, r]));
+  return listBuckets({ from: fromDate, to: endDate }, 'day').map((date) => {
+    const row = byDate.get(date);
+    return {
+      Tanggal: date,
+      Total_Berat_kg: Number(row?.total_berat_kg ?? 0),
+      Total_Transaksi: Number(row?.total_transaksi ?? 0),
+      Total_Omzet_Rp: Number(row?.total_omzet_rp ?? 0),
+    };
+  });
+};
+
+export const getLoadProjection = async (query: { date?: string }) => {
+  const today = toBusinessDateString(new Date());
+  const target = query.date ?? addDays(today, 1);
+
+  const horizon = diffDays(today, target);
+  const asOf = horizon >= 1 && horizon <= 7 ? today : addDays(target, -1);
+  const nDays = horizon >= 1 && horizon <= 7 ? horizon : 1;
+
+  const history = await loadDailyHistory(asOf, DEMAND_LOOKBACK_DAYS);
+  const hasHistory = history.some((row) => row.Total_Transaksi > 0);
+
+  const prediction = await aiDsClient.predictDailyDemand({
+    n_days: nDays,
+    history: hasHistory ? history : undefined,
+    as_of: asOf,
+    targetDate: target,
+  });
+
   if (!prediction.isFallback && (prediction.predictedOrders !== null || prediction.predictedTotalKg !== null)) {
     return {
       date: target,
       predicted_orders: prediction.predictedOrders,
       predicted_weight_kg: prediction.predictedTotalKg,
+      predicted_revenue_rp: prediction.predictedRevenueRp,
+      data_source: prediction.dataSource,
+      forecasts: prediction.forecasts,
       source: 'MODEL' as const,
       is_fallback: false,
       baseline_samples: [] as DailyLoad[],
@@ -301,6 +361,9 @@ export const getLoadProjection = async (query: { date?: string }) => {
     date: target,
     predicted_orders: baseline?.orders ?? null,
     predicted_weight_kg: baseline?.weight_kg ?? null,
+    predicted_revenue_rp: null,
+    data_source: null,
+    forecasts: [] as unknown[],
     source: baseline ? ('BASELINE' as const) : null,
     is_fallback: true,
     baseline_samples: samples,

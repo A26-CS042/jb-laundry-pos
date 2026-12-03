@@ -158,7 +158,10 @@ export const getCashReport = async (query: Partial<DateRange>): Promise<CashRepo
 
   const [lines, summary, services] = await Promise.all([
     prisma.transaction.findMany({
-      where: { paid_at: { gte: start, lt: end } },
+      where: {
+        paid_at: { gte: start, lt: end },
+        order: { order_status: { not: 'CANCELLED' } },
+      },
       orderBy: [{ paid_at: 'asc' }, { created_at: 'asc' }],
       select: {
         paid_at: true,

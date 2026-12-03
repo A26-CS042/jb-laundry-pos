@@ -26,7 +26,7 @@ flowchart LR
 ```
 
 > [!NOTE]
-> Frontend berkomunikasi secara eksklusif dengan Backend Express (`/api/v1`). Akses ke microservice eksternal (AI WhatsApp Parser `/api/v1/parse-chat` dan model Data Science `/api/v1/predict-turnaround`, `/api/v1/predict-demand`) ditangani sepenuhnya oleh backend dengan mekanisme fallback lokal.
+> Frontend berkomunikasi secara eksklusif dengan Backend Express (`/api/v1`). Akses ke microservice eksternal (AI WhatsApp Parser `/api/v1/parse-chat`, Chatbot RAG `/api/v1/chat`, dan model Data Science `/api/v1/predict-churn`, `/api/v1/predict-demand`) ditangani sepenuhnya oleh backend dengan mekanisme fallback lokal.
 
 ---
 
@@ -92,6 +92,8 @@ Frontend berjalan pada `http://localhost:5173` (`npm run typecheck` untuk memeri
 | :---: | :--- | :--- |
 | `GET` | `/api/v1/health` | Pemeriksaan status aktif server gateway backend |
 | `POST` | `/api/v1/ai/parse-whatsapp` | Ekstraksi pesan chat WhatsApp via gateway AI |
+| `POST` | `/api/v1/ai/predict-churn` | Prediksi risiko churn pelanggan via gateway AI/DS |
+| `POST` | `/api/v1/chat` | Proxy chatbot pelanggan multi-turn & Adaptive FAISS RAG |
 | `GET` | `/api/v1/services` | Katalog tarif aktif & aturan pembulatan |
 | `POST` | `/api/v1/orders` | Membuat pesanan dengan kalkulasi tagihan otomatis |
 | `GET` | `/api/v1/orders` | Riwayat pesanan (paginasi & filter status) |

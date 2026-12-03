@@ -172,6 +172,145 @@ Respons `201`:
 
 Penolakan: `409` bila order sudah lunas atau dibatalkan, `422` bila `amount` melebihi sisa tagihan.
 
+### `GET /orders/:id/receipt` (publik)
+
+Data nota digital untuk halaman `/nota/:orderId`. Dapat dibuka siapa pun yang memegang tautan (ID order berupa UUID acak), jadi hanya memuat data yang wajar tercetak di nota: nomor HP disamarkan, alamat jemput, catatan, dan data chat/AI tidak ikut. Respons diberi header `Cache-Control: no-store` dan `X-Robots-Tag: noindex, nofollow`.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "id": "uuid",
+    "order_code": "JBL-20261127-001",
+    "business_name": "JB Laundry",
+    "customer_name": "Pelanggan Demo 1",
+    "customer_phone_masked": "0812****0001",
+    "order_source": "WALK_IN",
+    "order_status": "RECEIVED",
+    "created_at": "2026-11-27T03:00:00.000Z",
+    "service": {
+      "clothing_type": "BIASA",
+      "laundry_type": "REGULER",
+      "laundry_type_name": "Cuci Komplit Reguler",
+      "additional_service": "TREATMENT",
+      "additional_service_name": "Treatment Noda / Khusus",
+      "weight_kg": 3.5
+    },
+    "pricing": { "price_per_kg": 7000, "kiloan_subtotal": 25000, "additional_fee": 10000, "satuan_price": 0, "total_price": 35000 },
+    "payment": { "status": "UNPAID", "amount_paid": 0, "amount_due": 35000, "methods": [], "last_paid_at": null },
+    "estimated_completion": { "at": "2026-11-30T03:00:00.000Z", "source": "SLA" },
+    "receipt_url": "http://localhost:5173/nota/uuid"
+  }
+}
+```
+
+`estimated_completion.source`: `MODEL` bila prediksi DS sudah tersimpan di order, `SLA` bila dihitung dari `default_duration_hours` tarif (Reguler 72 jam, Express 24, Kilat 12), atau `null` bila belum ada (misal `KHUSUS` yang durasinya belum diisi). `404` bila ID tidak ditemukan.
+
+### `GET /orders/:id/whatsapp-link` (kasir)
+
+Tautan `wa.me` siap buka untuk tombol "Kirim WhatsApp" di layar kasir. Memuat nomor lengkap pelanggan, jadi endpoint ini wajib dilindungi begitu modul autentikasi tersedia.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "order_id": "uuid",
+    "order_code": "JBL-20261127-001",
+    "wa_number": "6281200000001",
+    "text": "Halo Kak Pelanggan Demo 1,\nterima kasih sudah mempercayakan cucian ke JB Laundry.\n\nNo. Nota: JBL-20261127-001\nLayanan: Cuci Komplit Reguler (3,5 kg)\nTambahan: Treatment Noda / Khusus\nTotal: Rp35.000\nPembayaran: Belum dibayar\nEstimasi selesai: Senin, 30 November 2026 pukul 10.00 WIB\n\nNota digital: http://localhost:5173/nota/uuid",
+    "url": "https://wa.me/6281200000001?text=Halo%20Kak%20...",
+    "receipt_url": "http://localhost:5173/nota/uuid"
+  }
+}
+```
+
+Nomor `08…`/`+62…`/`62…` dinormalisasi ke `62…`. Teks pesan tidak memuat nomor HP, alamat, maupun catatan internal, dan seluruhnya di-encode di parameter `text`. `422` bila nomor tidak bisa dipakai untuk wa.me.
+
+### Dasbor pemilik (`/dashboard/...`)
+
+Semua tanggal berformat `YYYY-MM-DD` dan dibaca dalam zona waktu outlet (`BUSINESS_TIMEZONE`, default WIB): transaksi pukul 00:10 WIB masuk ke tanggal hari itu. Rentang maksimal 366 hari; `to` sebelum `from` ditolak `400`. Kas masuk dihitung dari `transactions.paid_at`, sedangkan jumlah order, berat, dan tagihan dari `orders.created_at`; order `CANCELLED` tidak dihitung. Rentang tanpa data tetap `200` dengan angka 0 (empty state).
+
+#### `GET /dashboard/summary?from&to`
+
+Default: hari ini. Rekap kas masuk per metode (ketiga metode selalu ada) dan ringkasan order.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "range": { "from": "2026-11-27", "to": "2026-11-27", "timezone": "Asia/Jakarta", "days": 1 },
+    "cash_in": {
+      "total": 31000,
+      "transactions": 2,
+      "by_method": {
+        "CASH": { "amount": 21000, "transactions": 1 },
+        "QRIS": { "amount": 10000, "transactions": 1 },
+        "BCA_TRANSFER": { "amount": 0, "transactions": 0 }
+      }
+    },
+    "orders": { "count": 2, "total_weight_kg": 5, "total_billed": 41000, "outstanding": 0 }
+  }
+}
+```
+
+`outstanding` = sisa tagihan order periode ini (termasuk pembayaran yang masuk setelah periode).
+
+#### `GET /dashboard/revenue-trend?from&to&granularity`
+
+Default: 30 hari terakhir, `granularity=day` (`day` | `week` | `month`; minggu dimulai Senin). Seri lengkap untuk Recharts, periode kosong bernilai 0.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "range": { "from": "2026-10-29", "to": "2026-11-27", "timezone": "Asia/Jakarta", "days": 30 },
+    "granularity": "day",
+    "series": [
+      { "period_start": "2026-11-26", "cash_in_total": 31000, "cash": 21000, "qris": 10000, "bca_transfer": 0, "transactions": 2, "orders": 2, "weight_kg": 5, "billed": 41000 }
+    ],
+    "totals": { "cash_in_total": 31000, "orders": 2, "billed": 41000 }
+  }
+}
+```
+
+#### `GET /dashboard/service-distribution?from&to`
+
+Default: 30 hari terakhir. Distribusi order per `laundry_type`, `clothing_type`, dan `additional_service`, urut dari yang terbanyak.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "range": { "from": "2026-10-29", "to": "2026-11-27", "timezone": "Asia/Jakarta", "days": 30 },
+    "by_laundry_type": [{ "code": "EXPRESS", "name": "Cuci Komplit Express", "orders": 2, "weight_kg": 2, "billed": 55000 }],
+    "by_clothing_type": [{ "code": "BIASA", "name": "Kiloan", "orders": 2, "weight_kg": 5, "billed": 41000 }],
+    "by_additional_service": [{ "code": "TIDAK_ADA", "name": "Tanpa Layanan Tambahan", "orders": 3, "weight_kg": 5, "billed": 76000 }]
+  }
+}
+```
+
+#### `GET /dashboard/load-projection?date`
+
+Default: besok. Meneruskan prediksi Demand Forecasting dari FastAPI (`POST /api/v1/predict-demand`, timeout 2000 ms). Bila layanan DS gagal atau offline, dipakai baseline rata-rata 4 hari yang sama di minggu-minggu sebelumnya (hari tanpa order dihitung 0); bila belum ada riwayat sama sekali, nilainya `null`.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "date": "2026-11-28",
+    "predicted_orders": 7.5,
+    "predicted_weight_kg": 24.38,
+    "source": "BASELINE",
+    "is_fallback": true,
+    "baseline_samples": [{ "date": "2026-11-21", "orders": 10, "weight_kg": 32.5 }],
+    "warning": "Model prediksi belum tersedia. Proyeksi memakai rata-rata 4 hari yang sama sebelumnya."
+  },
+  "meta": { "is_fallback": true }
+}
+```
+
+`source`: `MODEL` (dari FastAPI), `BASELINE`, atau `null`. Daftar pelanggan berisiko churn akan ditambahkan setelah kontrak API churn dari tim AI/DS tersedia (CS042-43 / CS042-82).
+
 ### `POST /ai/parse-whatsapp`
 
 Tidak berubah di CS042-13. Format entitas akan diselaraskan ke 3-dimensi saat kontrak `POST /api/v1/parse-chat` FastAPI (CS042-16) final, di CS042-45.
@@ -179,4 +318,5 @@ Tidak berubah di CS042-13. Format entitas akan diselaraskan ke 3-dimensi saat ko
 ## 5. Catatan
 
 - `created_by` / `recorded_by` bernilai `null` sampai modul autentikasi tersedia.
+- Alamat tautan nota memakai `PUBLIC_WEB_URL` (default sama dengan `CLIENT_ORIGIN`); nama usaha di nota memakai `BUSINESS_NAME`.
 - Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`).

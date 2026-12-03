@@ -11,6 +11,7 @@ import { success } from '../../utils/response';
 import serviceRoutes from './service.routes';
 import orderRoutes from './order.routes';
 import transactionRoutes from './transaction.routes';
+import dashboardRoutes from './dashboard.routes';
 
 export const router: Router = Router();
 
@@ -66,5 +67,6 @@ router.post(
 router.use('/services', serviceRoutes);
 router.use('/orders', orderRoutes);
 router.use('/transactions', transactionRoutes);
+router.use('/dashboard', dashboardRoutes);
 
 export default router;

@@ -15,3 +15,6 @@ export const FASTAPI_TIMEOUT_MS: number = parseInt(process.env.FASTAPI_TIMEOUT_M
 export const CLIENT_ORIGIN: string = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 // Outlet berada di Jakarta; dipakai untuk kode order harian & rekap kas per tanggal lokal.
 export const BUSINESS_TIMEZONE: string = process.env.BUSINESS_TIMEZONE || 'Asia/Jakarta';
+export const BUSINESS_NAME: string = process.env.BUSINESS_NAME || 'JB Laundry';
+// Alamat publik aplikasi web; nota digital dibuka di `${PUBLIC_WEB_URL}/nota/:orderId`.
+export const PUBLIC_WEB_URL: string = (process.env.PUBLIC_WEB_URL || CLIENT_ORIGIN).replace(/\/+$/, '');

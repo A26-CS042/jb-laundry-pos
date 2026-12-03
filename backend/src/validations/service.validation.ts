@@ -1,58 +1,59 @@
 /**
- * Skema Validasi Joi untuk Katalog Layanan JB Laundry
+ * Skema Validasi Joi untuk Katalog Tarif Layanan (model 3-dimensi DS)
  * Tim A26-CS042
  */
 
 import Joi from 'joi';
+import { AdditionalService, LaundryType } from '@prisma/client';
 
 export const createService = Joi.object({
-  code: Joi.string().trim().uppercase().min(2).max(20).required().messages({
-    'string.empty': 'Kode layanan tidak boleh kosong.',
-    'string.min': 'Kode layanan minimal 2 karakter.',
-    'string.max': 'Kode layanan maksimal 20 karakter.',
-    'any.required': 'Kode layanan unik wajib diisi (misal: CKR, CKE).',
+  dimension: Joi.string().valid('LAUNDRY_TYPE', 'ADDITIONAL_SERVICE').required().messages({
+    'any.only': 'Dimensi tarif harus LAUNDRY_TYPE atau ADDITIONAL_SERVICE.',
+    'any.required': 'Dimensi tarif wajib ditentukan.',
   }),
+  code: Joi.when('dimension', {
+    is: 'LAUNDRY_TYPE',
+    then: Joi.string().valid(...Object.values(LaundryType)),
+    otherwise: Joi.string().valid(...Object.values(AdditionalService)),
+  })
+    .required()
+    .messages({
+      'any.only': 'Kode tarif harus sesuai enum laundry_type atau additional_service.',
+      'any.required': 'Kode tarif wajib diisi.',
+    }),
   name: Joi.string().trim().min(3).max(100).required().messages({
     'string.empty': 'Nama layanan tidak boleh kosong.',
     'string.min': 'Nama layanan minimal 3 karakter.',
     'any.required': 'Nama layanan wajib diisi.',
   }),
-  category: Joi.string().valid('KILOAN', 'SATUAN').required().messages({
-    'any.only': 'Kategori layanan harus berupa KILOAN atau SATUAN.',
-    'any.required': 'Kategori layanan wajib ditentukan.',
+  pricing_unit: Joi.string().valid('PER_KG', 'PER_ORDER').required().messages({
+    'any.only': 'Satuan tarif harus PER_KG atau PER_ORDER.',
+    'any.required': 'Satuan tarif wajib ditentukan.',
   }),
-  package_type: Joi.string().valid('REGULER', 'EXPRESS', 'KILAT', 'SATUAN').required().messages({
-    'any.only': 'Tipe paket harus berupa REGULER, EXPRESS, KILAT, atau SATUAN.',
-    'any.required': 'Tipe paket layanan wajib diisi.',
-  }),
-  unit: Joi.string().valid('KG', 'PCS').required().messages({
-    'any.only': 'Satuan hitung harus berupa KG atau PCS.',
-    'any.required': 'Satuan hitung layanan wajib ditentukan.',
-  }),
-  price: Joi.number().integer().positive().required().messages({
+  price: Joi.number().integer().min(0).required().messages({
     'number.base': 'Harga layanan harus berupa angka numerik.',
     'number.integer': 'Harga layanan harus berupa bilangan bulat.',
-    'number.positive': 'Harga layanan harus bernilai lebih dari Rp 0.',
+    'number.min': 'Harga layanan tidak boleh negatif.',
     'any.required': 'Harga tarif layanan wajib diisi.',
   }),
-  default_duration_hours: Joi.number().integer().positive().required().messages({
-    'number.base': 'Durasi standar harus berupa angka.',
+  default_duration_hours: Joi.number().integer().positive().allow(null).messages({
     'number.positive': 'Durasi standar harus lebih dari 0 jam.',
-    'any.required': 'Durasi pengerjaan default (jam) wajib diisi.',
   }),
   is_active: Joi.boolean().default(true),
 });
 
 export const updateService = Joi.object({
   name: Joi.string().trim().min(3).max(100),
-  price: Joi.number().integer().positive().messages({
-    'number.positive': 'Harga layanan harus bernilai lebih dari Rp 0.',
+  price: Joi.number().integer().min(0).messages({
+    'number.min': 'Harga layanan tidak boleh negatif.',
   }),
-  default_duration_hours: Joi.number().integer().positive(),
+  default_duration_hours: Joi.number().integer().positive().allow(null),
   is_active: Joi.boolean(),
-}).min(1).messages({
-  'object.min': 'Minimal satu bidang harus dikirimkan untuk memperbarui layanan.',
-});
+})
+  .min(1)
+  .messages({
+    'object.min': 'Minimal satu bidang harus dikirimkan untuk memperbarui layanan.',
+  });
 
 export default {
   createService,

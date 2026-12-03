@@ -1,7 +1,7 @@
 # Entity Relationship Diagram (ERD) & Kamus Data Teknis
 ## JB Laundry - POS & Rekap Kas Otomatis MVP (A26-CS042)
 
-Dokumen ini mendefinisikan rancangan basis data relasional PostgreSQL untuk sistem POS dan rekap kas otomatis JB Laundry menggunakan **Prisma ORM**. Skema ini mencakup 5 tabel utama operasional kasir serta tabel log khusus untuk persistensi riwayat layanan **Generative AI (WhatsApp Parser)** dan integrasi metrik prediksi **Data Science**.
+Dokumen ini mendefinisikan rancangan basis data relasional PostgreSQL untuk sistem POS dan rekap kas otomatis JB Laundry menggunakan **Prisma ORM**. Model layanan mengikuti **standar 3-dimensi Data Science** di Project Hub (26 Nov 2026): `clothing_type` × `laundry_type` × `additional_service`, menggantikan enum lama `service_code` (`CKR`, `CKE`, `CKK`, dst.).
 
 ---
 
@@ -9,13 +9,12 @@ Dokumen ini mendefinisikan rancangan basis data relasional PostgreSQL untuk sist
 
 ```mermaid
 erDiagram
-    users ||--o{ orders : "membuat (created_by)"
-    users ||--o{ transactions : "mencatat (recorded_by)"
-    users ||--o{ ai_parsing_logs : "meminta (requested_by)"
-    services ||--o{ orders : "dipilih (service_id)"
+    users |o--o{ orders : "membuat (created_by)"
+    users |o--o{ transactions : "mencatat (recorded_by)"
+    users |o--o{ ai_parsing_logs : "meminta (requested_by)"
     orders ||--o{ transactions : "memiliki (order_id)"
-    orders ||--o{ ai_parsing_logs : "dihasilkan_dari (order_id)"
-    daily_cash_recap ||--o{ transactions : "mengelompokkan (daily_recap_id)"
+    orders |o--o{ ai_parsing_logs : "dihasilkan_dari (order_id)"
+    daily_cash_recap |o--o{ transactions : "mengelompokkan (daily_recap_id)"
 
     users {
         String id PK "UUID"
@@ -30,15 +29,21 @@ erDiagram
 
     services {
         String id PK "UUID"
-        String code UK "Kode Layanan (CKR, CKE, dll)"
-        String name "Nama Paket Layanan"
-        ServiceCategory category "KILOAN | SATUAN"
-        PackageType package_type "REGULER | EXPRESS | KILAT | SATUAN"
-        ServiceUnit unit "KG | PCS"
+        TariffDimension dimension "LAUNDRY_TYPE | ADDITIONAL_SERVICE"
+        String code "Nilai enum dimensi (REGULER, SETRIKA, dll)"
+        String name "Nama layanan"
+        PricingUnit pricing_unit "PER_KG | PER_ORDER"
         Int price "Tarif dalam Rupiah"
-        Int default_duration_hours "Durasi pengerjaan default (jam)"
-        Boolean is_active "Status Layanan Aktif"
+        Int default_duration_hours "SLA standar (jam), opsional"
+        Boolean is_active "Status tarif aktif"
         DateTime created_at "Waktu Dibuat"
+        DateTime updated_at "Waktu Diperbarui"
+    }
+
+    settings {
+        String key PK "Kunci pengaturan"
+        String value "Nilai pengaturan"
+        String description "Keterangan"
         DateTime updated_at "Waktu Diperbarui"
     }
 
@@ -49,10 +54,14 @@ erDiagram
         String customer_phone "No. WhatsApp Pelanggan"
         String pickup_address "Alamat Jemput / Antar (opsional)"
         OrderSource order_source "WALK_IN | WHATSAPP"
-        String service_id FK "Referensi ke services.id"
-        Decimal weight_kg "Berat cucian kiloan (> 0 kg)"
-        Int quantity "Jumlah item satuan (>= 1 pcs)"
-        Json item_details "Rincian JSON multi-item satuan"
+        ClothingType clothing_type "BIASA | SATUAN | BIASA_SATUAN"
+        LaundryType laundry_type "REGULER | EXPRESS | KILAT | KHUSUS"
+        AdditionalService additional_service "TIDAK_ADA | SETRIKA | ... | LAINNYA"
+        Decimal weight_kg "Berat kiloan (0 untuk SATUAN)"
+        Int price_per_kg "Snapshot tarif per kg"
+        Int kiloan_subtotal "Biaya kiloan setelah pembulatan"
+        Int additional_fee "Biaya flat layanan tambahan"
+        Int satuan_price "Nominal manual satuan"
         Int total_price "Total tagihan (Rupiah)"
         DateTime estimated_completion_at "Prediksi Waktu Selesai (Model DS)"
         String raw_whatsapp_text "Teks mentah chat WhatsApp"
@@ -61,7 +70,7 @@ erDiagram
         OrderStatus order_status "RECEIVED | PROCESSING | READY | COMPLETED | CANCELLED"
         PaymentStatus payment_status "UNPAID | PAID"
         String notes "Catatan Khusus Cucian"
-        String created_by FK "Referensi ke users.id"
+        String created_by FK "Referensi ke users.id (opsional)"
         DateTime created_at "Waktu Order Masuk"
         DateTime updated_at "Waktu Diperbarui"
     }
@@ -73,7 +82,7 @@ erDiagram
         PaymentMethod payment_method "CASH | QRIS | BCA_TRANSFER"
         Int amount "Jumlah uang dibayar"
         DateTime paid_at "Waktu Pembayaran Diterima"
-        String recorded_by FK "Referensi ke users.id"
+        String recorded_by FK "Referensi ke users.id (opsional)"
         String notes "Keterangan Pembayaran"
         DateTime created_at "Waktu Transaksi Masuk"
     }
@@ -94,9 +103,9 @@ erDiagram
     ai_parsing_logs {
         String id PK "UUID"
         String raw_chat_text "Teks mentah chat pelanggan dari WA"
-        String detected_intent "Intent Terdeteksi (e.g. ORDER_LAUNDRY)"
+        String detected_intent "Intent Terdeteksi (PEMESANAN, dll)"
         Float confidence_score "Tingkat Akurasi/Confidence AI"
-        Json extracted_entities "Hasil NER (Nama, Paket, Berat, Alamat)"
+        Json extracted_entities "Hasil NER (Nama, Layanan, Berat, Alamat)"
         Boolean is_fallback "Flag apakah menggunakan fallback parser"
         String order_id FK "Referensi order jika berhasil dibuat"
         String requested_by FK "Referensi pengguna yang memicu parsing"
@@ -109,123 +118,156 @@ erDiagram
 ## 2. Kamus Data Teknis (Data Dictionary)
 
 ### 2.1. Tabel `users`
-Tabel penyimpan data akun staf kasir dan pemilik usaha (Pak Mujahidin) untuk autentikasi dan otorisasi sistem POS.
+Akun staf kasir dan pemilik usaha untuk autentikasi dan otorisasi sistem POS.
 
 | Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
 | :--- | :--- | :---: | :---: | :--- |
-| `id` | `UUID` / `VARCHAR(36)` | Tidak | `gen_random_uuid()` | Primary Key unik pengguna |
+| `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key unik pengguna |
 | `name` | `VARCHAR(100)` | Tidak | - | Nama lengkap staf kasir / pemilik |
 | `email` | `VARCHAR(150)` | Tidak | - | Alamat email unik untuk login |
 | `password_hash` | `VARCHAR(255)` | Tidak | - | Hash sandi menggunakan algoritma Bcrypt |
 | `role` | `ENUM ('OWNER', 'STAFF')` | Tidak | `'STAFF'` | Hak akses peran pengguna |
 | `is_active` | `BOOLEAN` | Tidak | `true` | Status keaktifan akun pengguna |
-| `created_at` | `TIMESTAMPTZ` | Tidak | `CURRENT_TIMESTAMP` | Waktu pembuatan akun |
-| `updated_at` | `TIMESTAMPTZ` | Tidak | - | Waktu terakhir data diperbarui |
+| `created_at` | `TIMESTAMP(3)` | Tidak | `CURRENT_TIMESTAMP` | Waktu pembuatan akun |
+| `updated_at` | `TIMESTAMP(3)` | Tidak | - | Waktu terakhir data diperbarui |
 
 ---
 
 ### 2.2. Tabel `services`
-Tabel master katalog layanan resmi dan tarif operasional JB Laundry (Kiloan & Satuan).
+Katalog tarif per dimensi layanan. Satu baris per nilai enum `laundry_type` atau `additional_service`, sehingga pemilik dapat mengubah tarif tanpa mengubah kode.
 
 | Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
 | :--- | :--- | :---: | :---: | :--- |
-| `id` | `UUID` / `VARCHAR(36)` | Tidak | `gen_random_uuid()` | Primary Key unik layanan |
-| `code` | `VARCHAR(20)` | Tidak | - | Kode unik layanan (misal: `CKR`, `CKE`, `SPR`) |
-| `name` | `VARCHAR(100)` | Tidak | - | Nama paket layanan laundry |
-| `category` | `ENUM ('KILOAN', 'SATUAN')` | Tidak | - | Kategori paket cucian |
-| `package_type` | `ENUM ('REGULER', 'EXPRESS', 'KILAT', 'SATUAN')` | Tidak | - | Kecepatan/jenis layanan |
-| `unit` | `ENUM ('KG', 'PCS')` | Tidak | - | Satuan hitung dasar layanan |
-| `price` | `INTEGER` | Tidak | - | Tarif harga resmi per unit dalam Rupiah |
-| `default_duration_hours` | `INTEGER` | Tidak | - | Estimasi durasi pengerjaan standar (jam) |
-| `is_active` | `BOOLEAN` | Tidak | `true` | Apakah layanan masih aktif ditawarkan |
-| `created_at` | `TIMESTAMPTZ` | Tidak | `CURRENT_TIMESTAMP` | Waktu data dibuat |
-| `updated_at` | `TIMESTAMPTZ` | Tidak | - | Waktu data diperbarui |
+| `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key |
+| `dimension` | `ENUM ('LAUNDRY_TYPE', 'ADDITIONAL_SERVICE')` | Tidak | - | Dimensi tarif |
+| `code` | `VARCHAR(30)` | Tidak | - | Nilai enum dimensi; unik bersama `dimension` |
+| `name` | `VARCHAR(100)` | Tidak | - | Nama layanan untuk ditampilkan |
+| `pricing_unit` | `ENUM ('PER_KG', 'PER_ORDER')` | Tidak | - | `PER_KG` dikali berat; `PER_ORDER` biaya flat per nota |
+| `price` | `INTEGER` | Tidak | - | Tarif dalam Rupiah |
+| `default_duration_hours` | `INTEGER` | Ya | `NULL` | SLA standar (Reguler 72, Express 24, Kilat 12) |
+| `is_active` | `BOOLEAN` | Tidak | `true` | Tarif nonaktif ditolak saat membuat order |
+| `created_at` / `updated_at` | `TIMESTAMP(3)` | Tidak | - | Audit waktu |
+
+Tarif awal (seed):
+
+| `dimension` | `code` | `pricing_unit` | `price` |
+| :--- | :--- | :--- | ---: |
+| `LAUNDRY_TYPE` | `REGULER` | `PER_KG` | 7.000 |
+| `LAUNDRY_TYPE` | `EXPRESS` | `PER_KG` | 10.000 |
+| `LAUNDRY_TYPE` | `KILAT` | `PER_KG` | 12.000 |
+| `LAUNDRY_TYPE` | `KHUSUS` | `PER_KG` | 0 (tarif dari varian setrika) |
+| `ADDITIONAL_SERVICE` | `TIDAK_ADA` | `PER_ORDER` | 0 |
+| `ADDITIONAL_SERVICE` | `SETRIKA` | `PER_KG` | 6.000 |
+| `ADDITIONAL_SERVICE` | `SETRIKA_EXPRESS` | `PER_KG` | 8.000 |
+| `ADDITIONAL_SERVICE` | `SETRIKA_KILAT` | `PER_KG` | 10.000 |
+| `ADDITIONAL_SERVICE` | `TREATMENT` | `PER_ORDER` | 10.000 |
+| `ADDITIONAL_SERVICE` | `LAINNYA` | `PER_ORDER` | 0 |
 
 ---
 
-### 2.3. Tabel `orders`
-Tabel inti transaksi pesanan laundry, menghubungkan kasir, pelanggan, paket layanan, serta menyimpan hasil inferensi model AI (Intent & NER) dan model Data Science (Estimasi Waktu Selesai).
+### 2.3. Tabel `settings`
+Pengaturan bisnis key-value.
 
-| Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
-| :--- | :--- | :---: | :---: | :--- |
-| `id` | `UUID` / `VARCHAR(36)` | Tidak | `gen_random_uuid()` | Primary Key unik pesanan |
-| `order_code` | `VARCHAR(30)` | Tidak | - | Kode unik struk/nota digital (`JBL-YYYYMMDD-XXX`) |
-| `customer_name` | `VARCHAR(100)` | Tidak | - | Nama lengkap pelanggan |
-| `customer_phone` | `VARCHAR(25)` | Tidak | - | Nomor WhatsApp (format internasional/lokal) |
-| `pickup_address` | `TEXT` | Ya | `NULL` | Alamat antar-jemput jika via WhatsApp |
-| `order_source` | `ENUM ('WALK_IN', 'WHATSAPP')` | Tidak | `'WALK_IN'` | Kanal asal masuknya pesanan |
-| `service_id` | `UUID` / `VARCHAR(36)` | Tidak | - | Foreign Key ke tabel `services(id)` |
-| `weight_kg` | `NUMERIC(5, 2)` | Ya | `NULL` | Berat cucian (wajib $> 0$ untuk kiloan) |
-| `quantity` | `INTEGER` | Ya | `NULL` | Jumlah item (wajib $\ge 1$ untuk satuan) |
-| `item_details` | `JSONB` | Ya | `NULL` | Rincian multi-item jika pemesanan campuran satuan |
-| `total_price` | `INTEGER` | Tidak | - | Total biaya transaksi pesanan |
-| `estimated_completion_at` | `TIMESTAMPTZ` | Ya | `NULL` | Prediksi waktu cucian selesai (Model DS) |
-| `raw_whatsapp_text` | `TEXT` | Ya | `NULL` | Chat mentah jika order bersumber dari WA |
-| `ai_intent_result` | `VARCHAR(50)` | Ya | `NULL` | Klasifikasi intent pesan WA dari model AI |
-| `ai_extracted_metadata` | `JSONB` | Ya | `NULL` | Payload entitas & confidence score NER |
-| `order_status` | `ENUM ('RECEIVED', 'PROCESSING', 'READY', 'COMPLETED', 'CANCELLED')` | Tidak | `'RECEIVED'` | Status tahapan pengerjaan laundry |
-| `payment_status` | `ENUM ('UNPAID', 'PAID')` | Tidak | `'UNPAID'` | Status pelunasan pembayaran |
-| `notes` | `TEXT` | Ya | `NULL` | Catatan cucian khusus (misal: pakaian luntur) |
-| `created_by` | `UUID` / `VARCHAR(36)` | Tidak | - | Foreign Key ke `users(id)` pembuat order |
-| `created_at` | `TIMESTAMPTZ` | Tidak | `CURRENT_TIMESTAMP` | Waktu order dibuat |
-| `updated_at` | `TIMESTAMPTZ` | Tidak | - | Waktu order diperbarui |
+| Kolom | Tipe PostgreSQL | Nullable | Keterangan |
+| :--- | :--- | :---: | :--- |
+| `key` | `VARCHAR(50)` | Tidak | Primary Key |
+| `value` | `VARCHAR(100)` | Tidak | Nilai pengaturan |
+| `description` | `TEXT` | Ya | Keterangan |
+| `updated_at` | `TIMESTAMP(3)` | Tidak | Waktu diperbarui |
+
+| `key` | Nilai awal | Keterangan |
+| :--- | :--- | :--- |
+| `price_rounding_mode` | `NEAREST` | `NEAREST` (ke kelipatan terdekat) atau `FLOOR` (ke bawah) |
+| `price_rounding_unit` | `1000` | Kelipatan pembulatan biaya kiloan (Rupiah) |
 
 ---
 
-### 2.4. Tabel `transactions`
-Tabel pencatatan pelunasan dan metode pembayaran tagihan kasir.
+### 2.4. Tabel `orders`
+Tabel inti pesanan laundry, menyimpan 3 dimensi layanan, snapshot rincian harga, serta hasil inferensi AI (Intent & NER) dan DS (estimasi waktu selesai).
 
 | Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
 | :--- | :--- | :---: | :---: | :--- |
-| `id` | `UUID` / `VARCHAR(36)` | Tidak | `gen_random_uuid()` | Primary Key unik transaksi |
-| `order_id` | `UUID` / `VARCHAR(36)` | Tidak | - | Foreign Key ke tabel `orders(id)` |
-| `daily_recap_id` | `UUID` / `VARCHAR(36)` | Ya | `NULL` | Foreign Key ke tabel `daily_cash_recap(id)` |
-| `payment_method` | `ENUM ('CASH', 'QRIS', 'BCA_TRANSFER')` | Tidak | - | Metode pembayaran yang digunakan |
-| `amount` | `INTEGER` | Tidak | - | Nominal pembayaran yang diterima |
-| `paid_at` | `TIMESTAMPTZ` | Tidak | `CURRENT_TIMESTAMP` | Waktu pembayaran terverifikasi |
-| `recorded_by` | `UUID` / `VARCHAR(36)` | Tidak | - | Foreign Key ke `users(id)` pencatat transaksi |
-| `notes` | `TEXT` | Ya | `NULL` | Keterangan tambahan transaksi |
-| `created_at` | `TIMESTAMPTZ` | Tidak | `CURRENT_TIMESTAMP` | Waktu record transaksi dibuat |
+| `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key |
+| `order_code` | `VARCHAR(30)` | Tidak | - | Kode nota unik `JBL-YYYYMMDD-XXX` (tanggal WIB) |
+| `customer_name` | `VARCHAR(100)` | Tidak | - | Nama pelanggan |
+| `customer_phone` | `VARCHAR(25)` | Tidak | - | Nomor WhatsApp untuk nota digital |
+| `pickup_address` | `TEXT` | Ya | `NULL` | Alamat antar-jemput |
+| `order_source` | `ENUM ('WALK_IN', 'WHATSAPP')` | Tidak | `'WALK_IN'` | Kanal asal pesanan |
+| `clothing_type` | `ENUM ('BIASA', 'SATUAN', 'BIASA_SATUAN')` | Tidak | - | Dimensi 1 |
+| `laundry_type` | `ENUM ('REGULER', 'EXPRESS', 'KILAT', 'KHUSUS')` | Tidak | - | Dimensi 2 |
+| `additional_service` | `ENUM (...)` | Tidak | `'TIDAK_ADA'` | Dimensi 3 |
+| `weight_kg` | `NUMERIC(5, 2)` | Tidak | `0` | Berat kiloan; `0` untuk `SATUAN` |
+| `price_per_kg` | `INTEGER` | Tidak | `0` | Snapshot tarif per kg yang dipakai |
+| `kiloan_subtotal` | `INTEGER` | Tidak | `0` | Biaya kiloan setelah pembulatan |
+| `additional_fee` | `INTEGER` | Tidak | `0` | Biaya flat layanan tambahan (`PER_ORDER`) |
+| `satuan_price` | `INTEGER` | Tidak | `0` | Nominal manual untuk `SATUAN` / `BIASA_SATUAN` |
+| `total_price` | `INTEGER` | Tidak | - | `kiloan_subtotal + additional_fee + satuan_price` |
+| `estimated_completion_at` | `TIMESTAMP(3)` | Ya | `NULL` | Prediksi waktu selesai (Model DS) |
+| `raw_whatsapp_text` | `TEXT` | Ya | `NULL` | Chat mentah jika order dari WA |
+| `ai_intent_result` | `VARCHAR(50)` | Ya | `NULL` | Intent pesan WA dari model AI |
+| `ai_extracted_metadata` | `JSONB` | Ya | `NULL` | Entitas & confidence NER |
+| `order_status` | `ENUM (...)` | Tidak | `'RECEIVED'` | Tahapan pengerjaan |
+| `payment_status` | `ENUM ('UNPAID', 'PAID')` | Tidak | `'UNPAID'` | Status pelunasan |
+| `notes` | `TEXT` | Ya | `NULL` | Catatan cucian khusus |
+| `created_by` | `TEXT` | Ya | `NULL` | FK `users(id)`; terisi setelah modul autentikasi tersedia |
+| `created_at` / `updated_at` | `TIMESTAMP(3)` | Tidak | - | Audit waktu (`created_at` ter-index) |
 
 ---
 
-### 2.5. Tabel `daily_cash_recap`
-Tabel agregasi kas harian otomatis per tanggal untuk mempermudah Pak Mujahidin memantau omset dan rekapitulasi tanpa rekap manual buku fisik.
+### 2.5. Tabel `transactions`
+Pencatatan pembayaran kasir (boleh dicicil).
 
 | Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
 | :--- | :--- | :---: | :---: | :--- |
-| `id` | `UUID` / `VARCHAR(36)` | Tidak | `gen_random_uuid()` | Primary Key unik rekap harian |
+| `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key |
+| `order_id` | `TEXT` | Tidak | - | FK `orders(id)` (ter-index) |
+| `daily_recap_id` | `TEXT` | Ya | `NULL` | FK `daily_cash_recap(id)` |
+| `payment_method` | `ENUM ('CASH', 'QRIS', 'BCA_TRANSFER')` | Tidak | - | Metode pembayaran |
+| `amount` | `INTEGER` | Tidak | - | Nominal yang diterima, maks sisa tagihan |
+| `paid_at` | `TIMESTAMP(3)` | Tidak | `CURRENT_TIMESTAMP` | Waktu pembayaran (ter-index untuk rekap) |
+| `recorded_by` | `TEXT` | Ya | `NULL` | FK `users(id)`; terisi setelah modul autentikasi tersedia |
+| `notes` | `TEXT` | Ya | `NULL` | Keterangan tambahan |
+| `created_at` | `TIMESTAMP(3)` | Tidak | `CURRENT_TIMESTAMP` | Waktu record dibuat |
+
+---
+
+### 2.6. Tabel `daily_cash_recap`
+Agregasi kas harian per tanggal agar pemilik dapat memantau omzet tanpa rekap buku fisik.
+
+| Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
+| :--- | :--- | :---: | :---: | :--- |
+| `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key |
 | `recap_date` | `DATE` | Tidak | - | Tanggal rekapitulasi (unik per hari) |
-| `total_orders` | `INTEGER` | Tidak | `0` | Akumulasi total transaksi order hari tersebut |
-| `total_cash` | `INTEGER` | Tidak | `0` | Total omset masuk metode tunai (Cash) |
-| `total_qris` | `INTEGER` | Tidak | `0` | Total omset masuk metode QRIS |
-| `total_bca_transfer` | `INTEGER` | Tidak | `0` | Total omset masuk metode Transfer BCA |
-| `total_revenue` | `INTEGER` | Tidak | `0` | Total penerimaan kas keseluruhan |
-| `predicted_demand_next_day` | `DOUBLE PRECISION` | Ya | `NULL` | Prediksi beban pesanan esok hari dari model DS |
-| `created_at` | `TIMESTAMPTZ` | Tidak | `CURRENT_TIMESTAMP` | Waktu rekapitulasi dibuat |
-| `updated_at` | `TIMESTAMPTZ` | Tidak | - | Waktu data rekapitulasi diperbarui |
+| `total_orders` | `INTEGER` | Tidak | `0` | Jumlah order hari tersebut |
+| `total_cash` | `INTEGER` | Tidak | `0` | Total tunai |
+| `total_qris` | `INTEGER` | Tidak | `0` | Total QRIS |
+| `total_bca_transfer` | `INTEGER` | Tidak | `0` | Total Transfer BCA |
+| `total_revenue` | `INTEGER` | Tidak | `0` | Total kas masuk |
+| `predicted_demand_next_day` | `DOUBLE PRECISION` | Ya | `NULL` | Prediksi beban esok hari (Model DS) |
+| `created_at` / `updated_at` | `TIMESTAMP(3)` | Tidak | - | Audit waktu |
 
 ---
 
-### 2.6. Tabel `ai_parsing_logs`
-Tabel pencatatan riwayat inferensi model Gen AI (NLP Parser WhatsApp) untuk memenuhi kriteria wajib penilaian: *"Riwayat hasil layanan Gen AI tersimpan secara persisten di database"*.
+### 2.7. Tabel `ai_parsing_logs`
+Riwayat inferensi model Gen AI (Parser WhatsApp), memenuhi kriteria *"Riwayat hasil layanan Gen AI tersimpan secara persisten di database"*.
 
 | Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
 | :--- | :--- | :---: | :---: | :--- |
-| `id` | `UUID` / `VARCHAR(36)` | Tidak | `gen_random_uuid()` | Primary Key unik log parsing AI |
-| `raw_chat_text` | `TEXT` | Tidak | - | Teks mentah chat WhatsApp yang dikirimkan pengguna |
-| `detected_intent` | `VARCHAR(50)` | Tidak | - | Intent hasil klasifikasi model AI |
-| `confidence_score` | `DOUBLE PRECISION` | Ya | `NULL` | Skor keyakinan model terhadap klasifikasi |
-| `extracted_entities` | `JSONB` | Tidak | - | Data entitas NER (Nama, Paket, Berat, Alamat) |
-| `is_fallback` | `BOOLEAN` | Tidak | `false` | True jika inferensi dialihkan ke fallback lokal |
-| `order_id` | `UUID` / `VARCHAR(36)` | Ya | `NULL` | ID pesanan jika chat berhasil dikonversi ke order |
-| `requested_by` | `UUID` / `VARCHAR(36)` | Ya | `NULL` | Staf pemohon inferensi |
-| `created_at` | `TIMESTAMPTZ` | Tidak | `CURRENT_TIMESTAMP` | Waktu inferensi dicatat |
+| `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key |
+| `raw_chat_text` | `TEXT` | Tidak | - | Teks mentah chat WhatsApp |
+| `detected_intent` | `VARCHAR(50)` | Tidak | - | Intent hasil klasifikasi |
+| `confidence_score` | `DOUBLE PRECISION` | Ya | `NULL` | Skor keyakinan model |
+| `extracted_entities` | `JSONB` | Tidak | - | Entitas NER |
+| `is_fallback` | `BOOLEAN` | Tidak | `false` | True jika memakai fallback lokal |
+| `order_id` | `TEXT` | Ya | `NULL` | Pesanan yang tercipta dari chat |
+| `requested_by` | `TEXT` | Ya | `NULL` | Staf pemohon inferensi |
+| `created_at` | `TIMESTAMP(3)` | Tidak | `CURRENT_TIMESTAMP` | Waktu inferensi dicatat |
 
 ---
 
 ## 3. Integritas Relasi & Aturan Cascade
-1. **`orders -> services`:** Menjaga referensi paket layanan (`RESTRICT`). Layanan yang pernah digunakan pada pesanan tidak dapat dihapus sembarangan.
-2. **`transactions -> orders`:** Menghubungkan pelunasan dengan pesanan terkait. Menghapus pesanan akan menghapus riwayat transaksinya (`CASCADE`).
-3. **`transactions -> daily_cash_recap`:** Hubungan agregasi fleksibel (`SET NULL`). Pembukuan tetap aman saat siklus rekap harian disesuaikan.
-4. **`ai_parsing_logs -> orders`:** Menautkan log chat ke order yang tercipta (`SET NULL`). Log tetap tersimpan rapi untuk keperluan audit/evaluasi model meskipun order dibatalkan.
+1. **`orders` tidak lagi ber-FK ke `services`:** order menyimpan nilai enum 3 dimensi dan snapshot harga, sehingga tarif di `services` bebas diubah tanpa mengubah nota lama.
+2. **`orders/transactions -> users`:** `SET NULL`. Menghapus akun staf tidak menghapus riwayat pesanan atau kas.
+3. **`transactions -> orders`:** `CASCADE`. Menghapus pesanan ikut menghapus riwayat pembayarannya.
+4. **`transactions -> daily_cash_recap`:** `SET NULL`. Pembukuan tetap aman saat siklus rekap harian disesuaikan.
+5. **`ai_parsing_logs -> orders`:** `SET NULL`. Log tetap tersimpan untuk audit/evaluasi model meskipun order dihapus.

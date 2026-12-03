@@ -45,12 +45,13 @@ flowchart LR
 
 ## 4. Database Schema
 
-Skema basis data dikelola menggunakan Prisma ORM dan PostgreSQL yang terdiri dari 6 tabel:
+Skema basis data dikelola menggunakan Prisma ORM dan PostgreSQL yang terdiri dari 7 tabel:
 
 | Nama Tabel | Fungsi & Keterangan |
 | :--- | :--- |
-| `users` | Data akun pengguna sistem kasir (Owner Pak Mujahidin & Staf Kasir). |
-| `services` | Katalog tarif resmi JB Laundry (Kiloan & Satuan). |
+| `users` | Data akun pengguna sistem kasir (Owner & Staf Kasir). |
+| `services` | Katalog tarif per dimensi layanan (`laundry_type` & `additional_service`, model 3-dimensi DS). |
+| `settings` | Pengaturan bisnis, termasuk aturan pembulatan harga kiloan. |
 | `orders` | Transaksi cucian kasir, estimasi selesai dari model DS, dan metadata chat WhatsApp. |
 | `transactions` | Pembukuan pembayaran kasir (`CASH`, `QRIS`, `BCA_TRANSFER`). |
 | `daily_cash_recap` | Rekapitulasi kas harian otomatis dan proyeksi beban order dari tim DS. |
@@ -68,11 +69,11 @@ cd backend
 npm install
 cp .env.example .env
 npx prisma generate
-npx prisma db push
+npx prisma migrate deploy
 npm run prisma:seed
 npm run dev
 ```
-Backend berjalan pada `http://localhost:5000` (`npm run typecheck` untuk memeriksa tipe data TypeScript).
+Backend berjalan pada `http://localhost:5000` (`npm run typecheck` untuk memeriksa tipe data TypeScript, `npm test` untuk unit test).
 
 ### Frontend
 ```bash
@@ -91,7 +92,13 @@ Frontend berjalan pada `http://localhost:5173` (`npm run typecheck` untuk memeri
 | :---: | :--- | :--- |
 | `GET` | `/api/v1/health` | Pemeriksaan status aktif server gateway backend |
 | `POST` | `/api/v1/ai/parse-whatsapp` | Ekstraksi pesan chat WhatsApp via gateway AI |
-| `GET` | `/api/v1/services` | Pengambilan daftar katalog tarif layanan resmi |
+| `GET` | `/api/v1/services` | Katalog tarif aktif & aturan pembulatan |
+| `POST` | `/api/v1/orders` | Membuat pesanan dengan kalkulasi tagihan otomatis |
+| `GET` | `/api/v1/orders` | Riwayat pesanan (paginasi & filter status) |
+| `GET` | `/api/v1/orders/:id` | Rincian pesanan beserta riwayat pembayaran |
+| `POST` | `/api/v1/transactions` | Mencatat pembayaran Cash / QRIS / Transfer BCA |
+
+Kontrak request/response lengkap: [docs/api-contract.md](./docs/api-contract.md).
 
 ---
 

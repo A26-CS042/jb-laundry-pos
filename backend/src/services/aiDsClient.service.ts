@@ -175,9 +175,10 @@ export class AiDsClientService {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.warn(`[WARN] [DS Service Fallback] Gagal memperoleh prediksi turnaround time: ${errorMessage}`);
 
-      let baseHours = 48;
+      // SLA standar Project Hub: Reguler 72 jam, Express 24 jam, Kilat 12 jam.
+      let baseHours = 72;
       if (service_package === 'EXPRESS') baseHours = 24;
-      if (service_package === 'KILAT') baseHours = 6;
+      if (service_package === 'KILAT') baseHours = 12;
 
       const additionalHours = Math.ceil(queue_count * 0.5);
       const totalEstimatedHours = baseHours + additionalHours;

@@ -1,0 +1,182 @@
+# Kontrak API Backend Express — JB Laundry POS (A26-CS042)
+
+Base URL lokal: `http://localhost:5000/api/v1`. Frontend **tidak** memanggil FastAPI langsung; semua lewat Express.
+
+Model layanan mengikuti standar 3-dimensi DS di Project Hub (26 Nov 2026). Enum lama `service_code` (`CKR`, `CKE`, `CKK`, dst.) sudah tidak dipakai di endpoint pesanan.
+
+## 1. Format respons
+
+Sukses:
+
+```json
+{ "status": "success", "message": "…", "data": {}, "meta": {} }
+```
+
+Gagal:
+
+```json
+{ "status": "error", "message": "…", "errors": [{ "field": "weight_kg", "message": "…" }] }
+```
+
+| HTTP | Kapan |
+| --- | --- |
+| `400` | Payload/query/param gagal validasi Joi |
+| `404` | Pesanan tidak ditemukan |
+| `409` | Pesanan sudah lunas / dibatalkan, atau bentrok dengan kasir lain (coba lagi) |
+| `422` | Lolos Joi tetapi melanggar aturan bisnis (tarif tidak aktif, nominal melebihi sisa tagihan, biaya kiloan Rp0) |
+| `500` | Konfigurasi server belum lengkap (misal tabel `settings` kosong) |
+| `503` | Basis data atau layanan AI/DS tidak dapat dijangkau |
+
+## 2. Enum
+
+| Field | Nilai |
+| --- | --- |
+| `clothing_type` | `BIASA`, `SATUAN`, `BIASA_SATUAN` |
+| `laundry_type` | `REGULER`, `EXPRESS`, `KILAT`, `KHUSUS` |
+| `additional_service` | `TIDAK_ADA`, `SETRIKA`, `SETRIKA_EXPRESS`, `SETRIKA_KILAT`, `TREATMENT`, `LAINNYA` |
+| `order_source` | `WALK_IN`, `WHATSAPP` |
+| `order_status` | `RECEIVED`, `PROCESSING`, `READY`, `COMPLETED`, `CANCELLED` |
+| `payment_status` | `UNPAID`, `PAID` |
+| `payment_method` | `CASH`, `QRIS`, `BCA_TRANSFER` |
+
+## 3. Rumus tagihan (dihitung di backend)
+
+Tarif diambil dari tabel `services`, aturan pembulatan dari tabel `settings` (`price_rounding_mode` = `NEAREST`/`FLOOR`, `price_rounding_unit` = `1000`). Default: dibulatkan ke Rp1.000 terdekat (Rp24.500 → Rp25.000).
+
+| `clothing_type` | Rumus `total_price` |
+| --- | --- |
+| `BIASA` | `round(weight_kg × tarif_laundry) + biaya flat layanan tambahan` |
+| `BIASA` + `laundry_type = KHUSUS` | `round(weight_kg × tarif_setrika)` (wajib `SETRIKA` / `SETRIKA_EXPRESS` / `SETRIKA_KILAT`) |
+| `SATUAN` | `satuan_price` (input manual kasir) |
+| `BIASA_SATUAN` | biaya kiloan `BIASA` + `satuan_price` |
+
+Biaya flat per nota hanya untuk layanan tambahan ber-`pricing_unit = PER_ORDER` (saat ini `TREATMENT` +Rp10.000). Varian setrika di luar `KHUSUS` hanya label dan tidak menambah biaya, sesuai rumus Project Hub. Untuk `SATUAN`, `additional_service` hanya label; nominal sudah termasuk di `satuan_price`.
+
+Frontend boleh menampilkan pratinjau harga memakai `GET /services`, tetapi nilai yang tersimpan selalu hasil hitungan backend.
+
+## 4. Endpoint
+
+### `GET /services`
+
+Katalog tarif aktif dan aturan pembulatan.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "laundry_types": [
+      { "code": "REGULER", "name": "Cuci Komplit Reguler", "pricing_unit": "PER_KG", "price": 7000, "default_duration_hours": 72 }
+    ],
+    "additional_services": [
+      { "code": "TREATMENT", "name": "Treatment Noda / Khusus", "pricing_unit": "PER_ORDER", "price": 10000, "default_duration_hours": null }
+    ],
+    "rounding": { "mode": "NEAREST", "unit": 1000 }
+  }
+}
+```
+
+### `POST /orders`
+
+| Field | Tipe | Aturan |
+| --- | --- | --- |
+| `customer_name` | string | wajib, 2–100 karakter |
+| `customer_phone` | string | wajib, `08…` / `62…` / `+62…` |
+| `pickup_address` | string \| null | opsional, maks 255 |
+| `order_source` | enum | default `WALK_IN` |
+| `clothing_type` | enum | wajib |
+| `laundry_type` | enum | wajib |
+| `additional_service` | enum | default `TIDAK_ADA`; wajib varian setrika bila `laundry_type = KHUSUS` |
+| `weight_kg` | number | `BIASA`/`BIASA_SATUAN`: wajib `> 0`, maks 999.99, 2 desimal. `SATUAN`: `0` atau dikosongkan |
+| `satuan_price` | integer | `SATUAN`/`BIASA_SATUAN`: wajib `> 0`. `BIASA`: `0` atau dikosongkan |
+| `notes` | string \| null | opsional, maks 500 |
+| `raw_whatsapp_text`, `ai_intent_result`, `ai_extracted_metadata` | — | opsional, diisi bila order berasal dari parser WA |
+
+Contoh request (data dummy):
+
+```json
+{
+  "customer_name": "Pelanggan Demo 1",
+  "customer_phone": "081200000001",
+  "clothing_type": "BIASA",
+  "laundry_type": "REGULER",
+  "additional_service": "TREATMENT",
+  "weight_kg": 3.5
+}
+```
+
+Respons `201`:
+
+```json
+{
+  "status": "success",
+  "message": "Pesanan JBL-20261127-001 berhasil dibuat.",
+  "data": {
+    "id": "uuid",
+    "order_code": "JBL-20261127-001",
+    "clothing_type": "BIASA",
+    "laundry_type": "REGULER",
+    "additional_service": "TREATMENT",
+    "weight_kg": 3.5,
+    "price_per_kg": 7000,
+    "kiloan_subtotal": 25000,
+    "additional_fee": 10000,
+    "satuan_price": 0,
+    "total_price": 35000,
+    "order_status": "RECEIVED",
+    "payment_status": "UNPAID",
+    "amount_paid": 0,
+    "amount_due": 35000,
+    "created_by": null,
+    "created_at": "2026-11-27T03:00:00.000Z"
+  }
+}
+```
+
+`price_per_kg`, `kiloan_subtotal`, `additional_fee`, dan `satuan_price` adalah snapshot saat order dibuat; perubahan tarif berikutnya tidak mengubah nota lama. `order_code` berurutan per tanggal WIB.
+
+### `GET /orders`
+
+Query: `page` (default 1), `limit` (default 20, maks 100), `order_status`, `payment_status`. Urut terbaru dulu. Saat kosong: `data: []`, `meta.total: 0`.
+
+```json
+{ "status": "success", "data": [ { "…": "ringkasan order + amount_paid + amount_due" } ], "meta": { "page": 1, "limit": 20, "total": 0, "total_pages": 0 } }
+```
+
+### `GET /orders/:id`
+
+`:id` = UUID order. Mengembalikan field yang sama dengan `POST /orders` ditambah `transactions` (urut `paid_at`). `404` bila tidak ada.
+
+### `POST /transactions`
+
+| Field | Tipe | Aturan |
+| --- | --- | --- |
+| `order_id` | UUID | wajib |
+| `payment_method` | enum | wajib: `CASH`, `QRIS`, `BCA_TRANSFER` |
+| `amount` | integer | wajib `> 0`, tidak boleh melebihi sisa tagihan |
+| `notes` | string \| null | opsional, maks 255 |
+
+Pembayaran boleh dicicil. Order berubah menjadi `PAID` saat total pembayaran = `total_price`. Kembalian tunai tidak dicatat; kirim nominal tagihan, bukan uang yang diterima.
+
+Respons `201`:
+
+```json
+{
+  "status": "success",
+  "message": "Pembayaran tercatat. Pesanan JBL-20261127-001 lunas.",
+  "data": {
+    "transaction": { "id": "uuid", "order_id": "uuid", "payment_method": "CASH", "amount": 35000, "paid_at": "…" },
+    "order": { "id": "uuid", "order_code": "JBL-20261127-001", "total_price": 35000, "amount_paid": 35000, "amount_due": 0, "payment_status": "PAID" }
+  }
+}
+```
+
+Penolakan: `409` bila order sudah lunas atau dibatalkan, `422` bila `amount` melebihi sisa tagihan.
+
+### `POST /ai/parse-whatsapp`
+
+Tidak berubah di CS042-13. Format entitas akan diselaraskan ke 3-dimensi saat kontrak `POST /api/v1/parse-chat` FastAPI (CS042-16) final, di CS042-45.
+
+## 5. Catatan
+
+- `created_by` / `recorded_by` bernilai `null` sampai modul autentikasi tersedia.
+- Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`).

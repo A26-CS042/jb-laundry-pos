@@ -1,0 +1,525 @@
+export type ServiceTab = 'KILOAN' | 'SATUAN';
+
+export type KiloanWashMode = 'WASH_ONLY' | 'IRON_ONLY' | 'COMPLETE';
+
+export type SpeedPackage = 'REGULER' | 'EXPRESS' | 'KILAT';
+
+export type ClothingType = 'BIASA' | 'SATUAN' | 'BIASA_SATUAN';
+
+export type LaundryType = 'REGULER' | 'EXPRESS' | 'KILAT' | 'KHUSUS';
+
+export type AdditionalService =
+  | 'TIDAK_ADA'
+  | 'SETRIKA'
+  | 'SETRIKA_EXPRESS'
+  | 'SETRIKA_KILAT'
+  | 'TREATMENT'
+  | 'LAINNYA';
+
+export type PaymentMethod = 'CASH' | 'QRIS' | 'BCA_TRANSFER';
+
+export type RoundingMode = 'FLOOR' | 'NEAREST';
+
+export interface RoundingRule {
+  mode: RoundingMode;
+  unit: number;
+}
+
+export interface PackageTariff {
+  code: SpeedPackage;
+  label: string;
+  durationLabel: string;
+  durationHours: number;
+  pricePerKg: number;
+}
+
+export interface TariffCatalog {
+  washOnly: Record<SpeedPackage, PackageTariff>;
+  ironOnly: Record<SpeedPackage, PackageTariff>;
+  complete: Record<SpeedPackage, PackageTariff>;
+  treatmentFee: number;
+  rounding: RoundingRule;
+  source: 'backend' | 'fallback';
+}
+
+export interface SatuanCatalogItem {
+  id: string;
+  name: string;
+  price: number;
+  mobileFeatured?: boolean;
+}
+
+export interface SelectedSatuanItem {
+  item: SatuanCatalogItem;
+  quantity: number;
+  subtotal: number;
+}
+
+export interface PriceCalculationResult {
+  pricePerKg: number;
+  rawKiloanPrice: number;
+  kiloanSubtotal: number;
+  additionalFee: number;
+  satuanSubtotal: number;
+  dryCleanSubtotal: number;
+  combinedSatuanPrice: number;
+  subtotalRaw: number;
+  roundingDelta: number;
+  totalPrice: number;
+  durationHours: number;
+}
+
+export type PosFieldErrorKey =
+  | 'customer_name'
+  | 'customer_phone'
+  | 'weight_kg'
+  | 'satuan'
+  | 'cash_received'
+  | 'general';
+
+export type PosFormErrors = Partial<Record<PosFieldErrorKey, string>>;
+
+export interface CreateOrderPayload {
+  customer_name: string;
+  customer_phone: string;
+  pickup_address?: string | null;
+  order_source: 'WALK_IN' | 'WHATSAPP';
+  clothing_type: ClothingType;
+  laundry_type: LaundryType;
+  additional_service: AdditionalService;
+  weight_kg: number;
+  satuan_price: number;
+  notes?: string | null;
+  raw_whatsapp_text?: string | null;
+  ai_intent_result?: string | null;
+  ai_extracted_metadata?: Record<string, unknown> | null;
+}
+
+export interface CreatedOrderData {
+  id: string;
+  order_code: string;
+  customer_name: string;
+  customer_phone: string;
+  pickup_address?: string | null;
+  order_source?: 'WALK_IN' | 'WHATSAPP';
+  clothing_type: ClothingType;
+  laundry_type: LaundryType;
+  additional_service: AdditionalService;
+  weight_kg: number;
+  price_per_kg: number;
+  kiloan_subtotal: number;
+  additional_fee: number;
+  satuan_price: number;
+  total_price: number;
+  order_status: string;
+  payment_status: 'UNPAID' | 'PAID';
+  amount_paid: number;
+  amount_due: number;
+  estimated_completion_at?: string | null;
+  created_at: string;
+}
+
+export interface CreateTransactionPayload {
+  order_id: string;
+  payment_method: PaymentMethod;
+  amount: number;
+  notes?: string | null;
+}
+
+export interface CreatedTransactionData {
+  transaction: {
+    id: string;
+    order_id: string;
+    payment_method: PaymentMethod;
+    amount: number;
+    paid_at: string;
+  };
+  order: {
+    id: string;
+    order_code: string;
+    total_price: number;
+    amount_paid: number;
+    amount_due: number;
+    payment_status: 'UNPAID' | 'PAID';
+  };
+}
+
+export interface SubmittedReceipt {
+  orderId: string;
+  orderCode: string;
+  customerName: string;
+  customerPhone: string;
+  serviceTab: ServiceTab;
+  washModeLabel: string;
+  packageLabel: string;
+  weightKg: number;
+  pricePerKg: number;
+  rawKiloanPrice: number;
+  additionalFee?: number;
+  customSatuanPrice?: number;
+  selectedSatuan: SelectedSatuanItem[];
+  customDryCleanPrice?: number;
+  selectedDryClean?: SelectedSatuanItem[];
+  subtotalRaw: number;
+  roundingDelta: number;
+  totalPrice: number;
+  paymentStatus: 'PAID' | 'UNPAID';
+  paymentMethod: PaymentMethod | null;
+  cashReceived: number;
+  changeAmount: number;
+  estimateDateLabel: string;
+  estimateTimeLabel: string;
+  notes: string;
+  createdAt: string;
+}
+
+export type ToastType = 'success' | 'error' | 'info';
+
+export interface ToastItem {
+  id: string;
+  type: ToastType;
+  title: string;
+  description?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Auth, Daftar Pesanan, Chat Parser WA, Nota Publik, & Rekap Kas
+// ---------------------------------------------------------------------------
+
+export type UserRole = 'STAFF' | 'OWNER';
+
+export interface AuthUser {
+  name: string;
+  initials: string;
+  username: string;
+  role: UserRole;
+  shiftLabel: string;
+}
+
+export type UiOrderStatus =
+  | 'RECEIVED'
+  | 'WASHING'
+  | 'IRONING'
+  | 'READY_PICKUP'
+  | 'READY_DELIVERY'
+  | 'COMPLETED';
+
+export interface OrderRecord {
+  id: string;
+  orderCode: string;
+  customerName: string;
+  customerPhone: string;
+  pickupAddress?: string | null;
+  orderSource: 'WALK_IN' | 'WHATSAPP';
+  serviceSummary: string;
+  serviceTab: ServiceTab;
+  washModeLabel: string;
+  packageLabel: string;
+  weightKg: number;
+  pricePerKg: number;
+  rawKiloanPrice: number;
+  additionalFee?: number;
+  customSatuanPrice?: number;
+  selectedSatuan: SelectedSatuanItem[];
+  customDryCleanPrice?: number;
+  selectedDryClean?: SelectedSatuanItem[];
+  subtotalRaw: number;
+  roundingDelta: number;
+  totalPrice: number;
+  paymentStatus: 'PAID' | 'UNPAID';
+  paymentMethod: PaymentMethod | null;
+  cashReceived: number;
+  changeAmount: number;
+  status: UiOrderStatus;
+  createdAtLabel: string;
+  estimateDateLabel: string;
+  estimateTimeLabel: string;
+  estimateShortLabel: string;
+  cashierName: string;
+  notes: string;
+}
+
+export type AiIntentType =
+  | 'PEMESANAN'
+  | 'TANYA_STATUS'
+  | 'TANYA_TARIF'
+  | 'KELUHAN'
+  | 'OUT_OF_DOMAIN';
+
+export interface AiParsedDraft {
+  intent: AiIntentType;
+  confidence: number;
+  isFallback: boolean;
+  elapsedSeconds: number;
+  customerName: string;
+  customerNameConf: number;
+  customerPhone: string;
+  pickupAddress: string;
+  pickupAddressConf: number;
+  clothingType: ClothingType;
+  washMode: KiloanWashMode;
+  speedPackage: SpeedPackage;
+  hasTreatment: boolean;
+  serviceName?: string | null;
+  serviceConf: number;
+  estimatedWeightKg: number;
+  satuanItems: Array<{ itemId: string; name: string; price: number; quantity: number }>;
+  satuanConf: number;
+  pickupScheduleLabel: string;
+  pickupScheduleHint: string;
+  notes: string;
+  notesConf: number;
+  needsManualReview: boolean;
+}
+
+export interface ChatParserHistoryItem {
+  id: string;
+  initials: string;
+  customerName: string;
+  customerPhone: string;
+  intent: AiIntentType;
+  timeLabel: string;
+  rawText: string;
+}
+
+export type DashboardPeriod = 'TODAY' | '7D' | 'MONTH' | 'CUSTOM';
+
+export interface RevenueTrendPoint {
+  label: string;
+  current: number;
+  previous: number;
+  cash: number;
+  qris: number;
+  bcaTransfer: number;
+  transactions: number;
+}
+
+export interface ServiceDistRow {
+  code: string;
+  name: string;
+  orders: number;
+  percentage: number;
+}
+
+export interface LoadProjectionDay {
+  dayLabel: string;
+  predictedOrders: number;
+  predictedWeightKg: number;
+  isPeak: boolean;
+}
+
+export interface ChurnRiskCustomer {
+  id: string;
+  customerName: string;
+  customerPhone: string;
+  frequency: number;
+  recencyHari: number;
+  totalBelanjaRp: number;
+  churnProbability: number;
+  riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  recommendedAction: string;
+}
+
+export interface DailyCashRow {
+  dateLabel: string;
+  ordersCount: number;
+  cash: number;
+  qris: number;
+  bcaTransfer: number;
+  total: number;
+}
+
+export interface DashboardData {
+  periodLabel: string;
+  previousPeriodLabel: string;
+  totalCashIn: number;
+  cashInDeltaLabel: string;
+  transactionCount: number;
+  avgOrdersPerDay: number;
+  avgPerOrder: number;
+  avgPerOrderNote: string;
+  unpaidTotal: number;
+  unpaidCount: number;
+  trendSeries: RevenueTrendPoint[];
+  peakDayLabel: string;
+  serviceDistribution: ServiceDistRow[];
+  serviceInsight: string;
+  loadProjection: LoadProjectionDay[];
+  loadSource: 'MODEL' | 'BASELINE';
+  loadInsightTitle: string;
+  loadInsightDesc: string;
+  churnRisks: ChurnRiskCustomer[];
+  dailyRows: DailyCashRow[];
+  isFromBackend: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Antrean Pick-Up & AI 4-Intent Router Inbox (Owner UAT Iteration)
+// ---------------------------------------------------------------------------
+
+export type PickupLocationType = 'POS_WISMA_SANI' | 'OUTLET' | 'RUMAH';
+
+export type PickupBagType =
+  | 'TOTEBAG_JB'
+  | 'KANTONG_PLASTIK'
+  | 'TAS_KAIN_SENDIRI'
+  | 'LAINNYA';
+
+export type PickupQueueStatus = 'MENUNGGU_TIMBANG' | 'MENUNGGU_JEMPUT';
+
+export interface PickupChecklistEntry {
+  id: string;
+  label: string;
+  quantity: number;
+}
+
+export interface PickupAlertTag {
+  label: string;
+  variant: 'info' | 'warning' | 'danger';
+  kind: 'location' | 'warning' | 'urgent' | 'satuan';
+}
+
+export interface PickupQueueItem {
+  id: string;
+  orderCode: string;
+  receivedTime: string;
+  customerName: string;
+  customerPhone: string;
+  locationType: PickupLocationType;
+  pickupLocation: string;
+  bagType: PickupBagType;
+  bagLabel: string;
+  checklist: PickupChecklistEntry[];
+  totalPieces: number;
+  detectedSatuan: Array<{ itemId: string; name: string; price: number; quantity: number }>;
+  note: string;
+  aiTags: PickupAlertTag[];
+  status: PickupQueueStatus;
+}
+
+export type AiInboxStatus =
+  | 'MENUNGGU_FORM'
+  | 'MENUNGGU_ADMIN'
+  | 'DIBALAS_ADMIN'
+  | 'DIJAWAB_OTOMATIS'
+  | 'ESKALASI_OWNER'
+  | 'DITOLAK_SOPAN'
+  | 'MASUK_ANTREAN';
+
+export interface LiveChatThreadMessage {
+  id: string;
+  sender: 'customer' | 'bot' | 'admin';
+  senderName?: string;
+  text: string;
+  timeLabel: string;
+  state?: 'sent' | 'text' | 'guardrail' | 'error';
+  richBlock?: ChatRichBlock;
+  sourceMeta?: ChatMetaIntent;
+}
+
+export interface AiInboxMessage {
+  id: string;
+  initials: string;
+  customerName: string;
+  customerPhone: string;
+  timeLabel: string;
+  rawText: string;
+  intent: AiIntentType;
+  confidence: number;
+  isFallback: boolean;
+  status: AiInboxStatus;
+  routeLabel: string;
+  suggestedReply: string;
+  extractedDraft?: AiParsedDraft;
+  source?: 'WHATSAPP' | 'WEB_CHAT';
+  sessionId?: string;
+  messages?: LiveChatThreadMessage[];
+  unreadByAdmin?: number;
+  unreadByCustomer?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Asisten JB Laundry Chatbot Widget (Server-Driven UI Blocks & Chat Head)
+// ---------------------------------------------------------------------------
+
+export type ChatMetaIntent =
+  | 'INFO_LAYANAN'
+  | 'PEMESANAN'
+  | 'LACAK_STATUS'
+  | 'KELUHAN'
+  | 'FALLBACK';
+
+export type ChatPriceTableMode = 'kiloan' | 'satuan' | 'setrika_treatment';
+
+export interface ChatPriceRow {
+  label: string;
+  price: string;
+  highlighted?: boolean;
+  dividerBefore?: boolean;
+}
+
+export interface ChatPrefillData {
+  locationType?: PickupLocationType;
+  locationLabel?: string;
+  speedLabel?: string;
+  satuanLabel?: string;
+  note?: string;
+  tags: string[];
+}
+
+export type ChatRichBlock =
+  | {
+      kind: 'price_table';
+      mode: ChatPriceTableMode;
+      rows: ChatPriceRow[];
+      footnote: string;
+    }
+  | {
+      kind: 'action_card';
+      variant: 'pickup_form' | 'pickup_prefilled' | 'whatsapp_handoff';
+      title: string;
+      description: string;
+      ctaLabel: string;
+      prefill?: ChatPrefillData;
+      waUrl?: string;
+    }
+  | {
+      kind: 'order_status';
+      variant: 'in_progress' | 'ready' | 'not_found';
+      orderId?: string;
+      orderCode?: string;
+      statusLabel?: string;
+      serviceText?: string;
+      timeLabelKey?: 'Estimasi' | 'Selesai';
+      timeText?: string;
+      paymentLabelKey?: 'Tagihan' | 'Pembayaran';
+      paymentText?: string;
+      waUrl?: string;
+    }
+  | {
+      kind: 'complaint_ticket';
+      ticketCode: string;
+      summary: string;
+      waUrl: string;
+    };
+
+export interface ChatQuickChipItem {
+  id: string;
+  label: string;
+  prompt?: string;
+  variant: 'default' | 'contextual';
+  action?: 'OPEN_PICKUP' | 'SEND_PROMPT';
+  prefill?: ChatPrefillData;
+}
+
+export interface ChatWidgetMessage {
+  id: string;
+  role: 'user' | 'bot' | 'admin';
+  senderName?: string;
+  state?: 'sent' | 'text' | 'guardrail' | 'error';
+  text: string;
+  timeLabel: string;
+  richBlock?: ChatRichBlock;
+  sourceMeta?: ChatMetaIntent;
+  retryPrompt?: string;
+}

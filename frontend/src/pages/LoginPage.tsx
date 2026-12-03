@@ -1,14 +1,20 @@
 import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Check, Eye, EyeOff, Lock, ReceiptText, Store, User } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { ArrowLeft, Check, Eye, EyeOff, Lock, ReceiptText, Store, User } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
 import { UserRole } from '../types/pos';
 
+interface LoginLocationState {
+  from?: string;
+}
+
 export function LoginPage(): JSX.Element {
   const navigate = useNavigate();
+  const location = useLocation();
+  const routeState = (location.state as LoginLocationState | null) ?? null;
   const { login, orders, pushToast } = useApp();
 
   const [role, setRole] = useState<UserRole>('STAFF');
@@ -41,7 +47,10 @@ export function LoginPage(): JSX.Element {
       `Selamat datang, ${role === 'OWNER' ? 'Pemilik' : 'Kasir'}!`,
       'Sesi operasional JB Laundry aktif.'
     );
-    navigate(role === 'OWNER' ? '/rekap-kas' : '/kasir');
+    const fallbackRoute = role === 'OWNER' ? '/rekap-kas' : '/kasir';
+    const nextRoute =
+      routeState?.from && routeState.from !== '/login' ? routeState.from : fallbackRoute;
+    navigate(nextRoute);
   };
 
   return (
@@ -90,11 +99,21 @@ export function LoginPage(): JSX.Element {
 
       {/* Panel Kanan Form Login */}
       <div className="flex-1 flex flex-col items-center justify-center px-4 py-10 lg:px-12">
+        <div className="w-full max-w-[440px] mb-3">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-brand-600 transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Kembali ke Halaman Pelanggan</span>
+          </Link>
+        </div>
+
         <div className="w-full max-w-[440px] bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 shadow-sm">
           <div className="mb-6">
-            <h2 className="text-2xl font-bold text-slate-900">Masuk ke akun</h2>
+            <h2 className="text-2xl font-bold text-slate-900">Masuk ke akun Admin / Kasir</h2>
             <p className="text-sm text-slate-500 mt-1">
-              Gunakan akun yang diberikan pemilik outlet.
+              Khusus Admin, Kasir &amp; Pemilik outlet. Pelanggan tidak perlu login.
             </p>
           </div>
 

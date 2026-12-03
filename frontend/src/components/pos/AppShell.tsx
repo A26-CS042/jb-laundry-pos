@@ -29,11 +29,12 @@ export function AppShell({
 }: AppShellProps): JSX.Element {
   const navigate = useNavigate();
   const { user, logout, orders, pickupQueue, aiInbox, pushToast } = useApp();
+  const unreadWebChats = aiInbox.reduce((sum, item) => sum + (item.unreadByAdmin ?? 0), 0);
 
   const handleLogout = (): void => {
     logout();
-    pushToast('info', 'Sesi berakhir', 'Silakan masuk kembali dengan akun staf atau pemilik.');
-    navigate('/login');
+    pushToast('info', 'Sesi admin berakhir', 'Anda kembali ke halaman utama pelanggan.');
+    navigate('/');
   };
 
   return (
@@ -129,6 +130,14 @@ export function AppShell({
                     className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
                   />
                   <span className="flex-1 truncate">AI Intent &amp; Chat WA</span>
+                  {unreadWebChats > 0 && (
+                    <span
+                      title={`${unreadWebChats} chat web baru`}
+                      className="inline-flex items-center justify-center min-w-[20px] px-1.5 h-5 rounded-full bg-red-600 text-white text-[11px] font-bold tabular-nums"
+                    >
+                      {unreadWebChats}
+                    </span>
+                  )}
                   <span
                     className={cn(
                       'inline-flex items-center justify-center px-2 h-5 rounded-full text-xs font-semibold tabular-nums',
@@ -310,7 +319,12 @@ export function AppShell({
         >
           {({ isActive }) => (
             <>
-              <MessageSquare className="w-[20px] h-[20px]" />
+              <div className="relative">
+                <MessageSquare className="w-[20px] h-[20px]" />
+                {unreadWebChats > 0 && (
+                  <span className="absolute -top-1 -right-1.5 w-2.5 h-2.5 rounded-full bg-red-600 border border-white" />
+                )}
+              </div>
               <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
                 Chat WA
               </span>

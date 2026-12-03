@@ -1,7 +1,9 @@
 import React from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
 import { AppProvider, useApp } from './context/AppContext';
 import { FeedbackToast } from './components/pos/FeedbackToast';
+import { AsistenChatWidget } from './components/chat/AsistenChatWidget';
+import { CustomerHomePage } from './pages/CustomerHomePage';
 import { LoginPage } from './pages/LoginPage';
 import { CashierPosPage } from './pages/CashierPosPage';
 import { AntreanPickUpPage } from './pages/AntreanPickUpPage';
@@ -16,25 +18,81 @@ function GlobalToasts(): JSX.Element {
   return <FeedbackToast toasts={toasts} onDismiss={dismissToast} />;
 }
 
+/**
+ * Halaman operasional (Kasir, Antrean Pick-Up, AI Intent, Pesanan, Rekap Kas)
+ * hanya bisa diakses setelah Admin / Pemilik login.
+ * Pelanggan tetap dapat mengakses /, /pickup, /nota, dan chat bubble tanpa login.
+ */
+function RequireAdmin({ children }: { children: JSX.Element }): JSX.Element {
+  const { isAuthenticated } = useApp();
+  const location = useLocation();
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  }
+  return children;
+}
+
 export default function App(): JSX.Element {
   return (
     <BrowserRouter>
       <AppProvider>
         <GlobalToasts />
         <Routes>
-          <Route path="/" element={<Navigate to="/kasir" replace />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/kasir" element={<CashierPosPage />} />
-          <Route path="/antrean-pickup" element={<AntreanPickUpPage />} />
-          <Route path="/ai-intent" element={<AiIntentChatPage />} />
-          <Route path="/chat-parser" element={<Navigate to="/ai-intent" replace />} />
+          {/* Rute Publik Pelanggan (Tanpa Login) */}
+          <Route path="/" element={<CustomerHomePage />} />
           <Route path="/pickup" element={<PublicPickupPage />} />
-          <Route path="/pesanan" element={<OrdersPage />} />
           <Route path="/nota" element={<PublicReceiptPage />} />
           <Route path="/nota/:orderId" element={<PublicReceiptPage />} />
-          <Route path="/rekap-kas" element={<CashRecapPage />} />
-          <Route path="*" element={<Navigate to="/kasir" replace />} />
+
+          {/* Rute Login Admin / Kasir / Pemilik */}
+          <Route path="/login" element={<LoginPage />} />
+
+          {/* Rute Khusus Admin / Kasir / Pemilik */}
+          <Route
+            path="/kasir"
+            element={
+              <RequireAdmin>
+                <CashierPosPage />
+              </RequireAdmin>
+            }
+          />
+          <Route
+            path="/antrean-pickup"
+            element={
+              <RequireAdmin>
+                <AntreanPickUpPage />
+              </RequireAdmin>
+            }
+          />
+          <Route
+            path="/ai-intent"
+            element={
+              <RequireAdmin>
+                <AiIntentChatPage />
+              </RequireAdmin>
+            }
+          />
+          <Route path="/chat-parser" element={<Navigate to="/ai-intent" replace />} />
+          <Route
+            path="/pesanan"
+            element={
+              <RequireAdmin>
+                <OrdersPage />
+              </RequireAdmin>
+            }
+          />
+          <Route
+            path="/rekap-kas"
+            element={
+              <RequireAdmin>
+                <CashRecapPage />
+              </RequireAdmin>
+            }
+          />
+
+          <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <AsistenChatWidget />
       </AppProvider>
     </BrowserRouter>
   );

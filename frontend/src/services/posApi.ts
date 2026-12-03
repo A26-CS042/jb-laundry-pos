@@ -576,3 +576,27 @@ export async function fetchCashReport(from: string, to: string) {
     return null;
   }
 }
+
+export interface BackendChatUiResponse {
+  reply?: string;
+  intent?: string;
+  is_fallback?: boolean;
+  ui_block?: Record<string, unknown> | null;
+  quick_replies?: Array<{ label: string; prompt?: string; action?: string }>;
+}
+
+export async function sendChatbotMessage(
+  message: string,
+  sessionId: string
+): Promise<BackendChatUiResponse | null> {
+  try {
+    const res = (await apiClient.post(
+      '/chat',
+      { message, session_id: sessionId },
+      { timeout: 2500 }
+    )) as unknown as ApiEnvelope<BackendChatUiResponse>;
+    return res?.data || null;
+  } catch {
+    return null;
+  }
+}

@@ -399,10 +399,23 @@ export interface PickupQueueItem {
 
 export type AiInboxStatus =
   | 'MENUNGGU_FORM'
+  | 'MENUNGGU_ADMIN'
+  | 'DIBALAS_ADMIN'
   | 'DIJAWAB_OTOMATIS'
   | 'ESKALASI_OWNER'
   | 'DITOLAK_SOPAN'
   | 'MASUK_ANTREAN';
+
+export interface LiveChatThreadMessage {
+  id: string;
+  sender: 'customer' | 'bot' | 'admin';
+  senderName?: string;
+  text: string;
+  timeLabel: string;
+  state?: 'sent' | 'text' | 'guardrail' | 'error';
+  richBlock?: ChatRichBlock;
+  sourceMeta?: ChatMetaIntent;
+}
 
 export interface AiInboxMessage {
   id: string;
@@ -418,4 +431,95 @@ export interface AiInboxMessage {
   routeLabel: string;
   suggestedReply: string;
   extractedDraft?: AiParsedDraft;
+  source?: 'WHATSAPP' | 'WEB_CHAT';
+  sessionId?: string;
+  messages?: LiveChatThreadMessage[];
+  unreadByAdmin?: number;
+  unreadByCustomer?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Asisten JB Laundry Chatbot Widget (Server-Driven UI Blocks & Chat Head)
+// ---------------------------------------------------------------------------
+
+export type ChatMetaIntent =
+  | 'INFO_LAYANAN'
+  | 'PEMESANAN'
+  | 'LACAK_STATUS'
+  | 'KELUHAN'
+  | 'FALLBACK';
+
+export type ChatPriceTableMode = 'kiloan' | 'satuan' | 'setrika_treatment';
+
+export interface ChatPriceRow {
+  label: string;
+  price: string;
+  highlighted?: boolean;
+  dividerBefore?: boolean;
+}
+
+export interface ChatPrefillData {
+  locationType?: PickupLocationType;
+  locationLabel?: string;
+  speedLabel?: string;
+  satuanLabel?: string;
+  note?: string;
+  tags: string[];
+}
+
+export type ChatRichBlock =
+  | {
+      kind: 'price_table';
+      mode: ChatPriceTableMode;
+      rows: ChatPriceRow[];
+      footnote: string;
+    }
+  | {
+      kind: 'action_card';
+      variant: 'pickup_form' | 'pickup_prefilled' | 'whatsapp_handoff';
+      title: string;
+      description: string;
+      ctaLabel: string;
+      prefill?: ChatPrefillData;
+      waUrl?: string;
+    }
+  | {
+      kind: 'order_status';
+      variant: 'in_progress' | 'ready' | 'not_found';
+      orderId?: string;
+      orderCode?: string;
+      statusLabel?: string;
+      serviceText?: string;
+      timeLabelKey?: 'Estimasi' | 'Selesai';
+      timeText?: string;
+      paymentLabelKey?: 'Tagihan' | 'Pembayaran';
+      paymentText?: string;
+      waUrl?: string;
+    }
+  | {
+      kind: 'complaint_ticket';
+      ticketCode: string;
+      summary: string;
+      waUrl: string;
+    };
+
+export interface ChatQuickChipItem {
+  id: string;
+  label: string;
+  prompt?: string;
+  variant: 'default' | 'contextual';
+  action?: 'OPEN_PICKUP' | 'SEND_PROMPT';
+  prefill?: ChatPrefillData;
+}
+
+export interface ChatWidgetMessage {
+  id: string;
+  role: 'user' | 'bot' | 'admin';
+  senderName?: string;
+  state?: 'sent' | 'text' | 'guardrail' | 'error';
+  text: string;
+  timeLabel: string;
+  richBlock?: ChatRichBlock;
+  sourceMeta?: ChatMetaIntent;
+  retryPrompt?: string;
 }

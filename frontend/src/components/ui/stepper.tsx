@@ -39,14 +39,14 @@ export function Stepper({
         onClick={() => canDecrease && onChange(value - 1)}
         disabled={!canDecrease}
         aria-label={`Kurangi ${itemLabel}`}
-        className="w-10 h-full flex items-center justify-center text-slate-700 hover:bg-slate-50 active:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+        className="w-10 h-full shrink-0 flex items-center justify-center text-slate-700 hover:bg-slate-50 active:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
       >
         <Minus className="w-4 h-4" strokeWidth={2.2} />
       </button>
       <span
         aria-live="polite"
         aria-label={`Jumlah ${itemLabel}: ${value}`}
-        className="w-9 h-full border-x border-slate-200 flex items-center justify-center text-[15px] font-semibold text-slate-900 tabular-nums"
+        className="flex-1 min-w-[36px] h-full border-x border-slate-200 flex items-center justify-center text-[15px] font-bold text-slate-900 tabular-nums"
       >
         {value}
       </span>
@@ -55,7 +55,7 @@ export function Stepper({
         onClick={() => canIncrease && onChange(value + 1)}
         disabled={!canIncrease}
         aria-label={`Tambah ${itemLabel}`}
-        className="w-10 h-full flex items-center justify-center text-brand-600 hover:bg-brand-50 active:bg-brand-100 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+        className="w-10 h-full shrink-0 flex items-center justify-center text-brand-600 hover:bg-brand-50 active:bg-brand-100 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
       >
         <Plus className="w-4 h-4" strokeWidth={2.2} />
       </button>

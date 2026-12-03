@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -6,6 +6,7 @@ import {
   Bot,
   CheckCircle2,
   Copy,
+  Globe,
   Loader2,
   MessageSquare,
   PhoneCall,
@@ -31,7 +32,7 @@ import {
 import { buildIntentAutoReply, parsePickupNoteLocally } from '../utils/pickupAi';
 import { parseWhatsAppChat } from '../services/posApi';
 
-type IntentFilter = 'ALL' | 'PEMESANAN' | 'TANYA_LAYANAN' | 'KELUHAN' | 'LAINNYA';
+type IntentFilter = 'ALL' | 'WEB_CHAT' | 'PEMESANAN' | 'TANYA_LAYANAN' | 'KELUHAN' | 'LAINNYA';
 
 const INTENT_BADGES: Record<
   AiIntentType,
@@ -64,8 +65,13 @@ const INTENT_BADGES: Record<
   },
 };
 
-const STATUS_LABELS: Record<AiInboxStatus, { label: string; variant: 'info' | 'success' | 'warning' | 'danger' | 'neutral' }> = {
+const STATUS_LABELS: Record<
+  AiInboxStatus,
+  { label: string; variant: 'info' | 'success' | 'warning' | 'danger' | 'neutral' }
+> = {
   MENUNGGU_FORM: { label: 'Menunggu Form', variant: 'warning' },
+  MENUNGGU_ADMIN: { label: 'Menunggu Admin', variant: 'warning' },
+  DIBALAS_ADMIN: { label: 'Dibalas Admin', variant: 'success' },
   DIJAWAB_OTOMATIS: { label: 'Dijawab Otomatis', variant: 'success' },
   ESKALASI_OWNER: { label: 'Eskalasi Owner', variant: 'danger' },
   DITOLAK_SOPAN: { label: 'Ditolak Sopan', variant: 'neutral' },
@@ -82,6 +88,8 @@ export function AiIntentChatPage(): JSX.Element {
     aiInbox,
     addAiInboxMessage,
     updateAiInboxStatus,
+    sendAdminReplyToChat,
+    markAdminInboxRead,
     addPickupQueueItem,
     pushToast,
   } = useApp();
@@ -93,6 +101,7 @@ export function AiIntentChatPage(): JSX.Element {
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
   const [qrOpen, setQrOpen] = useState<boolean>(false);
+  const timelineEndRef = useRef<HTMLDivElement | null>(null);
 
   const now = useMemo(() => new Date(), []);
   const dateInfo = useMemo(() => formatIndonesianDateInfo(now), [now]);
@@ -101,9 +110,15 @@ export function AiIntentChatPage(): JSX.Element {
       ? `${window.location.origin}/pickup`
       : 'http://localhost:5173/pickup';
 
+  const webChatCount = useMemo(
+    () => aiInbox.filter((m) => m.source === 'WEB_CHAT').length,
+    [aiInbox]
+  );
+
   const filteredMessages = useMemo(() => {
     return aiInbox.filter((msg) => {
       if (filter === 'ALL') return true;
+      if (filter === 'WEB_CHAT') return msg.source === 'WEB_CHAT';
       if (filter === 'PEMESANAN') return msg.intent === 'PEMESANAN';
       if (filter === 'TANYA_LAYANAN')
         return msg.intent === 'TANYA_TARIF' || msg.intent === 'TANYA_STATUS';
@@ -117,9 +132,29 @@ export function AiIntentChatPage(): JSX.Element {
     return filteredMessages.find((m) => m.id === selectedId) ?? filteredMessages[0];
   }, [filteredMessages, selectedId]);
 
+  const isSelectedWebChat = selectedMsg?.source === 'WEB_CHAT';
+  const hasAdminRepliedWebChat = Boolean(
+    selectedMsg?.messages?.some((m) => m.sender === 'admin')
+  );
+
   const activeReply = selectedMsg
-    ? customReplies[selectedMsg.id] ?? selectedMsg.suggestedReply
+    ? customReplies[selectedMsg.id] ??
+      (isSelectedWebChat && hasAdminRepliedWebChat ? '' : selectedMsg.suggestedReply)
     : '';
+
+  // Tandai sudah dibaca oleh admin saat percakapan dipilih
+  useEffect(() => {
+    if (selectedMsg && (selectedMsg.unreadByAdmin ?? 0) > 0) {
+      markAdminInboxRead(selectedMsg.id);
+    }
+  }, [selectedMsg, markAdminInboxRead]);
+
+  // Auto-scroll timeline percakapan live saat ada pesan baru
+  useEffect(() => {
+    if (selectedMsg?.messages && selectedMsg.messages.length > 0) {
+      timelineEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [selectedMsg?.id, selectedMsg?.messages?.length]);
 
   const handleAnalyzeNewChat = async (): Promise<void> => {
     if (!rawInput.trim() || rawInput.trim().length < 3) {
@@ -218,10 +253,27 @@ export function AiIntentChatPage(): JSX.Element {
     if (!activeReply) return;
     try {
       await navigator.clipboard.writeText(activeReply);
-      pushToast('success', 'Balasan disalin', 'Teks bebas emoji siap dikirim ke WhatsApp.');
+      pushToast('success', 'Balasan disalin', 'Teks bebas emoji siap dikirim ke pelanggan.');
     } catch {
       pushToast('error', 'Gagal menyalin', 'Clipboard tidak diizinkan browser.');
     }
+  };
+
+  const handleSendAdminLiveReply = (): void => {
+    if (!selectedMsg) return;
+    const trimmed = activeReply.trim();
+    if (!trimmed) {
+      pushToast('error', 'Balasan kosong', 'Tulis balasan untuk pelanggan terlebih dahulu.');
+      return;
+    }
+
+    sendAdminReplyToChat(selectedMsg.id, trimmed);
+    setCustomReplies((prev) => ({ ...prev, [selectedMsg.id]: '' }));
+    pushToast(
+      'success',
+      `Balasan terkirim ke ${selectedMsg.customerName}`,
+      'Pesan langsung tampil pada bubble chat pelanggan.'
+    );
   };
 
   return (
@@ -328,6 +380,7 @@ export function AiIntentChatPage(): JSX.Element {
         {(
           [
             { key: 'ALL', label: `Semua (${aiInbox.length})` },
+            { key: 'WEB_CHAT', label: `Web Chat (${webChatCount})` },
             { key: 'PEMESANAN', label: 'Pemesanan' },
             { key: 'TANYA_LAYANAN', label: 'Tanya Layanan' },
             { key: 'KELUHAN', label: 'Keluhan' },
@@ -359,67 +412,100 @@ export function AiIntentChatPage(): JSX.Element {
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px] gap-5 lg:gap-6 items-start">
-        {/* Kolom Kiri: Daftar Pesan WA & Intent */}
-        <section aria-label="Kotak masuk AI Intent dan Chat WhatsApp" className="flex flex-col gap-3 min-w-0">
-          {filteredMessages.map((msg) => {
-            const isSelected = selectedMsg?.id === msg.id;
-            const intentMeta = INTENT_BADGES[msg.intent];
-            const statusMeta = STATUS_LABELS[msg.status];
-            return (
-              <article
-                key={msg.id}
-                onClick={() => setSelectedId(msg.id)}
-                className={cn(
-                  'bg-white rounded-xl p-4 flex flex-col gap-2.5 cursor-pointer transition-all',
-                  isSelected
-                    ? 'border-2 border-brand-600 shadow-xs'
-                    : 'border border-slate-200 hover:border-slate-300'
-                )}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-full bg-brand-100 text-brand-800 flex items-center justify-center text-xs font-bold shrink-0">
-                      {msg.initials}
+        {/* Kolom Kiri: Daftar Pesan Web Chat, WA & Intent */}
+        <section
+          aria-label="Kotak masuk AI Intent dan Chat Pelanggan"
+          className="flex flex-col gap-3 min-w-0"
+        >
+          {filteredMessages.length === 0 ? (
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+              Belum ada percakapan pada kategori ini. Chat pelanggan dari halaman utama (`/`) akan
+              langsung masuk di sini.
+            </div>
+          ) : (
+            filteredMessages.map((msg) => {
+              const isSelected = selectedMsg?.id === msg.id;
+              const intentMeta = INTENT_BADGES[msg.intent];
+              const statusMeta = STATUS_LABELS[msg.status];
+              const isWebChat = msg.source === 'WEB_CHAT';
+              const unread = msg.unreadByAdmin ?? 0;
+
+              return (
+                <article
+                  key={msg.id}
+                  onClick={() => {
+                    setSelectedId(msg.id);
+                    if (unread > 0) markAdminInboxRead(msg.id);
+                  }}
+                  className={cn(
+                    'bg-white rounded-xl p-4 flex flex-col gap-2.5 cursor-pointer transition-all',
+                    isSelected
+                      ? 'border-2 border-brand-600 shadow-xs'
+                      : unread > 0
+                      ? 'border border-brand-300 bg-brand-50/20 hover:border-brand-400'
+                      : 'border border-slate-200 hover:border-slate-300'
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="w-9 h-9 rounded-full bg-brand-100 text-brand-800 flex items-center justify-center text-xs font-bold shrink-0">
+                        {msg.initials}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <h3 className="text-sm font-semibold text-slate-900 truncate">
+                            {msg.customerName}
+                          </h3>
+                          {isWebChat && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] font-semibold">
+                              <Globe className="w-2.5 h-2.5" />
+                              <span>Web Chat</span>
+                            </span>
+                          )}
+                          {unread > 0 && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums">
+                              {unread} baru
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 tabular-nums">
+                          {msg.customerPhone} · {msg.timeLabel}
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-semibold text-slate-900 truncate">
-                        {msg.customerName}
-                      </h3>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {msg.customerPhone} · {msg.timeLabel}
-                      </p>
+                    <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                      <Badge variant={intentMeta.variant}>{intentMeta.label}</Badge>
+                      <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <Badge variant={intentMeta.variant}>{intentMeta.label}</Badge>
-                    <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+
+                  <p className="text-sm text-slate-700 leading-[21px]">“{msg.rawText}”</p>
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-slate-500">
+                    <span className="truncate">{msg.routeLabel}</span>
+                    <span className="font-semibold text-slate-700 tabular-nums shrink-0">
+                      Keyakinan {msg.confidence}%
+                    </span>
                   </div>
-                </div>
-
-                <p className="text-sm text-slate-700 leading-[21px]">“{msg.rawText}”</p>
-
-                <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-slate-500">
-                  <span className="truncate">{msg.routeLabel}</span>
-                  <span className="font-semibold text-slate-700 tabular-nums shrink-0">
-                    Keyakinan {msg.confidence}%
-                  </span>
-                </div>
-              </article>
-            );
-          })}
+                </article>
+              );
+            })
+          )}
         </section>
 
         {/* Kolom Kanan: Detail Router & Aksi Balasan */}
         <aside className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4 lg:sticky lg:top-[96px]">
           {!selectedMsg ? (
             <div className="py-10 text-center text-sm text-slate-500">
-              Pilih pesan WhatsApp untuk melihat detail intent dan draf balasan.
+              Pilih pesan pelanggan untuk melihat riwayat chat dan membalasnya.
             </div>
           ) : (
             <>
               <div className="flex items-start justify-between gap-2">
                 <div>
-                  <p className="text-xs text-slate-500">Detail AI Intent Router</p>
+                  <p className="text-xs text-slate-500">
+                    {isSelectedWebChat ? 'Live Chat Pelanggan (Tanpa Login)' : 'Detail AI Intent Router'}
+                  </p>
                   <h2 className="text-base font-semibold text-slate-900">
                     {selectedMsg.customerName}
                   </h2>
@@ -453,20 +539,69 @@ export function AiIntentChatPage(): JSX.Element {
                 </div>
               </div>
 
-              {/* Pesan asli pelanggan */}
-              <div className="bg-slate-50 rounded-lg px-3.5 py-2.5">
-                <p className="text-xs font-semibold text-slate-500 mb-1">Pesan Pelanggan</p>
-                <p className="text-sm text-slate-900 leading-[21px]">{selectedMsg.rawText}</p>
-              </div>
+              {/* Timeline Percakapan 2-Arah atau Pesan Tunggal */}
+              {selectedMsg.messages && selectedMsg.messages.length > 0 ? (
+                <div className="flex flex-col gap-1.5">
+                  <p className="text-xs font-semibold text-slate-500">
+                    Riwayat Percakapan ({selectedMsg.messages.length} pesan)
+                  </p>
+                  <div className="max-h-[240px] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50 p-3 flex flex-col gap-2">
+                    {selectedMsg.messages.map((entry) => {
+                      const isAdminMsg = entry.sender === 'admin';
+                      const isBotMsg = entry.sender === 'bot';
+                      return (
+                        <div
+                          key={entry.id}
+                          className={cn(
+                            'flex flex-col max-w-[88%] rounded-xl px-3 py-2 text-xs leading-[18px]',
+                            isAdminMsg
+                              ? 'self-end bg-brand-600 text-white rounded-br-[4px]'
+                              : isBotMsg
+                              ? 'self-start bg-blue-50 border border-blue-200 text-slate-800 rounded-bl-[4px]'
+                              : 'self-start bg-white border border-slate-200 text-slate-900 rounded-bl-[4px]'
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              'text-[10px] font-semibold mb-0.5',
+                              isAdminMsg
+                                ? 'text-blue-100'
+                                : isBotMsg
+                                ? 'text-brand-700'
+                                : 'text-slate-500'
+                            )}
+                          >
+                            {isAdminMsg
+                              ? `Admin (${entry.senderName || 'Kasir'})`
+                              : isBotMsg
+                              ? 'Asisten AI (Otomatis)'
+                              : entry.senderName || selectedMsg.customerName}{' '}
+                            · {entry.timeLabel}
+                          </span>
+                          <p className="whitespace-pre-wrap break-words">{entry.text}</p>
+                        </div>
+                      );
+                    })}
+                    <div ref={timelineEndRef} />
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-slate-50 rounded-lg px-3.5 py-2.5">
+                  <p className="text-xs font-semibold text-slate-500 mb-1">Pesan Pelanggan</p>
+                  <p className="text-sm text-slate-900 leading-[21px]">{selectedMsg.rawText}</p>
+                </div>
+              )}
 
-              {/* Balasan otomatis zero-emoji */}
+              {/* Composer Balasan */}
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1.5">
                   <label
                     htmlFor="ai-reply-textarea"
                     className="text-[13px] font-semibold text-slate-600"
                   >
-                    Draf Balasan WhatsApp (Zero-Emoji)
+                    {isSelectedWebChat
+                      ? 'Balas Langsung ke Chat Pelanggan (Zero-Emoji)'
+                      : 'Draf Balasan WhatsApp (Zero-Emoji)'}
                   </label>
                   <button
                     type="button"
@@ -479,8 +614,19 @@ export function AiIntentChatPage(): JSX.Element {
                 </div>
                 <textarea
                   id="ai-reply-textarea"
-                  rows={5}
+                  rows={4}
                   value={activeReply}
+                  placeholder={
+                    isSelectedWebChat
+                      ? 'Ketik balasan admin untuk pelanggan... (Ctrl+Enter untuk kirim)'
+                      : 'Tulis balasan untuk pelanggan...'
+                  }
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSendAdminLiveReply();
+                    }
+                  }}
                   onChange={(e) =>
                     setCustomReplies((prev) => ({
                       ...prev,
@@ -491,12 +637,24 @@ export function AiIntentChatPage(): JSX.Element {
                 />
               </div>
 
-              {/* Aksi utama sesuai intent */}
+              {/* Aksi utama sesuai sumber chat & intent */}
               <div className="flex flex-col gap-2">
+                {isSelectedWebChat && (
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    onClick={handleSendAdminLiveReply}
+                    className="w-full"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Kirim Balasan ke Pelanggan</span>
+                  </Button>
+                )}
+
                 {selectedMsg.intent === 'PEMESANAN' &&
                   selectedMsg.status !== 'MASUK_ANTREAN' && (
                     <Button
-                      variant="primary"
+                      variant={isSelectedWebChat ? 'secondary' : 'primary'}
                       size="lg"
                       onClick={() => handleMoveToPickupQueue(selectedMsg)}
                       className="w-full"
@@ -536,20 +694,22 @@ export function AiIntentChatPage(): JSX.Element {
                   </Button>
                 )}
 
-                <a
-                  href={toWhatsAppLink(selectedMsg.customerPhone, activeReply)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className={cn(
-                    'w-full h-11 rounded-lg font-semibold text-sm flex items-center justify-center gap-2 transition-colors',
-                    selectedMsg.intent === 'PEMESANAN' || selectedMsg.intent === 'KELUHAN'
-                      ? 'border border-green-600 bg-white text-green-700 hover:bg-green-50'
-                      : 'bg-brand-600 text-white hover:bg-brand-800'
-                  )}
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Kirim Balasan via WhatsApp</span>
-                </a>
+                {!isSelectedWebChat && (
+                  <a
+                    href={toWhatsAppLink(selectedMsg.customerPhone, activeReply)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={cn(
+                      'w-full h-11 rounded-lg font-semibold text-sm flex items-center justify-center gap-2 transition-colors',
+                      selectedMsg.intent === 'PEMESANAN' || selectedMsg.intent === 'KELUHAN'
+                        ? 'border border-green-600 bg-white text-green-700 hover:bg-green-50'
+                        : 'bg-brand-600 text-white hover:bg-brand-800'
+                    )}
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>Kirim Balasan via WhatsApp</span>
+                  </a>
+                )}
               </div>
             </>
           )}

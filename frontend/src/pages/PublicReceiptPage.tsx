@@ -27,7 +27,7 @@ function getStatusLabel(status: UiOrderStatus): string {
 
 export function PublicReceiptPage(): JSX.Element {
   const { orderId } = useParams<{ orderId?: string }>();
-  const { orders } = useApp();
+  const { orders, isAuthenticated } = useApp();
 
   const localMatch =
     orders.find((o) => o.id === orderId || o.orderCode === orderId) || orders[0];
@@ -92,17 +92,17 @@ export function PublicReceiptPage(): JSX.Element {
         {/* Back link (hidden saat print) */}
         <div className="no-print flex items-center justify-between">
           <Link
-            to="/pesanan"
+            to={isAuthenticated ? '/pesanan' : '/'}
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-brand-600"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Kembali ke Daftar Pesanan</span>
+            <span>{isAuthenticated ? 'Kembali ke Daftar Pesanan' : 'Kembali ke Halaman Utama'}</span>
           </Link>
           <Link
-            to="/kasir"
+            to={isAuthenticated ? '/kasir' : '/pickup'}
             className="text-xs font-semibold text-brand-600 hover:underline"
           >
-            Buka Kasir
+            {isAuthenticated ? 'Buka Kasir' : 'Form Pick-Up'}
           </Link>
         </div>
 

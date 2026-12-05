@@ -143,12 +143,14 @@ export function PublicPickupPage(): JSX.Element {
           <span className="bg-brand-50 text-brand-600 text-xs font-semibold px-3 py-1.5 rounded-full whitespace-nowrap">
             Tidak perlu login
           </span>
-          <Link
-            to={isAuthenticated ? '/antrean-pickup' : '/login'}
-            className="hidden sm:inline-flex text-xs font-semibold text-slate-500 hover:text-brand-600"
-          >
-            {isAuthenticated ? 'Mode Kasir' : 'Login Kasir'}
-          </Link>
+          {isAuthenticated && (
+            <Link
+              to="/antrean-pickup"
+              className="hidden sm:inline-flex text-xs font-semibold text-slate-500 hover:text-brand-600"
+            >
+              Mode Kasir
+            </Link>
+          )}
         </div>
       </div>
     </header>

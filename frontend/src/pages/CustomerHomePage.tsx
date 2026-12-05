@@ -5,7 +5,6 @@ import {
   Banknote,
   ClipboardList,
   Clock,
-  Lock,
   MapPin,
   MessageCircle,
   ReceiptText,
@@ -42,7 +41,7 @@ const HOW_IT_WORKS_STEPS = [
 
 export function CustomerHomePage(): JSX.Element {
   const navigate = useNavigate();
-  const { isAuthenticated, orders, openChatWidget } = useApp();
+  const { orders, openChatWidget } = useApp();
 
   const [tariffCatalog, setTariffCatalog] = useState<TariffCatalog>(DEFAULT_TARIFF_CATALOG);
   const [receiptQuery, setReceiptQuery] = useState<string>('');
@@ -130,14 +129,6 @@ export function CustomerHomePage(): JSX.Element {
                 Java Brothers · Duren Sawit
               </p>
             </div>
-          </Link>
-
-          <Link
-            to={isAuthenticated ? '/kasir' : '/login'}
-            className="h-9 lg:h-11 px-3 lg:px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs lg:text-sm font-semibold inline-flex items-center gap-1.5 lg:gap-2 shrink-0 transition-colors"
-          >
-            <Lock className="w-3.5 h-3.5 lg:w-4 lg:h-4 text-slate-500" />
-            <span>{isAuthenticated ? 'Masuk Kasir' : 'Login Kasir'}</span>
           </Link>
         </div>
       </header>
@@ -297,9 +288,9 @@ export function CustomerHomePage(): JSX.Element {
         </div>
 
         {/* Bottom Section: Cara Titip Laundry Antar-Jemput */}
-        {/* Desktop View: 3 Horizontal Cards */}
-        <section className="hidden lg:flex flex-col gap-3.5">
-          <h2 className="text-lg font-bold text-slate-900">
+        {/* Desktop View: 3 Horizontal Cards (icon di kiri + teks di kanan sesuai Figma 334:3138) */}
+        <section className="hidden lg:flex flex-col gap-3">
+          <h2 className="text-lg font-semibold text-slate-900 leading-[25.2px]">
             Cara Titip Laundry Antar-Jemput
           </h2>
           <div className="grid grid-cols-3 gap-4">
@@ -308,15 +299,19 @@ export function CustomerHomePage(): JSX.Element {
               return (
                 <article
                   key={step.id}
-                  className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-2.5"
+                  className="bg-white border border-slate-200 rounded-xl p-[18px] flex items-start gap-3"
                 >
                   <div className="w-10 h-10 rounded-[10px] bg-brand-50 text-brand-600 flex items-center justify-center shrink-0">
                     <Icon className="w-5 h-5" />
                   </div>
-                  <h3 className="text-base font-bold text-slate-900">{step.title}</h3>
-                  <p className="text-[13px] text-slate-600 leading-[19.5px]">
-                    {step.description}
-                  </p>
+                  <div className="min-w-0 flex flex-col gap-1">
+                    <h3 className="text-[15px] font-bold text-slate-900 leading-[22.5px]">
+                      {step.title}
+                    </h3>
+                    <p className="text-[13px] text-slate-600 leading-[19.5px]">
+                      {step.description}
+                    </p>
+                  </div>
                 </article>
               );
             })}

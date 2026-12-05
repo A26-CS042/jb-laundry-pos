@@ -84,7 +84,12 @@ export function AsistenChatWidget(): JSX.Element | null {
   } = useApp();
 
   const pathname = location.pathname;
-  const isPickupFormPage = pathname === '/pickup' || pathname.startsWith('/pickup/');
+  const isHiddenRoute =
+    pathname === '/pickup' ||
+    pathname.startsWith('/pickup/') ||
+    pathname === '/portal' ||
+    pathname.startsWith('/portal/') ||
+    pathname === '/login';
 
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
   const [customerName, setCustomerName] = useState<string>(() => readStoredCustomerName());
@@ -133,7 +138,7 @@ export function AsistenChatWidget(): JSX.Element | null {
 
   // Tampilkan teaser sekali per sesi beberapa detik setelah halaman dimuat
   useEffect(() => {
-    if (isPickupFormPage || hasOpenedOnce || isChatOpen) return;
+    if (isHiddenRoute || hasOpenedOnce || isChatOpen) return;
     let alreadySeen = false;
     try {
       alreadySeen = sessionStorage.getItem(TEASER_STORAGE_KEY) === '1';
@@ -148,7 +153,7 @@ export function AsistenChatWidget(): JSX.Element | null {
     }, 2400);
 
     return () => window.clearTimeout(timer);
-  }, [isPickupFormPage, hasOpenedOnce, isChatOpen]);
+  }, [isHiddenRoute, hasOpenedOnce, isChatOpen]);
 
   // Tutup panel saat menekan tombol Escape
   useEffect(() => {
@@ -220,8 +225,8 @@ export function AsistenChatWidget(): JSX.Element | null {
     }
   }, [messages, isSending, isChatOpen]);
 
-  // Sembunyikan chat head / widget pada halaman form pick-up
-  if (isPickupFormPage) {
+  // Sembunyikan chat head / widget pada halaman form pick-up, portal internal, & login
+  if (isHiddenRoute) {
     return null;
   }
 

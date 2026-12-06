@@ -25,13 +25,15 @@ const seedOctober = async (): Promise<void> => {
   const base = { customer_phone: '081200000099', additional_service: 'TIDAK_ADA' as const, satuan_price: 0 };
   const A = await prisma.order.create({ data: { ...base, order_code: 'JBL-20261006-001', customer_name: 'Pelanggan Demo A', clothing_type: 'BIASA', laundry_type: 'REGULER', weight_kg: new Prisma.Decimal(3), price_per_kg: 7000, kiloan_subtotal: 21000, total_price: 21000, payment_status: 'PAID', created_at: new Date('2026-10-05T17:30:00Z') } });
   const B = await prisma.order.create({ data: { ...base, order_code: 'JBL-20261006-002', customer_name: 'Pelanggan Demo B', clothing_type: 'BIASA', laundry_type: 'EXPRESS', weight_kg: new Prisma.Decimal(2), price_per_kg: 10000, kiloan_subtotal: 20000, total_price: 20000, payment_status: 'PAID', created_at: new Date('2026-10-06T16:50:00Z') } });
-  await prisma.order.create({ data: { ...base, order_code: 'JBL-20261008-001', customer_name: 'Pelanggan Demo C', clothing_type: 'BIASA', laundry_type: 'KILAT', weight_kg: new Prisma.Decimal(1), price_per_kg: 12000, kiloan_subtotal: 12000, total_price: 12000, order_status: 'CANCELLED', created_at: new Date('2026-10-08T03:00:00Z') } });
+  const C = await prisma.order.create({ data: { ...base, order_code: 'JBL-20261008-001', customer_name: 'Pelanggan Demo C', clothing_type: 'BIASA', laundry_type: 'KILAT', weight_kg: new Prisma.Decimal(1), price_per_kg: 12000, kiloan_subtotal: 12000, total_price: 12000, order_status: 'CANCELLED', created_at: new Date('2026-10-08T03:00:00Z') } });
   await prisma.order.create({ data: { ...base, order_code: 'JBL-20261009-001', customer_name: 'Pelanggan Demo D', clothing_type: 'SATUAN', laundry_type: 'EXPRESS', weight_kg: new Prisma.Decimal(0), satuan_price: 35000, total_price: 35000, created_at: new Date('2026-10-09T03:00:00Z') } });
   await prisma.transaction.createMany({
     data: [
       { order_id: A.id, payment_method: 'CASH', amount: 21000, paid_at: new Date('2026-10-05T17:35:00Z') },
       { order_id: B.id, payment_method: 'QRIS', amount: 10000, paid_at: new Date('2026-10-06T16:55:00Z') },
       { order_id: B.id, payment_method: 'BCA_TRANSFER', amount: 10000, paid_at: new Date('2026-10-06T17:10:00Z') },
+      // Pembayaran historis pada order CANCELLED tetap harus dikecualikan dari rekap kas & PDF (CS042-46).
+      { order_id: C.id, payment_method: 'CASH', amount: 12000, paid_at: new Date('2026-10-08T03:05:00Z') },
     ],
   });
 };

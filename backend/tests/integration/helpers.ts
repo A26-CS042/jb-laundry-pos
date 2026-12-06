@@ -66,26 +66,90 @@ export type StubMode = 'ok' | 'error' | 'slow';
 
 export const STUB_SLOW_MS = 1500;
 
+/** Kontrak flat response + entitas 3-dimensi sesuai A26-CS042/ai-service POST /api/v1/parse-chat. */
 export const PARSE_CHAT_OK = {
   status: 'success',
-  message: 'Teks pesan WhatsApp berhasil diurai oleh model AI NLP.',
-  data: {
-    intent: 'PEMESANAN',
-    confidence: 0.94,
-    entities: {
-      customer_name: 'Pelanggan Demo 1',
-      service_code: 'CKR',
-      service_name: 'Cuci Komplit Reguler',
-      estimated_weight_kg: 5,
-      pickup_address: null,
-      needs_manual_review: false,
-      notes: null,
-    },
+  intent: 'PEMESANAN',
+  confidence: 0.94,
+  entities: {
+    customer_name: 'Pelanggan Demo 1',
+    clothing_type: 'BIASA',
+    laundry_type: 'REGULER',
+    additional_service: 'TIDAK_ADA',
+    service_name: 'Cuci Komplit Reguler',
+    estimated_weight_kg: 5,
+    pickup_address: null,
+    needs_manual_review: false,
+    notes: null,
   },
-  meta: { log_id: 'stub-log', is_fallback: false },
+  is_fallback: false,
+  processing_time_ms: 12.4,
 };
 
-export const DEMAND_OK = { status: 'success', predicted_total_kg: 42.5, predicted_orders: 12 };
+/** Kontrak forecasts[] sesuai A26-CS042/ai-service POST /api/v1/predict-demand. */
+export const DEMAND_OK = {
+  status: 'success',
+  horizon_days: 1,
+  data_source: 'database_payload',
+  forecasts: [
+    {
+      Tanggal: '2026-12-01',
+      Hari: 'Tuesday',
+      Total_Berat_kg: 42.5,
+      Total_Berat_kg_low: 36.0,
+      Total_Berat_kg_high: 49.0,
+      Total_Transaksi: 12,
+      Total_Transaksi_low: 10,
+      Total_Transaksi_high: 14,
+      Total_Omzet_Rp: 340000,
+      Total_Omzet_Rp_low: 280000,
+      Total_Omzet_Rp_high: 400000,
+    },
+  ],
+  is_fallback: false,
+  processing_time_ms: 8.1,
+};
+
+export const CHURN_OK = {
+  status: 'success',
+  is_churn: true,
+  churn_probability: 0.82,
+  risk_level: 'HIGH',
+  recommended_action: 'Pelanggan berisiko churn. Kirim pengingat layanan pick-up via WhatsApp.',
+  is_fallback: false,
+};
+
+export const CHAT_OK = {
+  status: 'success',
+  session_id: 'sess-demo-1',
+  message: {
+    role: 'assistant',
+    text: 'Bisa, Kak! Cuci komplit Express 24 jam Rp10.000/kg.',
+    blocks: [
+      {
+        type: 'price_table',
+        groups: [{ items: [{ label: 'Cuci Komplit Express', meta: '24 jam', price: 'Rp10.000/kg', highlighted: true }] }],
+        footnote: 'Harga final setelah ditimbang di outlet.',
+      },
+    ],
+    meta: {
+      routing_zone: 'rag_direct',
+      classifier_top_intent: 'TANYA_TARIF',
+      classifier_confidence: 0.95,
+      classifier_margin: 0.8,
+      classifier_entropy: 0.1,
+      resolved_intents: ['TANYA_TARIF'],
+      source_label: 'FAISS RAG Katalog Tarif',
+      rag_used: true,
+      retrieved_doc_ids: ['tarif_express'],
+      kb_source: 'local_json',
+      is_fallback: false,
+      processing_time_ms: 15.2,
+    },
+    quick_replies: ['Mau pesan pick-up', 'Lacak cucian'],
+  },
+  server_action: null,
+};
 
 /** Pengganti FastAPI AI/DS dengan mode yang bisa diganti per pengujian. */
 export const createFastApiStub = () => {
@@ -107,6 +171,8 @@ export const createFastApiStub = () => {
       const ok = (): void => {
         if (req.url === '/api/v1/parse-chat') return reply(200, PARSE_CHAT_OK);
         if (req.url === '/api/v1/predict-demand') return reply(200, DEMAND_OK);
+        if (req.url === '/api/v1/predict-churn') return reply(200, CHURN_OK);
+        if (req.url === '/api/v1/chat') return reply(200, CHAT_OK);
         return reply(404, { status: 'error', message: 'not found' });
       };
 

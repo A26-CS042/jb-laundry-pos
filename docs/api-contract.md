@@ -291,7 +291,7 @@ Default: 30 hari terakhir. Distribusi order per `laundry_type`, `clothing_type`,
 
 #### `GET /dashboard/load-projection?date`
 
-Default: besok. Meneruskan prediksi Demand Forecasting dari FastAPI (`POST /api/v1/predict-demand`, timeout 2000 ms). Bila layanan DS gagal atau offline, dipakai baseline rata-rata 4 hari yang sama di minggu-minggu sebelumnya (hari tanpa order dihitung 0); bila belum ada riwayat sama sekali, nilainya `null`.
+Default: besok. Meneruskan prediksi Demand Forecasting dari FastAPI (`POST /api/v1/predict-demand` dengan payload `{ n_days, history, as_of }` dari riwayat 21 hari terakhir di PostgreSQL, timeout 2000 ms). Bila layanan DS gagal atau offline, dipakai baseline rata-rata 4 hari yang sama di minggu-minggu sebelumnya (hari tanpa order dihitung 0); bila belum ada riwayat sama sekali, nilainya `null`.
 
 ```json
 {
@@ -300,6 +300,9 @@ Default: besok. Meneruskan prediksi Demand Forecasting dari FastAPI (`POST /api/
     "date": "2026-11-28",
     "predicted_orders": 7.5,
     "predicted_weight_kg": 24.38,
+    "predicted_revenue_rp": null,
+    "data_source": null,
+    "forecasts": [],
     "source": "BASELINE",
     "is_fallback": true,
     "baseline_samples": [{ "date": "2026-11-21", "orders": 10, "weight_kg": 32.5 }],
@@ -309,11 +312,11 @@ Default: besok. Meneruskan prediksi Demand Forecasting dari FastAPI (`POST /api/
 }
 ```
 
-`source`: `MODEL` (dari FastAPI), `BASELINE`, atau `null`. Daftar pelanggan berisiko churn akan ditambahkan setelah kontrak API churn dari tim AI/DS tersedia (CS042-43 / CS042-82).
+`source`: `MODEL` (dari FastAPI), `BASELINE`, atau `null`.
 
 ### `GET /reports/cash?from&to` (laporan kas untuk PDF)
 
-Default: hari ini. Aturan tanggal sama dengan dasbor (WIB, maksimal 366 hari). Data siap dipetakan ke template jsPDF: label tanggal dan Rupiah sudah diformat dalam Bahasa Indonesia. Total per metode dan tabel harian dihitung dari baris transaksi yang sama dengan yang dicetak, jadi selalu cocok. Nomor HP pelanggan tidak ikut.
+Default: hari ini. Aturan tanggal sama dengan dasbor (WIB, maksimal 366 hari). Data siap dipetakan ke template cetak PDF A4 (`window.print()` / `jsPDF`): label tanggal dan Rupiah sudah diformat dalam Bahasa Indonesia. Total per metode dan tabel harian dihitung dari baris transaksi yang sama dengan yang dicetak (order `CANCELLED` dikecualikan), jadi selalu cocok. Nomor HP pelanggan tidak ikut.
 
 ```json
 {
@@ -350,7 +353,15 @@ Periode tanpa kas masuk tetap `200` dengan `is_empty: true`, total 0, dan `empty
 
 ### `POST /ai/parse-whatsapp`
 
-Tidak berubah di CS042-13. Format entitas akan diselaraskan ke 3-dimensi saat kontrak `POST /api/v1/parse-chat` FastAPI (CS042-16) final, di CS042-45.
+Menerima `{ "raw_chat_text": "…" }`, memvalidasi dengan Joi (minimal 3 karakter), lalu meneruskan ke `POST /api/v1/parse-chat` FastAPI dan mencatat hasilnya ke `ai_parsing_logs`. Format entitas sudah selaras dengan model 3-dimensi DS (`clothing_type`, `laundry_type`, `additional_service`, `service_name`, `estimated_weight_kg`, `pickup_address`, `notes`, `needs_manual_review`) serta 5 intent (`PEMESANAN`, `TANYA_STATUS`, `TANYA_TARIF`, `KELUHAN`, `OUT_OF_DOMAIN`).
+
+### `POST /ai/predict-churn`
+
+Menerima 11 fitur perilaku pelanggan DS (`frequency`, `total_belanja_rp`, `rata_belanja_rp`, `total_berat_kg`, `rata_berat_kg`, `rasio_express_kilat`, `rasio_satuan`, `freq_layanan_tambahan`, `rata_jeda_hari`, `recency_hari`, `tenure_hari`) dan meneruskannya ke `POST /api/v1/predict-churn` FastAPI. Bila FastAPI offline/timeout, memakai heuristik fallback deterministik berdasarkan `recency_hari` dan `frequency`.
+
+### `POST /chat` (proxy chatbot website)
+
+Menerima `{ "session_id": "…", "messages": [{ "role": "user" | "assistant", "content": "…" }] }` (atau `{ "message": "…", "session_id": "…" }`), meneruskannya ke `POST /api/v1/chat` FastAPI (UDRIL + Adaptive FAISS RAG + Server-Driven UI blocks), mencatat log intent ke `ai_parsing_logs`, serta mengembalikan balasan beserta `blocks`, `quick_replies`, `server_action`, dan fallback lokal bila layanan AI offline.
 
 ## 5. Catatan
 

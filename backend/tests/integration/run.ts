@@ -66,6 +66,7 @@ const main = async (): Promise<void> => {
     FASTAPI_SERVICE_URL: `http://127.0.0.1:${stubPort}`,
     FASTAPI_STUB_PORT: String(stubPort),
     FASTAPI_TIMEOUT_MS: '500',
+    FASTAPI_CUSTOM_HEADERS: '',
     BUSINESS_TIMEZONE: 'Asia/Jakarta',
     BUSINESS_NAME: 'JB Laundry',
     PUBLIC_WEB_URL: 'http://localhost:5173',

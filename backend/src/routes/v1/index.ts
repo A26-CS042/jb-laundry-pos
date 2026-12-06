@@ -3,11 +3,13 @@
  * Menangani routing dengan konvensi URL baku /api/v1/<resource>
  */
 
-import { Router, Request, Response, NextFunction } from 'express';
+import { Router, Request, Response } from 'express';
 import validate from '../../middlewares/validate.middleware';
-import { parseWhatsAppChat } from '../../validations/order.validation';
-import aiDsClient from '../../services/aiDsClient.service';
+import { websiteChatSchema } from '../../validations/ai.validation';
+import * as aiController from '../../controllers/ai.controller';
+import asyncHandler from '../../utils/asyncHandler';
 import { success } from '../../utils/response';
+import aiRoutes from './ai.routes';
 import serviceRoutes from './service.routes';
 import orderRoutes from './order.routes';
 import transactionRoutes from './transaction.routes';
@@ -35,36 +37,8 @@ router.get('/health', (_req: Request, res: Response): Response => {
   });
 });
 
-/**
- * POST /api/v1/ai/parse-whatsapp
- * Menerima teks pesan chat WhatsApp, memvalidasi dengan Joi,
- * lalu memanggil microservice AI & menyimpan riwayat ke ai_parsing_logs
- */
-router.post(
-  '/ai/parse-whatsapp',
-  validate(parseWhatsAppChat),
-  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    try {
-      const { raw_chat_text } = req.body as { raw_chat_text: string };
-      const requestedBy = req.user?.id ?? null;
-
-      const aiResponse = await aiDsClient.parseWhatsAppChat({
-        rawChatText: raw_chat_text,
-        requestedBy,
-      });
-
-      success(res, {
-        statusCode: 200,
-        message: aiResponse.message,
-        data: aiResponse.data,
-        meta: aiResponse.meta,
-      });
-    } catch (err: unknown) {
-      next(err);
-    }
-  }
-);
-
+router.use('/ai', aiRoutes);
+router.post('/chat', validate(websiteChatSchema), asyncHandler(aiController.websiteChat));
 router.use('/services', serviceRoutes);
 router.use('/orders', orderRoutes);
 router.use('/transactions', transactionRoutes);

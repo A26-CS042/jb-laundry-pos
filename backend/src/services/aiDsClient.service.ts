@@ -1,49 +1,125 @@
 /**
  * AI & Data Science Client Service
  * Menjembatani Express Backend Gateway -> FastAPI Microservice (AI & DS)
- * 
- * Mematuhi Rubrik & Kontrak API Devano Abinaya Fathan:
+ *
+ * Mematuhi arsitektur tim A26-CS042:
  * 1. Backend Gateway Pattern: Seluruh request AI & DS wajib lewat Express.
  * 2. Persistensi Riwayat AI: Mencatat hasil inferensi ke database (ai_parsing_logs).
  * 3. Graceful Fallback: Jika FastAPI down atau timeout, sistem tetap beroperasi
- *    dengan pesan terstruktur dan kalkulasi default.
+ *    dengan pesan terstruktur dan kalkulasi/heuristik default.
  */
 
 import { Prisma } from '@prisma/client';
 import fastApiClient from '../config/axios';
+import { PUBLIC_WEB_URL } from '../config/env';
 import prisma from '../config/prisma';
 import {
-  WhatsAppIntent,
-  ServiceCode,
-  ParseChatData,
+  DailyForecastItem,
+  FastApiParseChatResponse,
   ParseChatApiResponse,
-  PredictTurnaroundRequest,
+  ParseChatData,
+  PredictChurnRequest,
+  PredictChurnResponse,
   PredictDemandRequest,
+  PredictDemandResponse,
+  WebsiteChatFastApiResponse,
+  WebsiteChatMessageInput,
+  WebsiteChatServerAction,
+  WebsiteChatServerActionResult,
 } from '../types/aiDs.types';
+import { buildChatFallback, buildChurnFallback, parseLocally3D } from './aiFallback.service';
 
 export interface ParseChatParams {
   rawChatText: string;
   requestedBy?: string | null;
 }
 
-export interface TurnaroundPredictionResult {
-  predictedHours: number;
-  confidenceInterval: [number, number] | null;
-  isFallback: boolean;
-  warning?: string;
-}
-
 export interface DemandPredictionResult {
   predictedTotalKg: number | null;
   predictedOrders: number | null;
+  predictedRevenueRp: number | null;
+  dataSource: string | null;
+  forecasts: DailyForecastItem[];
   isFallback: boolean;
   warning?: string;
 }
 
+export interface WebsiteChatParams {
+  sessionId?: string | null;
+  messages: WebsiteChatMessageInput[];
+  requestedBy?: string | null;
+}
+
+export interface WebsiteChatGatewayData extends WebsiteChatFastApiResponse {
+  reply: string;
+  intent: string;
+  is_fallback: boolean;
+  ui_block: Record<string, unknown> | null;
+  quick_replies: Array<{ label: string; prompt: string }>;
+  server_action_result: WebsiteChatServerActionResult | null;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const lookupOrdersForChat = async (
+  action: WebsiteChatServerAction
+): Promise<Extract<WebsiteChatServerActionResult, { type: 'LOOKUP_ORDER' }>> => {
+  const orderRef = action.order_id?.trim() ?? '';
+  const customerName = action.customer_name?.trim() ?? '';
+
+  if (!orderRef && !customerName) {
+    return { type: 'LOOKUP_ORDER', found: false, orders: [] };
+  }
+
+  const where: Prisma.OrderWhereInput = orderRef
+    ? UUID_RE.test(orderRef)
+      ? { OR: [{ id: orderRef }, { order_code: { equals: orderRef, mode: 'insensitive' } }] }
+      : { order_code: { equals: orderRef, mode: 'insensitive' } }
+    : {
+        customer_name: { contains: customerName, mode: 'insensitive' },
+        order_status: { not: 'CANCELLED' },
+      };
+
+  try {
+    // Hanya ambil ringkasan status publik; jangan sertakan nomor HP, alamat, atau catatan internal.
+    const rows = await prisma.order.findMany({
+      where,
+      select: {
+        id: true,
+        order_code: true,
+        customer_name: true,
+        order_status: true,
+        payment_status: true,
+        total_price: true,
+        created_at: true,
+      },
+      orderBy: { created_at: 'desc' },
+      take: 3,
+    });
+
+    const orders = rows.map((row) => ({
+      id: row.id,
+      order_code: row.order_code,
+      customer_name: row.customer_name,
+      order_status: row.order_status,
+      payment_status: row.payment_status,
+      total_price: row.total_price,
+      created_at: row.created_at.toISOString(),
+      receipt_url: `${PUBLIC_WEB_URL}/nota/${row.id}`,
+    }));
+
+    return { type: 'LOOKUP_ORDER', found: orders.length > 0, orders };
+  } catch (dbError: unknown) {
+    const dbErrorMessage = dbError instanceof Error ? dbError.message : String(dbError);
+    console.warn(`[WARN] [AI Chat Order Lookup] Gagal membaca status pesanan: ${dbErrorMessage}`);
+    return { type: 'LOOKUP_ORDER', found: false, orders: [] };
+  }
+};
+
 export class AiDsClientService {
   /**
-   * 1. Parsing Pesan WhatsApp (Intent Classification & Named Entity Recognition)
-   * Memanggil FastAPI endpoint: POST /api/v1/parse-chat
+   * 1. Parsing Pesan WhatsApp (Intent Classification & 3D Entity Extraction)
+   * Memanggil FastAPI endpoint: POST /api/v1/parse-chat (flat response ai-service)
    */
   async parseWhatsAppChat({ rawChatText, requestedBy = null }: ParseChatParams): Promise<ParseChatApiResponse> {
     let parsedData: ParseChatData;
@@ -51,72 +127,32 @@ export class AiDsClientService {
     let serverMessage = 'Teks pesan WhatsApp berhasil diurai oleh model AI NLP.';
 
     try {
-      // 1. Panggil endpoint FastAPI AI sesuai kontrak terbaru
-      const response = await fastApiClient.post<{
-        status: string;
-        message?: string;
-        data: ParseChatData;
-        meta?: { log_id?: string; is_fallback?: boolean };
-      }>('/api/v1/parse-chat', {
+      const response = await fastApiClient.post<FastApiParseChatResponse>('/api/v1/parse-chat', {
         text: rawChatText,
       });
 
-      if (response.data?.data) {
-        parsedData = response.data.data;
-        serverMessage = response.data.message || serverMessage;
+      const body = response.data;
+      if (body && body.intent && body.entities) {
+        parsedData = {
+          intent: body.intent,
+          confidence: body.confidence,
+          entities: body.entities,
+        };
+        isFallback = Boolean(body.is_fallback);
+      } else if (body?.data?.intent && body?.data?.entities) {
+        parsedData = body.data;
+        serverMessage = body.message || serverMessage;
       } else {
-        throw new Error('Format respons FastAPI tidak memuat objek data');
+        throw new Error('Format respons FastAPI tidak memuat intent dan entities');
       }
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.warn(`[WARN] [AI Service Fallback Triggered] Gagal menghubungi layanan AI: ${errorMessage}`);
       isFallback = true;
       serverMessage = 'Layanan AI NLP sedang offline. Menggunakan parser fallback lokal.';
-
-      // Fallback parser cerdas berbasis keyword & regex
-      const lower = rawChatText.toLowerCase();
-
-      // Penentuan intent baku
-      let detectedIntent: WhatsAppIntent = 'PEMESANAN';
-      if (lower.includes('status') || lower.includes('selesai')) {
-        detectedIntent = 'TANYA_STATUS';
-      } else if (lower.includes('harga') || lower.includes('tarif')) {
-        detectedIntent = 'TANYA_TARIF';
-      } else if (lower.includes('komplain') || lower.includes('rusak')) {
-        detectedIntent = 'KELUHAN';
-      }
-
-      // Penentuan kode layanan & nama layanan
-      let serviceCode: ServiceCode = 'CKR';
-      let serviceName = 'Cuci Komplit Reguler';
-      if (lower.includes('kilat')) {
-        serviceCode = 'CKK';
-        serviceName = 'Cuci Komplit Kilat';
-      } else if (lower.includes('express') || lower.includes('cepat')) {
-        serviceCode = 'CKE';
-        serviceName = 'Cuci Komplit Express';
-      }
-
-      // Ekstraksi berat estimasi jika terdeteksi pola angka + kg
-      const weightMatch = lower.match(/(\d+(?:[.,]\d+)?)\s*kg/);
-      const estimatedWeight = weightMatch ? parseFloat(weightMatch[1].replace(',', '.')) : 3.0;
-
-      parsedData = {
-        intent: detectedIntent,
-        confidence: 0.65,
-        entities: {
-          customer_name: 'Pelanggan WhatsApp (Auto-Fallback)',
-          service_code: serviceCode,
-          service_name: serviceName,
-          estimated_weight_kg: estimatedWeight,
-          pickup_address: null,
-          needs_manual_review: true,
-          notes: 'Dihasilkan oleh fallback parser lokal karena microservice AI sedang tidak merespons.',
-        },
-      };
+      parsedData = parseLocally3D(rawChatText);
     }
 
-    // 2. Persistensi riwayat layanan Gen AI ke PostgreSQL
     let savedLog: { id: string } | null = null;
     try {
       savedLog = await prisma.aiParsingLog.create({
@@ -135,7 +171,6 @@ export class AiDsClientService {
       console.warn(`[WARN] [AI Log Persistence] Gagal menyimpan log inferensi AI ke basis data: ${dbErrorMessage}`);
     }
 
-    // 3. Kembalikan format respons terstandarisasi
     return {
       status: isFallback ? 'fallback' : 'success',
       message: serverMessage,
@@ -148,67 +183,62 @@ export class AiDsClientService {
   }
 
   /**
-   * 2. Prediksi Turnaround Time (Target MAE < 4 jam dari Tim DS)
-   * Memanggil FastAPI endpoint: POST /api/v1/predict-turnaround
+   * 2. Prediksi Risiko Churn Pelanggan (Kolaborasi DS & AI)
+   * Memanggil FastAPI endpoint: POST /api/v1/predict-churn
    */
-  async predictTurnaroundTime({
-    service_package,
-    weight_kg,
-    queue_count = 0,
-  }: PredictTurnaroundRequest): Promise<TurnaroundPredictionResult> {
+  async predictCustomerChurn(payload: PredictChurnRequest): Promise<PredictChurnResponse> {
     try {
-      const response = await fastApiClient.post<{
-        predicted_hours: number;
-        confidence_interval?: [number, number] | null;
-      }>('/api/v1/predict-turnaround', {
-        service_package,
-        weight_kg,
-        queue_count,
-      });
-
-      return {
-        predictedHours: response.data.predicted_hours,
-        confidenceInterval: response.data.confidence_interval ?? null,
-        isFallback: false,
-      };
+      const response = await fastApiClient.post<PredictChurnResponse>('/api/v1/predict-churn', payload);
+      if (typeof response.data?.is_churn === 'boolean') {
+        return {
+          status: response.data.status || 'success',
+          is_churn: response.data.is_churn,
+          churn_probability: response.data.churn_probability,
+          risk_level: response.data.risk_level,
+          recommended_action: response.data.recommended_action,
+          is_fallback: Boolean(response.data.is_fallback),
+        };
+      }
+      throw new Error('Format respons predict-churn tidak valid');
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
-      console.warn(`[WARN] [DS Service Fallback] Gagal memperoleh prediksi turnaround time: ${errorMessage}`);
-
-      // SLA standar Project Hub: Reguler 72 jam, Express 24 jam, Kilat 12 jam.
-      let baseHours = 72;
-      if (service_package === 'EXPRESS') baseHours = 24;
-      if (service_package === 'KILAT') baseHours = 12;
-
-      const additionalHours = Math.ceil(queue_count * 0.5);
-      const totalEstimatedHours = baseHours + additionalHours;
-
-      return {
-        predictedHours: totalEstimatedHours,
-        confidenceInterval: null,
-        isFallback: true,
-        warning: 'Microservice Data Science tidak terjangkau. Estimasi dihitung menggunakan aturan standar operasional.',
-      };
+      console.warn(`[WARN] [DS Churn Fallback] Gagal memperoleh prediksi churn: ${errorMessage}`);
+      return buildChurnFallback(payload);
     }
   }
 
   /**
-   * 3. Prediksi Beban Permintaan Harian (Demand Prediction dari Tim DS)
-   * Memanggil FastAPI endpoint: POST /api/v1/predict-demand
+   * 3. Prediksi Beban Permintaan Harian (Demand Forecasting dari Tim DS)
+   * Memanggil FastAPI endpoint: POST /api/v1/predict-demand ({ n_days, history, as_of })
    */
-  async predictDailyDemand({ date }: PredictDemandRequest): Promise<DemandPredictionResult> {
+  async predictDailyDemand({
+    n_days = 7,
+    history,
+    as_of,
+    targetDate,
+  }: PredictDemandRequest): Promise<DemandPredictionResult> {
     try {
-      const response = await fastApiClient.post<{
-        predicted_total_kg: number | null;
-        predicted_orders: number | null;
-      }>('/api/v1/predict-demand', {
-        date,
-      });
+      const requestBody: Record<string, unknown> = { n_days };
+      if (history && history.length > 0) requestBody.history = history;
+      if (as_of) requestBody.as_of = as_of;
+
+      const response = await fastApiClient.post<PredictDemandResponse>('/api/v1/predict-demand', requestBody);
+      const forecasts = response.data?.forecasts;
+      if (!Array.isArray(forecasts) || forecasts.length === 0) {
+        throw new Error('Format respons predict-demand tidak memuat forecasts[]');
+      }
+
+      const matched =
+        (targetDate ? forecasts.find((item) => item.Tanggal === targetDate) : undefined) ??
+        forecasts[forecasts.length - 1];
 
       return {
-        predictedTotalKg: response.data.predicted_total_kg,
-        predictedOrders: response.data.predicted_orders,
-        isFallback: false,
+        predictedTotalKg: Math.round(matched.Total_Berat_kg * 100) / 100,
+        predictedOrders: Math.round(matched.Total_Transaksi * 10) / 10,
+        predictedRevenueRp: Math.round(matched.Total_Omzet_Rp),
+        dataSource: response.data.data_source ?? null,
+        forecasts,
+        isFallback: Boolean(response.data.is_fallback),
       };
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
@@ -216,10 +246,106 @@ export class AiDsClientService {
       return {
         predictedTotalKg: null,
         predictedOrders: null,
+        predictedRevenueRp: null,
+        dataSource: null,
+        forecasts: [],
         isFallback: true,
         warning: 'Layanan prediksi permintaan harian sedang tidak aktif.',
       };
     }
+  }
+
+  /**
+   * 4. Proxy Chatbot Website Multi-Turn (UDRIL + Adaptive FAISS RAG)
+   * Memanggil FastAPI endpoint: POST /api/v1/chat lalu mengeksekusi server_action ke PostgreSQL.
+   */
+  async sendWebsiteChat({ sessionId = null, messages, requestedBy = null }: WebsiteChatParams): Promise<WebsiteChatGatewayData> {
+    let chatResponse: WebsiteChatFastApiResponse;
+    let isFallback = false;
+
+    try {
+      const response = await fastApiClient.post<WebsiteChatFastApiResponse>('/api/v1/chat', {
+        ...(sessionId ? { session_id: sessionId } : {}),
+        messages,
+      });
+
+      if (!response.data?.message || typeof response.data.message.text !== 'string') {
+        throw new Error('Format respons chatbot FastAPI tidak memuat message.text');
+      }
+
+      chatResponse = response.data;
+      isFallback = Boolean(chatResponse.message.meta?.is_fallback);
+    } catch (err: unknown) {
+      const errorMessage = err instanceof Error ? err.message : String(err);
+      console.warn(`[WARN] [AI Chat Fallback] Gagal menghubungi endpoint /api/v1/chat: ${errorMessage}`);
+      chatResponse = buildChatFallback(sessionId, messages);
+      isFallback = true;
+    }
+
+    const latestUserMessage = messages[messages.length - 1]?.content ?? '';
+    const resolvedIntent =
+      chatResponse.message.meta?.resolved_intents?.[0] ??
+      chatResponse.message.meta?.classifier_top_intent ??
+      'CHAT';
+
+    let serverActionResult: WebsiteChatServerActionResult | null = null;
+    let linkedOrderId: string | null = null;
+    const serverAction = chatResponse.server_action ?? null;
+
+    if (serverAction?.type === 'LOOKUP_ORDER') {
+      serverActionResult = await lookupOrdersForChat(serverAction);
+      linkedOrderId = serverActionResult.orders[0]?.id ?? null;
+    }
+
+    let savedLog: { id: string } | null = null;
+    try {
+      savedLog = await prisma.aiParsingLog.create({
+        data: {
+          raw_chat_text: latestUserMessage,
+          detected_intent: String(resolvedIntent).slice(0, 50),
+          confidence_score: chatResponse.message.meta?.classifier_confidence ?? null,
+          extracted_entities: {
+            source: 'WEBSITE_CHAT',
+            session_id: chatResponse.session_id ?? sessionId,
+            resolved_intents: chatResponse.message.meta?.resolved_intents ?? [],
+            routing_zone: chatResponse.message.meta?.routing_zone ?? null,
+            server_action: serverAction,
+            server_action_result: serverActionResult,
+          } as unknown as Prisma.InputJsonValue,
+          is_fallback: isFallback,
+          order_id: linkedOrderId,
+          requested_by: requestedBy,
+        },
+        select: { id: true },
+      });
+    } catch (dbError: unknown) {
+      const dbErrorMessage = dbError instanceof Error ? dbError.message : String(dbError);
+      console.warn(`[WARN] [AI Chat Log] Gagal menyimpan log percakapan chatbot: ${dbErrorMessage}`);
+    }
+
+    if (serverAction?.type === 'CREATE_COMPLAINT') {
+      serverActionResult = {
+        type: 'CREATE_COMPLAINT',
+        recorded: Boolean(savedLog?.id),
+        log_id: savedLog?.id ?? null,
+        order_id: serverAction.order_id ?? null,
+        complaint_summary: serverAction.complaint_summary ?? null,
+      };
+    }
+
+    const quickRepliesList = Array.isArray(chatResponse.message.quick_replies)
+      ? chatResponse.message.quick_replies
+      : [];
+
+    return {
+      ...chatResponse,
+      reply: chatResponse.message.text,
+      intent: resolvedIntent,
+      is_fallback: isFallback,
+      ui_block: chatResponse.message.blocks?.[0] ?? null,
+      quick_replies: quickRepliesList.map((label) => ({ label, prompt: label })),
+      server_action_result: serverActionResult,
+    };
   }
 }
 

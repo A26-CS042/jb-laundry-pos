@@ -7,16 +7,24 @@
  */
 
 import axios, { AxiosInstance } from 'axios';
-import { FASTAPI_SERVICE_URL, FASTAPI_TIMEOUT_MS } from './env';
+import { FASTAPI_CUSTOM_HEADERS, FASTAPI_SERVICE_URL, FASTAPI_TIMEOUT_MS } from './env';
+
+/**
+ * Menyusun header default server-to-server Express -> FastAPI ditambah header opsional dari .env.
+ */
+export const buildFastApiHeaders = (
+  customHeaders: Record<string, string> = FASTAPI_CUSTOM_HEADERS
+): Record<string, string> => ({
+  'Content-Type': 'application/json',
+  'Accept': 'application/json',
+  'X-Client-Source': 'express-backend-gateway',
+  ...customHeaders,
+});
 
 export const fastApiClient: AxiosInstance = axios.create({
   baseURL: FASTAPI_SERVICE_URL,
   timeout: FASTAPI_TIMEOUT_MS,
-  headers: {
-    'Content-Type': 'application/json',
-    'Accept': 'application/json',
-    'X-Client-Source': 'express-backend-gateway',
-  },
+  headers: buildFastApiHeaders(),
 });
 
 fastApiClient.interceptors.request.use(

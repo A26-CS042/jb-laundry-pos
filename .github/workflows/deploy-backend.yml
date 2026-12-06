@@ -56,11 +56,17 @@ jobs:
           npm test
 
       - name: Apply Prisma Migrations
-        if: ${{ secrets.DIRECT_DATABASE_URL != '' || secrets.DATABASE_URL != '' }}
         working-directory: backend
         env:
           DATABASE_URL: ${{ secrets.DIRECT_DATABASE_URL || secrets.DATABASE_URL }}
-        run: npx prisma migrate deploy
+        # Konteks `secrets` tidak boleh dipakai di `if:` step (workflow ditolak saat parse),
+        # jadi keberadaan secret database dicek di dalam shell.
+        run: |
+          if [ -n "$DATABASE_URL" ]; then
+            npx prisma migrate deploy
+          else
+            echo "::warning::Migrasi Prisma dilewati: secret DIRECT_DATABASE_URL/DATABASE_URL belum dikonfigurasi."
+          fi
 
       - name: Install Vercel CLI
         run: npm install --global vercel@latest

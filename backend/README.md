@@ -185,7 +185,7 @@ Backend Express dirancang agar dapat berjalan sebagai serverless app di **Vercel
 ### B. Persiapan Project & Environment Variables di Vercel
 1. Buat project Vercel kosong (atau link folder `backend/` via `npx vercel link` sekali dari lokal). Karena deployment dikirim dari folder `backend/` oleh CLI, biarkan **Root Directory** pada pengaturan project Vercel kosong dan **Framework Preset** set ke `Express` (atau ikuti `vercel.json`).
 2. Tambahkan Environment Variables di Vercel (**Settings -> Environment Variables**):
-   - `NODE_ENV` = `production`
+   - `NODE_ENV` = `production` (build tetap aman karena `vercel.json` memasang devDependencies lewat `npm ci --include=dev`)
    - `DATABASE_URL` = `<POOLED_CONNECTION_STRING>`
    - `CLIENT_ORIGIN` = `http://localhost:5173,https://*.vercel.app` (pisahkan multi-origin dengan koma)
    - `PUBLIC_WEB_URL` = `http://localhost:5173` (perbarui ke domain frontend produksi setelah deploy)
@@ -194,6 +194,7 @@ Backend Express dirancang agar dapat berjalan sebagai serverless app di **Vercel
    - `FASTAPI_SERVICE_URL` = `<URL_FASTAPI_PROD>` (opsional; jika kosong/offline, fallback lokal tetap aktif)
    - `FASTAPI_TIMEOUT_MS` = `2000`
    - `FASTAPI_CUSTOM_HEADERS` = `""` (opsional)
+3. **Khusus environment Production:** isi `PUBLIC_WEB_URL` secara eksplisit dengan URL frontend produksi agar tautan nota tidak mengarah ke `localhost`, dan batasi `CLIENT_ORIGIN` hanya ke origin frontend produksi. Pola `https://*.vercel.app` mengizinkan proyek Vercel milik siapa pun, jadi cukup dipakai di environment Preview.
 
 ### C. Konfigurasi GitHub Repository Secrets
 Tambahkan secrets berikut pada repo GitHub (**Settings -> Secrets and variables -> Actions**):
@@ -203,7 +204,7 @@ Tambahkan secrets berikut pada repo GitHub (**Settings -> Secrets and variables 
 - `DIRECT_DATABASE_URL` *(opsional)*: Direct connection string PostgreSQL agar workflow otomatis menjalankan `npx prisma migrate deploy` sebelum deploy (bisa juga memakai `DATABASE_URL` jika sama).
 
 ### D. Penggunaan Plug-and-Play di Frontend
-Setelah backend live, tim frontend cukup mengatur `full_stack/frontend/.env`:
+Setelah backend live, tim frontend cukup mengatur `frontend/.env`:
 ```env
 VITE_API_BASE_URL=https://<domain-backend-vercel>.vercel.app/api/v1
 ```

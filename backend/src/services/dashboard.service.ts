@@ -335,7 +335,7 @@ export const getLoadProjection = async (query: { date?: string }) => {
   const prediction = await aiDsClient.predictDailyDemand({
     n_days: nDays,
     history: hasHistory ? history : undefined,
-    as_of: asOf,
+    as_of: hasHistory ? asOf : undefined,
     targetDate: target,
   });
 

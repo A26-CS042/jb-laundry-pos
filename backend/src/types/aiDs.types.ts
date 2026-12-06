@@ -155,3 +155,28 @@ export interface WebsiteChatFastApiResponse {
   message: WebsiteChatAssistantMessage;
   server_action?: WebsiteChatServerAction | null;
 }
+
+export interface ChatOrderLookupItem {
+  id: string;
+  order_code: string;
+  customer_name: string;
+  order_status: string;
+  payment_status: string;
+  total_price: number;
+  created_at: string;
+  receipt_url: string;
+}
+
+export type WebsiteChatServerActionResult =
+  | {
+      type: 'LOOKUP_ORDER';
+      found: boolean;
+      orders: ChatOrderLookupItem[];
+    }
+  | {
+      type: 'CREATE_COMPLAINT';
+      recorded: boolean;
+      log_id: string | null;
+      order_id: string | null;
+      complaint_summary: string | null;
+    };

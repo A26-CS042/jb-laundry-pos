@@ -329,6 +329,74 @@ export interface DailyCashRow {
   total: number;
 }
 
+export interface CashReportPeriod {
+  from: string;
+  to: string;
+  timezone: string;
+  days: number;
+  label: string;
+}
+
+export interface CashReportMethodRow {
+  method: PaymentMethod;
+  label: string;
+  amount: number;
+  amount_label: string;
+  transactions: number;
+}
+
+export interface CashReportDailyRow {
+  date: string;
+  label: string;
+  cash: number;
+  qris: number;
+  bca_transfer: number;
+  total: number;
+  total_label: string;
+  transactions: number;
+}
+
+export interface CashReportTransactionRow {
+  no: number;
+  paid_at: string;
+  paid_at_label: string;
+  order_code: string;
+  customer_name: string;
+  service_label: string;
+  payment_method: PaymentMethod;
+  payment_method_label: string;
+  amount: number;
+  amount_label: string;
+}
+
+export interface CashReportData {
+  report: {
+    title: string;
+    business_name: string;
+    period: CashReportPeriod;
+    generated_at: string;
+    generated_at_label: string;
+  };
+  summary: {
+    cash_in_total: number;
+    cash_in_total_label: string;
+    transactions: number;
+  };
+  by_method: CashReportMethodRow[];
+  operational: {
+    orders: number;
+    total_weight_kg: number;
+    total_billed: number;
+    total_billed_label: string;
+    outstanding: number;
+    outstanding_label: string;
+  };
+  daily: CashReportDailyRow[];
+  transactions: CashReportTransactionRow[];
+  is_empty: boolean;
+  empty_message: string | null;
+}
+
 export interface DashboardData {
   periodLabel: string;
   previousPeriodLabel: string;
@@ -340,6 +408,7 @@ export interface DashboardData {
   avgPerOrderNote: string;
   unpaidTotal: number;
   unpaidCount: number;
+  methodBreakdown: Record<PaymentMethod, { amount: number; transactions: number }>;
   trendSeries: RevenueTrendPoint[];
   peakDayLabel: string;
   serviceDistribution: ServiceDistRow[];

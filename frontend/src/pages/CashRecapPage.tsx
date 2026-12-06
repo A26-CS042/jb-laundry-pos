@@ -9,6 +9,7 @@ import {
   ChevronUp,
   Download,
   FileText,
+  Loader2,
   Printer,
   ReceiptText,
   Send,
@@ -17,12 +18,19 @@ import {
   Wallet,
 } from 'lucide-react';
 import { AppShell } from '../components/pos/AppShell';
+import { CashReportPrintTemplate } from '../components/pos/CashReportPrintTemplate';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
-import { DashboardData, DashboardPeriod, PaymentMethod } from '../types/pos';
-import { formatRupiah, toWhatsAppLink } from '../utils/format';
+import {
+  CashReportData,
+  DashboardData,
+  DashboardPeriod,
+  OrderRecord,
+  PaymentMethod,
+} from '../types/pos';
+import { formatRupiah, getPaymentMethodLabel, toWhatsAppLink } from '../utils/format';
 import {
   fetchCashReport,
   fetchDashboardLoadProjection,
@@ -42,6 +50,11 @@ const FALLBACK_DASHBOARD: DashboardData = {
   avgPerOrderNote: 'naik dari Rp43.100 bulan lalu',
   unpaidTotal: 1235000,
   unpaidCount: 17,
+  methodBreakdown: {
+    CASH: { amount: 9840000, transactions: 226 },
+    QRIS: { amount: 5910000, transactions: 128 },
+    BCA_TRANSFER: { amount: 2715000, transactions: 58 },
+  },
   trendSeries: [
     { label: '1 Nov', current: 910000, previous: 860000, cash: 490000, qris: 290000, bcaTransfer: 130000, transactions: 18 },
     { label: '3 Nov', current: 610000, previous: 580000, cash: 320000, qris: 200000, bcaTransfer: 90000, transactions: 14 },
@@ -220,6 +233,119 @@ function countDaysInclusive(fromIso: string, toIso: string): number {
   return Math.max(1, Math.round((end - start) / 86400000) + 1);
 }
 
+function formatClockWib(date: Date): string {
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+    .format(date)
+    .replace(':', '.');
+}
+
+function formatGeneratedAtWib(date: Date): string {
+  return new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Jakarta',
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  }).format(date);
+}
+
+function buildFallbackCashReport(
+  range: { from: string; to: string; days: number; periodLabel: string },
+  dashboardData: DashboardData,
+  orders: OrderRecord[]
+): CashReportData {
+  const now = new Date();
+  const methodEntries: Array<{ method: PaymentMethod; label: string }> = [
+    { method: 'CASH', label: 'Tunai' },
+    { method: 'QRIS', label: 'QRIS' },
+    { method: 'BCA_TRANSFER', label: 'Transfer BCA' },
+  ];
+
+  const paidOrders = orders.filter((o) => o.paymentStatus === 'PAID');
+  const transactions = paidOrders.map((o, idx) => {
+    const method: PaymentMethod = o.paymentMethod ?? 'CASH';
+    return {
+      no: idx + 1,
+      paid_at: now.toISOString(),
+      paid_at_label: o.createdAtLabel,
+      order_code: o.orderCode,
+      customer_name: o.customerName,
+      service_label: o.serviceSummary,
+      payment_method: method,
+      payment_method_label: getPaymentMethodLabel(method),
+      amount: o.totalPrice,
+      amount_label: formatRupiah(o.totalPrice),
+    };
+  });
+
+  const cashInTotal = dashboardData.totalCashIn;
+  const txCount = dashboardData.transactionCount;
+
+  return {
+    report: {
+      title: 'Laporan Rekapitulasi Kas',
+      business_name: 'JB Laundry',
+      period: {
+        from: range.from,
+        to: range.to,
+        timezone: 'Asia/Jakarta',
+        days: range.days,
+        label: range.periodLabel,
+      },
+      generated_at: now.toISOString(),
+      generated_at_label: formatGeneratedAtWib(now),
+    },
+    summary: {
+      cash_in_total: cashInTotal,
+      cash_in_total_label: formatRupiah(cashInTotal),
+      transactions: txCount,
+    },
+    by_method: methodEntries.map(({ method, label }) => {
+      const m = dashboardData.methodBreakdown[method];
+      return {
+        method,
+        label,
+        amount: m.amount,
+        amount_label: formatRupiah(m.amount),
+        transactions: m.transactions,
+      };
+    }),
+    operational: {
+      orders: txCount,
+      total_weight_kg: paidOrders.reduce((sum, o) => sum + (o.weightKg || 0), 0),
+      total_billed: cashInTotal + dashboardData.unpaidTotal,
+      total_billed_label: formatRupiah(cashInTotal + dashboardData.unpaidTotal),
+      outstanding: dashboardData.unpaidTotal,
+      outstanding_label: formatRupiah(dashboardData.unpaidTotal),
+    },
+    daily: dashboardData.dailyRows.map((row, idx) => ({
+      date: `${range.to}-${idx}`,
+      label: row.dateLabel,
+      cash: row.cash,
+      qris: row.qris,
+      bca_transfer: row.bcaTransfer,
+      total: row.total,
+      total_label: formatRupiah(row.total),
+      transactions: row.ordersCount,
+    })),
+    transactions,
+    is_empty: txCount === 0,
+    empty_message:
+      txCount === 0
+        ? `Nihil transaksi: tidak ada kas masuk pada periode ${range.periodLabel}.`
+        : null,
+  };
+}
+
+const DAILY_PAGE_SIZE = 7;
+
 export function CashRecapPage(): JSX.Element {
   const { orders, pushToast } = useApp();
 
@@ -236,6 +362,11 @@ export function CashRecapPage(): JSX.Element {
   const [tablePage, setTablePage] = useState<number>(1);
   const [visibleChurnCount, setVisibleChurnCount] = useState<number>(3);
   const [data, setData] = useState<DashboardData>(FALLBACK_DASHBOARD);
+  const [cashReport, setCashReport] = useState<CashReportData | null>(null);
+  const [reportSource, setReportSource] = useState<'backend' | 'fallback'>('fallback');
+  const [isPreparingPrint, setIsPreparingPrint] = useState<boolean>(false);
+  const [pendingPrint, setPendingPrint] = useState<boolean>(false);
+  const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
 
   const activeRange = useMemo(() => {
     const today = isoDateOffset(0);
@@ -260,7 +391,7 @@ export function CashRecapPage(): JSX.Element {
       from,
       to: today,
       days: 30,
-      periodLabel: FALLBACK_DASHBOARD.periodLabel,
+      periodLabel: formatIndonesianRange(from, today),
     };
   }, [period, customStartDate, customEndDate]);
 
@@ -276,6 +407,10 @@ export function CashRecapPage(): JSX.Element {
   );
 
   useEffect(() => {
+    setTablePage(1);
+  }, [activeRange.from, activeRange.to]);
+
+  useEffect(() => {
     let active = true;
 
     Promise.all([
@@ -283,7 +418,8 @@ export function CashRecapPage(): JSX.Element {
       fetchDashboardRevenueTrend(activeRange.from, activeRange.to, granularity),
       fetchDashboardServiceDistribution(activeRange.from, activeRange.to),
       fetchDashboardLoadProjection(),
-    ]).then(([summary, trend, dist, proj]) => {
+      fetchCashReport(activeRange.from, activeRange.to).catch(() => null),
+    ]).then(([summary, trend, dist, proj, report]) => {
       if (!active) return;
 
       const updatedLoad = [...FALLBACK_DASHBOARD.loadProjection];
@@ -295,16 +431,48 @@ export function CashRecapPage(): JSX.Element {
         };
       }
 
-      if (!summary || summary.cash_in.transactions === 0) {
+      if (report !== null) {
+        setCashReport(report);
+        setReportSource('backend');
+      } else {
+        setCashReport(null);
+        setReportSource('fallback');
+      }
+
+      if (summary === null && report === null) {
+        setLastSyncedLabel(null);
         setData({
           ...FALLBACK_DASHBOARD,
           periodLabel: activeRange.periodLabel,
           loadProjection: updatedLoad,
           loadSource: proj?.source === 'MODEL' ? 'MODEL' : 'BASELINE',
           loadInsightDesc: proj?.warning || FALLBACK_DASHBOARD.loadInsightDesc,
+          isFromBackend: false,
         });
         return;
       }
+
+      const methodBreakdown: DashboardData['methodBreakdown'] = summary?.cash_in.by_method ?? {
+        CASH: {
+          amount: report?.by_method.find((m) => m.method === 'CASH')?.amount ?? 0,
+          transactions: report?.by_method.find((m) => m.method === 'CASH')?.transactions ?? 0,
+        },
+        QRIS: {
+          amount: report?.by_method.find((m) => m.method === 'QRIS')?.amount ?? 0,
+          transactions: report?.by_method.find((m) => m.method === 'QRIS')?.transactions ?? 0,
+        },
+        BCA_TRANSFER: {
+          amount: report?.by_method.find((m) => m.method === 'BCA_TRANSFER')?.amount ?? 0,
+          transactions: report?.by_method.find((m) => m.method === 'BCA_TRANSFER')?.transactions ?? 0,
+        },
+      };
+
+      const totalCashIn = summary?.cash_in.total ?? report?.summary.cash_in_total ?? 0;
+      const transactionCount = summary?.cash_in.transactions ?? report?.summary.transactions ?? 0;
+      const ordersCount = summary?.orders.count ?? report?.operational.orders ?? 0;
+      const totalWeightKg = summary?.orders.total_weight_kg ?? report?.operational.total_weight_kg ?? 0;
+      const unpaidTotal = summary?.orders.outstanding ?? report?.operational.outstanding ?? 0;
+      const resolvedPeriodLabel = report?.report.period.label || activeRange.periodLabel;
 
       const mappedTrend =
         trend?.series.map((s) => ({
@@ -315,7 +483,16 @@ export function CashRecapPage(): JSX.Element {
           qris: s.qris,
           bcaTransfer: s.bca_transfer,
           transactions: s.transactions,
-        })) ?? FALLBACK_DASHBOARD.trendSeries;
+        })) ?? [];
+
+      const peakPoint =
+        mappedTrend.length > 0
+          ? mappedTrend.reduce((best, cur) => (cur.current > best.current ? cur : best), mappedTrend[0])
+          : null;
+      const peakDayLabel =
+        peakPoint && peakPoint.current > 0
+          ? `Puncak: ${peakPoint.label} · ${formatRupiah(peakPoint.current)}`
+          : 'Belum ada transaksi pada periode ini';
 
       const totalDistOrders =
         dist?.by_laundry_type.reduce((acc, row) => acc + row.orders, 0) || 1;
@@ -325,18 +502,50 @@ export function CashRecapPage(): JSX.Element {
           name: row.name,
           orders: row.orders,
           percentage: Math.round((row.orders / totalDistOrders) * 100),
-        })) ?? FALLBACK_DASHBOARD.serviceDistribution;
+        })) ?? [];
 
+      const mappedDailyRows = report
+        ? [...report.daily].reverse().map((row) => ({
+            dateLabel: row.label,
+            ordersCount: row.transactions,
+            cash: row.cash,
+            qris: row.qris,
+            bcaTransfer: row.bca_transfer,
+            total: row.total,
+          }))
+        : [...(trend?.series ?? [])].reverse().map((s) => ({
+            dateLabel: s.period_start,
+            ordersCount: s.transactions,
+            cash: s.cash,
+            qris: s.qris,
+            bcaTransfer: s.bca_transfer,
+            total: s.cash_in_total,
+          }));
+
+      setLastSyncedLabel(formatClockWib(new Date()));
       setData({
         ...FALLBACK_DASHBOARD,
-        periodLabel: activeRange.periodLabel,
-        totalCashIn: summary.cash_in.total,
-        transactionCount: summary.cash_in.transactions,
-        avgPerOrder: Math.round(summary.cash_in.total / Math.max(1, summary.cash_in.transactions)),
-        unpaidTotal: summary.orders.outstanding,
-        trendSeries: mappedTrend.length > 0 ? mappedTrend : FALLBACK_DASHBOARD.trendSeries,
-        serviceDistribution:
-          mappedDist.length > 0 ? mappedDist : FALLBACK_DASHBOARD.serviceDistribution,
+        periodLabel: resolvedPeriodLabel,
+        previousPeriodLabel: '-',
+        totalCashIn,
+        cashInDeltaLabel: report
+          ? `Periode ${report.report.period.days} hari`
+          : `Periode ${activeRange.days} hari`,
+        transactionCount,
+        avgOrdersPerDay: Math.round(ordersCount / Math.max(1, activeRange.days)),
+        avgPerOrder: transactionCount > 0 ? Math.round(totalCashIn / transactionCount) : 0,
+        avgPerOrderNote: `${ordersCount} order aktif · ${totalWeightKg} kg`,
+        unpaidTotal,
+        unpaidCount: unpaidOrders.length,
+        methodBreakdown,
+        trendSeries: mappedTrend,
+        peakDayLabel,
+        serviceDistribution: mappedDist,
+        serviceInsight:
+          mappedDist.length > 0
+            ? `Layanan terbanyak: ${mappedDist[0].name} (${mappedDist[0].orders} nota · ${mappedDist[0].percentage}%).`
+            : 'Belum ada data layanan pada periode ini.',
+        dailyRows: mappedDailyRows,
         loadProjection: updatedLoad,
         loadSource: proj?.source === 'MODEL' ? 'MODEL' : 'BASELINE',
         loadInsightDesc: proj?.warning || FALLBACK_DASHBOARD.loadInsightDesc,
@@ -347,26 +556,50 @@ export function CashRecapPage(): JSX.Element {
     return () => {
       active = false;
     };
-  }, [activeRange.from, activeRange.to, activeRange.periodLabel, granularity]);
+  }, [activeRange.from, activeRange.to, activeRange.days, activeRange.periodLabel, granularity]);
 
   const filteredTotals = useMemo(() => {
-    const scale = data.isFromBackend
-      ? 1
-      : period === 'TODAY'
-      ? 0.045
-      : period === '7D'
-      ? 0.36
-      : period === 'CUSTOM'
-      ? Math.min(2.5, Math.max(1 / 24, activeRange.days / 24))
-      : 1;
-    const cashSum = Math.round(9840000 * scale);
-    const qrisSum = Math.round(5910000 * scale);
-    const bcaSum = Math.round(2715000 * scale);
+    if (data.isFromBackend) {
+      const cashSum = data.methodBreakdown.CASH.amount;
+      const qrisSum = data.methodBreakdown.QRIS.amount;
+      const bcaSum = data.methodBreakdown.BCA_TRANSFER.amount;
+
+      if (methodFilter === 'ALL') {
+        return {
+          total: data.totalCashIn,
+          tx: data.transactionCount,
+          cashSum,
+          qrisSum,
+          bcaSum,
+        };
+      }
+
+      const selected = data.methodBreakdown[methodFilter];
+      return {
+        total: selected.amount,
+        tx: selected.transactions,
+        cashSum,
+        qrisSum,
+        bcaSum,
+      };
+    }
+
+    const scale =
+      period === 'TODAY'
+        ? 0.045
+        : period === '7D'
+        ? 0.36
+        : period === 'CUSTOM'
+        ? Math.min(2.5, Math.max(1 / 24, activeRange.days / 24))
+        : 1;
+    const cashSum = Math.round(data.methodBreakdown.CASH.amount * scale);
+    const qrisSum = Math.round(data.methodBreakdown.QRIS.amount * scale);
+    const bcaSum = Math.round(data.methodBreakdown.BCA_TRANSFER.amount * scale);
 
     if (methodFilter === 'CASH') {
       return {
         total: cashSum,
-        tx: Math.max(1, Math.round(data.transactionCount * 0.53 * scale)),
+        tx: Math.max(1, Math.round(data.methodBreakdown.CASH.transactions * scale)),
         cashSum,
         qrisSum,
         bcaSum,
@@ -375,7 +608,7 @@ export function CashRecapPage(): JSX.Element {
     if (methodFilter === 'QRIS') {
       return {
         total: qrisSum,
-        tx: Math.max(1, Math.round(data.transactionCount * 0.32 * scale)),
+        tx: Math.max(1, Math.round(data.methodBreakdown.QRIS.transactions * scale)),
         cashSum,
         qrisSum,
         bcaSum,
@@ -384,7 +617,7 @@ export function CashRecapPage(): JSX.Element {
     if (methodFilter === 'BCA_TRANSFER') {
       return {
         total: bcaSum,
-        tx: Math.max(1, Math.round(data.transactionCount * 0.15 * scale)),
+        tx: Math.max(1, Math.round(data.methodBreakdown.BCA_TRANSFER.transactions * scale)),
         cashSum,
         qrisSum,
         bcaSum,
@@ -400,6 +633,45 @@ export function CashRecapPage(): JSX.Element {
     };
   }, [data, period, activeRange.days, methodFilter]);
 
+  const fallbackPrintReport = useMemo(
+    () => buildFallbackCashReport(activeRange, data, orders),
+    [activeRange, data, orders]
+  );
+
+  const effectivePrintReport = cashReport ?? fallbackPrintReport;
+
+  useEffect(() => {
+    if (!pendingPrint) return;
+    const periodMeta = effectivePrintReport.report.period;
+    const previousTitle = document.title;
+    document.title =
+      periodMeta.from === periodMeta.to
+        ? `Laporan-Kas-JB-Laundry-${periodMeta.from}`
+        : `Laporan-Kas-JB-Laundry-${periodMeta.from}_sd_${periodMeta.to}`;
+
+    const restoreTitle = (): void => {
+      document.title = previousTitle;
+    };
+    window.addEventListener('afterprint', restoreTitle);
+
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        window.print();
+        setPendingPrint(false);
+        setIsPreparingPrint(false);
+        restoreTitle();
+      });
+    });
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+      window.removeEventListener('afterprint', restoreTitle);
+      restoreTitle();
+    };
+  }, [pendingPrint, effectivePrintReport]);
+
   const handleApplyCustomDates = (e: React.FormEvent): void => {
     e.preventDefault();
     if (!draftStartDate || !draftEndDate) {
@@ -408,6 +680,10 @@ export function CashRecapPage(): JSX.Element {
     }
     if (draftStartDate > draftEndDate) {
       setCustomDateError('Tanggal mulai tidak boleh lebih besar dari tanggal selesai.');
+      return;
+    }
+    if (countDaysInclusive(draftStartDate, draftEndDate) > 366) {
+      setCustomDateError('Rentang tanggal maksimal 366 hari sesuai aturan laporan.');
       return;
     }
     setCustomDateError(null);
@@ -423,18 +699,55 @@ export function CashRecapPage(): JSX.Element {
   };
 
   const handleDownloadReport = async (): Promise<void> => {
-    await fetchCashReport(activeRange.from, activeRange.to);
-    pushToast(
-      'info',
-      'Menyiapkan Laporan PDF A4',
-      'Pilih "Save as PDF" pada dialog cetak browser untuk menyimpan laporan kas.'
-    );
-    window.print();
+    if (isPreparingPrint) return;
+    setIsPreparingPrint(true);
+
+    try {
+      const freshReport = await fetchCashReport(activeRange.from, activeRange.to);
+      setCashReport(freshReport);
+      setReportSource('backend');
+      setLastSyncedLabel(formatClockWib(new Date()));
+
+      if (freshReport.is_empty) {
+        pushToast(
+          'info',
+          'Nihil transaksi pada periode ini',
+          freshReport.empty_message || 'Pilih "Save as PDF" untuk menyimpan laporan kas nihil.'
+        );
+      } else {
+        pushToast(
+          'success',
+          'Laporan PDF A4 siap dicetak',
+          'Pilih "Save as PDF" pada dialog cetak browser untuk mengunduh PDF A4.'
+        );
+      }
+      setPendingPrint(true);
+    } catch (err: unknown) {
+      const apiErr = err as { statusCode?: number; message?: string };
+      if (apiErr?.statusCode === 400) {
+        pushToast(
+          'error',
+          'Rentang tanggal tidak valid',
+          apiErr.message || 'Periksa kembali rentang tanggal laporan.'
+        );
+        setIsPreparingPrint(false);
+        return;
+      }
+
+      setCashReport(fallbackPrintReport);
+      setReportSource('fallback');
+      pushToast(
+        'info',
+        'Mode pratinjau offline',
+        'Server backend tidak terjangkau. Laporan dicetak memakai data lokal yang tersedia.'
+      );
+      setPendingPrint(true);
+    }
   };
 
   const chartPoints = useMemo(() => {
     const series =
-      granularity === 'week'
+      !data.isFromBackend && granularity === 'week'
         ? data.trendSeries.filter((_, i) => i % 2 === 0)
         : data.trendSeries;
     const maxVal = Math.max(1500000, ...series.map((p) => Math.max(p.current, p.previous)));
@@ -445,7 +758,10 @@ export function CashRecapPage(): JSX.Element {
 
     const toCoords = (vals: number[]) =>
       vals.map((v, i) => {
-        const x = padX + (i / Math.max(1, vals.length - 1)) * (w - padX * 2);
+        const x =
+          vals.length === 1
+            ? w / 2
+            : padX + (i / Math.max(1, vals.length - 1)) * (w - padX * 2);
         const y = h - padY - (v / maxVal) * (h - padY * 2);
         return { x, y, v };
       });
@@ -457,7 +773,28 @@ export function CashRecapPage(): JSX.Element {
       currentCoords: toCoords(series.map((s) => s.current)),
       prevCoords: toCoords(series.map((s) => s.previous)),
     };
-  }, [data.trendSeries, granularity]);
+  }, [data.isFromBackend, data.trendSeries, granularity]);
+
+  const totalDailyPages = Math.max(1, Math.ceil(data.dailyRows.length / DAILY_PAGE_SIZE));
+  const safeTablePage = Math.min(tablePage, totalDailyPages);
+  const dailyStartIndex = (safeTablePage - 1) * DAILY_PAGE_SIZE;
+  const paginatedDailyRows = data.dailyRows.slice(
+    dailyStartIndex,
+    dailyStartIndex + DAILY_PAGE_SIZE
+  );
+  const dailyPageNumbers = useMemo(() => {
+    const maxButtons = 5;
+    const startPage = Math.max(
+      1,
+      Math.min(safeTablePage - Math.floor(maxButtons / 2), totalDailyPages - maxButtons + 1)
+    );
+    const endPage = Math.min(totalDailyPages, startPage + maxButtons - 1);
+    const pages: number[] = [];
+    for (let i = startPage; i <= endPage; i += 1) {
+      pages.push(i);
+    }
+    return pages;
+  }, [safeTablePage, totalDailyPages]);
 
   const maxLoadValue = Math.max(
     ...data.loadProjection.map((d) =>
@@ -470,8 +807,20 @@ export function CashRecapPage(): JSX.Element {
     <AppShell
       pageTitle="Rekap Kas & Analitik"
       pageSubtitle="Uang masuk tercatat otomatis dari setiap nota lunas"
-      headerRight={<Badge variant="success">Data diperbarui 19.58</Badge>}
-      mobileHeaderRight={<Badge variant="success">Live</Badge>}
+      headerRight={
+        data.isFromBackend ? (
+          <Badge variant="success">Tersinkron · {lastSyncedLabel ?? 'Live'}</Badge>
+        ) : (
+          <Badge variant="warning">Mode Pratinjau Offline</Badge>
+        )
+      }
+      mobileHeaderRight={
+        data.isFromBackend ? (
+          <Badge variant="success">Live</Badge>
+        ) : (
+          <Badge variant="warning">Offline</Badge>
+        )
+      }
     >
       <div className="no-print flex flex-col gap-5">
         {/* Controls Bar */}
@@ -549,13 +898,31 @@ export function CashRecapPage(): JSX.Element {
           </div>
 
           <div className="flex items-center gap-2.5">
-            <Button variant="secondary" size="md" onClick={() => window.print()}>
-              <Printer className="w-4 h-4 text-slate-600" />
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={isPreparingPrint}
+              onClick={() => void handleDownloadReport()}
+            >
+              {isPreparingPrint ? (
+                <Loader2 className="w-4 h-4 text-slate-600 animate-spin" />
+              ) : (
+                <Printer className="w-4 h-4 text-slate-600" />
+              )}
               <span>Cetak</span>
             </Button>
-            <Button variant="primary" size="md" onClick={handleDownloadReport}>
-              <Download className="w-4 h-4" />
-              <span>Unduh Laporan PDF</span>
+            <Button
+              variant="primary"
+              size="md"
+              disabled={isPreparingPrint}
+              onClick={() => void handleDownloadReport()}
+            >
+              {isPreparingPrint ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+              <span>{isPreparingPrint ? 'Menyiapkan PDF...' : 'Unduh Laporan PDF'}</span>
             </Button>
           </div>
         </div>
@@ -714,11 +1081,17 @@ export function CashRecapPage(): JSX.Element {
             </div>
             <p className="text-[28px] font-bold text-slate-900 leading-tight tabular-nums">
               {formatRupiah(
-                unpaidOrders.reduce((s, o) => s + o.totalPrice, 0) || data.unpaidTotal
+                data.isFromBackend
+                  ? data.unpaidTotal
+                  : unpaidOrders.reduce((s, o) => s + o.totalPrice, 0) || data.unpaidTotal
               )}
             </p>
             <div className="flex items-center gap-2 text-xs text-slate-500">
-              <Badge variant="warning">{unpaidOrders.length || data.unpaidCount} nota</Badge>
+              <Badge variant="warning">
+                {data.isFromBackend
+                  ? `${unpaidOrders.length} nota`
+                  : `${unpaidOrders.length || data.unpaidCount} nota`}
+              </Badge>
               <span>tertagih saat diambil</span>
             </div>
           </div>
@@ -839,22 +1212,28 @@ export function CashRecapPage(): JSX.Element {
             </div>
 
             <div className="flex flex-col gap-3.5">
-              {data.serviceDistribution.map((item) => (
-                <div key={item.code} className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[13px]">
-                    <span className="font-semibold text-slate-800">{item.name}</span>
-                    <span className="text-slate-600 tabular-nums">
-                      {item.orders} nota · <strong className="text-slate-900">{item.percentage}%</strong>
-                    </span>
+              {data.serviceDistribution.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center">
+                  Belum ada pesanan pada periode ini.
+                </p>
+              ) : (
+                data.serviceDistribution.map((item) => (
+                  <div key={item.code} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[13px]">
+                      <span className="font-semibold text-slate-800">{item.name}</span>
+                      <span className="text-slate-600 tabular-nums">
+                        {item.orders} nota · <strong className="text-slate-900">{item.percentage}%</strong>
+                      </span>
+                    </div>
+                    <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-brand-600"
+                        style={{ width: `${Math.min(100, item.percentage * 2)}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-brand-600"
-                      style={{ width: `${Math.min(100, item.percentage * 2)}%` }}
-                    />
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
 
             <div className="mt-auto rounded-lg bg-slate-100 px-3.5 py-2.5 text-xs text-slate-600 leading-[18px]">
@@ -1090,16 +1469,41 @@ export function CashRecapPage(): JSX.Element {
             </div>
 
             <div className="no-print flex items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={() => window.print()}>
-                <Printer className="w-3.5 h-3.5 text-slate-600" />
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isPreparingPrint}
+                onClick={() => void handleDownloadReport()}
+              >
+                {isPreparingPrint ? (
+                  <Loader2 className="w-3.5 h-3.5 text-slate-600 animate-spin" />
+                ) : (
+                  <Printer className="w-3.5 h-3.5 text-slate-600" />
+                )}
                 <span>Cetak</span>
               </Button>
-              <Button variant="secondary" size="sm" onClick={handleDownloadReport}>
-                <Download className="w-3.5 h-3.5 text-slate-600" />
-                <span>Unduh PDF</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={isPreparingPrint}
+                onClick={() => void handleDownloadReport()}
+              >
+                {isPreparingPrint ? (
+                  <Loader2 className="w-3.5 h-3.5 text-slate-600 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 text-slate-600" />
+                )}
+                <span>{isPreparingPrint ? 'Menyiapkan...' : 'Unduh PDF'}</span>
               </Button>
             </div>
           </div>
+
+          {data.isFromBackend && data.transactionCount === 0 && (
+            <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+              {cashReport?.empty_message ||
+                `Nihil transaksi: tidak ada kas masuk pada periode ${data.periodLabel}.`}
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse text-sm">
@@ -1114,20 +1518,28 @@ export function CashRecapPage(): JSX.Element {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 tabular-nums">
-                {data.dailyRows.map((row) => (
-                  <tr key={row.dateLabel} className="hover:bg-slate-50/70">
-                    <td className="py-3 px-5 font-semibold text-slate-900">{row.dateLabel}</td>
-                    <td className="py-3 px-4 text-right text-slate-700">{row.ordersCount}</td>
-                    <td className="py-3 px-4 text-right text-slate-700">{formatRupiah(row.cash)}</td>
-                    <td className="py-3 px-4 text-right text-slate-700">{formatRupiah(row.qris)}</td>
-                    <td className="py-3 px-4 text-right text-slate-700">
-                      {formatRupiah(row.bcaTransfer)}
-                    </td>
-                    <td className="py-3 px-5 text-right font-bold text-slate-900">
-                      {formatRupiah(row.total)}
+                {paginatedDailyRows.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-6 px-5 text-center text-xs text-slate-500">
+                      Belum ada data harian pada periode ini.
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  paginatedDailyRows.map((row) => (
+                    <tr key={row.dateLabel} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-5 font-semibold text-slate-900">{row.dateLabel}</td>
+                      <td className="py-3 px-4 text-right text-slate-700">{row.ordersCount}</td>
+                      <td className="py-3 px-4 text-right text-slate-700">{formatRupiah(row.cash)}</td>
+                      <td className="py-3 px-4 text-right text-slate-700">{formatRupiah(row.qris)}</td>
+                      <td className="py-3 px-4 text-right text-slate-700">
+                        {formatRupiah(row.bcaTransfer)}
+                      </td>
+                      <td className="py-3 px-5 text-right font-bold text-slate-900">
+                        {formatRupiah(row.total)}
+                      </td>
+                    </tr>
+                  ))
+                )}
 
                 <tr className="bg-slate-50 font-bold text-slate-900 border-t border-slate-200">
                   <td className="py-3.5 px-5">Total Periode ({data.periodLabel})</td>
@@ -1142,23 +1554,31 @@ export function CashRecapPage(): JSX.Element {
           </div>
 
           <div className="no-print px-5 py-3.5 border-t border-slate-200 flex items-center justify-between gap-2 text-xs text-slate-500">
-            <span>Menampilkan 7 dari 24 hari</span>
+            <span>
+              {data.dailyRows.length === 0
+                ? 'Menampilkan 0 hari'
+                : `Menampilkan ${dailyStartIndex + 1}–${Math.min(
+                    dailyStartIndex + paginatedDailyRows.length,
+                    data.dailyRows.length
+                  )} dari ${data.dailyRows.length} hari`}
+            </span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
+                disabled={safeTablePage <= 1}
                 onClick={() => setTablePage((p) => Math.max(1, p - 1))}
-                className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center text-slate-600 hover:bg-slate-50"
+                className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-40"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
-              {[1, 2, 3, 4].map((n) => (
+              {dailyPageNumbers.map((n) => (
                 <button
                   key={n}
                   type="button"
                   onClick={() => setTablePage(n)}
                   className={cn(
                     'w-8 h-8 rounded-lg text-xs font-semibold tabular-nums',
-                    tablePage === n
+                    safeTablePage === n
                       ? 'bg-brand-600 text-white'
                       : 'border border-slate-300 text-slate-700 hover:bg-slate-50'
                   )}
@@ -1168,8 +1588,9 @@ export function CashRecapPage(): JSX.Element {
               ))}
               <button
                 type="button"
-                onClick={() => setTablePage((p) => Math.min(4, p + 1))}
-                className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center text-slate-600 hover:bg-slate-50"
+                disabled={safeTablePage >= totalDailyPages}
+                onClick={() => setTablePage((p) => Math.min(totalDailyPages, p + 1))}
+                className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-40"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
@@ -1178,169 +1599,8 @@ export function CashRecapPage(): JSX.Element {
         </section>
       </div>
 
-      {/* Template Print / PDF A4 (Figma 06 · Bonus — Laporan Kas PDF A4) */}
-      <div className="hidden print:flex flex-col justify-between min-h-[92vh] bg-white text-slate-900 p-2">
-        <div className="space-y-6">
-          {/* Header Laporan */}
-          <div className="flex items-start justify-between gap-4 pb-4 border-b-2 border-brand-600">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-brand-600 text-white flex items-center justify-center font-extrabold text-sm">
-                JB
-              </div>
-              <div>
-                <h1 className="text-lg font-bold text-slate-900 leading-tight">
-                  JB Laundry — Java Brothers
-                </h1>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Jl. Raya Duren Sawit No. 21, Jakarta Timur · WA 0812-0000-0000
-                </p>
-              </div>
-            </div>
-            <div className="text-right">
-              <p className="text-sm font-bold text-slate-900">Laporan Kas</p>
-              <p className="text-xs text-slate-500 mt-0.5">Periode {data.periodLabel}</p>
-              <p className="text-[11px] text-slate-500 tabular-nums">
-                Dicetak{' '}
-                {new Intl.DateTimeFormat('id-ID', {
-                  day: 'numeric',
-                  month: 'short',
-                  year: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                })
-                  .format(new Date())
-                  .replace(':', '.')}
-              </p>
-            </div>
-          </div>
-
-          {/* 4 KPI Ringkasan */}
-          <div className="grid grid-cols-4 gap-3">
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-[11px] text-slate-500">Total uang masuk</p>
-              <p className="text-base font-bold text-slate-900 tabular-nums mt-1">
-                {formatRupiah(data.totalCashIn)}
-              </p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-[11px] text-slate-500">Jumlah nota lunas</p>
-              <p className="text-base font-bold text-slate-900 tabular-nums mt-1">
-                {data.transactionCount}
-              </p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-[11px] text-slate-500">Rata-rata per nota</p>
-              <p className="text-base font-bold text-slate-900 tabular-nums mt-1">
-                {formatRupiah(data.avgPerOrder)}
-              </p>
-            </div>
-            <div className="border border-slate-200 rounded-lg p-3">
-              <p className="text-[11px] text-slate-500">Piutang ({data.unpaidCount} nota)</p>
-              <p className="text-base font-bold text-slate-900 tabular-nums mt-1">
-                {formatRupiah(data.unpaidTotal)}
-              </p>
-            </div>
-          </div>
-
-          {/* Ringkasan per Metode Pembayaran */}
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 mb-2">
-              Ringkasan per metode pembayaran
-            </h2>
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-y border-slate-200 text-slate-500 font-semibold">
-                  <th className="py-2 px-3 text-left">Metode</th>
-                  <th className="py-2 px-3 text-right">Nota</th>
-                  <th className="py-2 px-3 text-right">Jumlah</th>
-                  <th className="py-2 px-3 text-right">Porsi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                <tr>
-                  <td className="py-2 px-3 text-slate-800">Tunai</td>
-                  <td className="py-2 px-3 text-right text-slate-700">226</td>
-                  <td className="py-2 px-3 text-right text-slate-800">{formatRupiah(9840000)}</td>
-                  <td className="py-2 px-3 text-right text-slate-700">53,3%</td>
-                </tr>
-                <tr>
-                  <td className="py-2 px-3 text-slate-800">QRIS</td>
-                  <td className="py-2 px-3 text-right text-slate-700">128</td>
-                  <td className="py-2 px-3 text-right text-slate-800">{formatRupiah(5910000)}</td>
-                  <td className="py-2 px-3 text-right text-slate-700">32,0%</td>
-                </tr>
-                <tr>
-                  <td className="py-2 px-3 text-slate-800">Transfer BCA</td>
-                  <td className="py-2 px-3 text-right text-slate-700">58</td>
-                  <td className="py-2 px-3 text-right text-slate-800">{formatRupiah(2715000)}</td>
-                  <td className="py-2 px-3 text-right text-slate-700">14,7%</td>
-                </tr>
-                <tr className="bg-slate-50 font-bold text-slate-900 border-y border-slate-200">
-                  <td className="py-2.5 px-3">Total</td>
-                  <td className="py-2.5 px-3 text-right">{data.transactionCount}</td>
-                  <td className="py-2.5 px-3 text-right">{formatRupiah(data.totalCashIn)}</td>
-                  <td className="py-2.5 px-3 text-right">100%</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          {/* Rincian Harian (7 hari terakhir) */}
-          <div>
-            <h2 className="text-sm font-bold text-slate-900 mb-2">
-              Rincian harian (7 hari terakhir)
-            </h2>
-            <table className="w-full text-xs border-collapse">
-              <thead>
-                <tr className="bg-slate-50 border-y border-slate-200 text-slate-500 font-semibold">
-                  <th className="py-2 px-3 text-left">Tanggal</th>
-                  <th className="py-2 px-3 text-right">Jumlah nota</th>
-                  <th className="py-2 px-3 text-right">Tunai</th>
-                  <th className="py-2 px-3 text-right">QRIS</th>
-                  <th className="py-2 px-3 text-right">Transfer BCA</th>
-                  <th className="py-2 px-3 text-right">Total</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
-                {data.dailyRows.map((row) => (
-                  <tr key={`print-${row.dateLabel}`}>
-                    <td className="py-2 px-3 font-semibold text-slate-900">{row.dateLabel}</td>
-                    <td className="py-2 px-3 text-right text-slate-700">{row.ordersCount}</td>
-                    <td className="py-2 px-3 text-right text-slate-700">
-                      {formatRupiah(row.cash)}
-                    </td>
-                    <td className="py-2 px-3 text-right text-slate-700">
-                      {formatRupiah(row.qris)}
-                    </td>
-                    <td className="py-2 px-3 text-right text-slate-700">
-                      {formatRupiah(row.bcaTransfer)}
-                    </td>
-                    <td className="py-2 px-3 text-right font-bold text-slate-900">
-                      {formatRupiah(row.total)}
-                    </td>
-                  </tr>
-                ))}
-                <tr className="bg-slate-50 font-bold text-slate-900 border-y border-slate-200">
-                  <td className="py-2.5 px-3">Total {data.periodLabel.replace(' 2026', '')}</td>
-                  <td className="py-2.5 px-3 text-right">{data.transactionCount}</td>
-                  <td className="py-2.5 px-3 text-right">{formatRupiah(9840000)}</td>
-                  <td className="py-2.5 px-3 text-right">{formatRupiah(5910000)}</td>
-                  <td className="py-2.5 px-3 text-right">{formatRupiah(2715000)}</td>
-                  <td className="py-2.5 px-3 text-right">{formatRupiah(data.totalCashIn)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Footer Laporan A4 */}
-        <footer className="pt-3 border-t border-slate-200 flex items-center justify-between text-[11px] text-slate-500">
-          <span>
-            Dibuat otomatis oleh sistem kasir JB Laundry. Angka hanya mencakup nota berstatus Lunas.
-          </span>
-          <span>Halaman 1 dari 1</span>
-        </footer>
-      </div>
+      {/* Template Print / PDF A4 (CS042-85 · Terikat ke /api/v1/reports/cash) */}
+      <CashReportPrintTemplate report={effectivePrintReport} source={reportSource} />
     </AppShell>
   );
 }

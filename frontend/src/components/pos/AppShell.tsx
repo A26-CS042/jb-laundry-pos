@@ -39,7 +39,7 @@ export function AppShell({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
+    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row print:bg-white print:min-h-0">
       {/* Sidebar Desktop (256px) */}
       <aside className="no-print hidden lg:flex w-[256px] shrink-0 bg-white border-r border-slate-200 px-4 py-5 flex-col gap-6 sticky top-0 h-screen">
         {/* Brand Header */}
@@ -263,7 +263,7 @@ export function AppShell({
         </header>
 
         {/* Content Area */}
-        <main className="flex-1 w-full max-w-[1184px] mx-auto px-4 pt-4 pb-44 lg:px-8 lg:pt-7 lg:pb-10">
+        <main className="flex-1 w-full max-w-[1184px] mx-auto px-4 pt-4 pb-44 lg:px-8 lg:pt-7 lg:pb-10 print:max-w-none print:p-0 print:m-0">
           {children}
         </main>
       </div>

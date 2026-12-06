@@ -3,6 +3,7 @@ import {
   AdditionalService,
   AiIntentType,
   AiParsedDraft,
+  CashReportData,
   ClothingType,
   CreatedOrderData,
   CreatedTransactionData,
@@ -566,15 +567,19 @@ export async function fetchDashboardLoadProjection(date?: string) {
   }
 }
 
-export async function fetchCashReport(from: string, to: string) {
-  try {
-    const res = (await apiClient.get('/reports/cash', {
-      params: { from, to },
-    })) as unknown as ApiEnvelope<unknown>;
-    return res?.data || null;
-  } catch {
-    return null;
+export async function fetchCashReport(from: string, to: string): Promise<CashReportData> {
+  const res = (await apiClient.get('/reports/cash', {
+    params: { from, to },
+  })) as unknown as ApiEnvelope<CashReportData>;
+  if (!res?.data) {
+    throw {
+      message: 'Respons laporan kas dari backend tidak lengkap.',
+      status: 'error',
+      errors: null,
+      statusCode: 500,
+    };
   }
+  return res.data;
 }
 
 export interface BackendChatUiResponse {

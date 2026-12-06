@@ -39,17 +39,120 @@ export const parseFastApiCustomHeaders = (raw?: string): Record<string, string> 
   return headers;
 };
 
+const DEFAULT_CLIENT_ORIGIN = 'http://localhost:5173';
+// `*` pada pola origin hanya mewakili satu label hostname (huruf kecil, angka, tanda hubung),
+// jadi tidak bisa diisi titik, path, query, atau userinfo seperti `https://a@evil.vercel.app`.
+const WILDCARD_HOST_LABEL = '[a-z0-9-]+';
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/**
+ * Mem-parsing daftar origin CORS yang dipisahkan koma menjadi array yang bersih.
+ */
+export const parseClientOrigins = (raw?: string): string[] => {
+  if (!raw || !raw.trim()) {
+    return [DEFAULT_CLIENT_ORIGIN];
+  }
+
+  const origins = raw
+    .split(',')
+    .map((entry) => entry.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
+  return origins.length > 0 ? origins : [DEFAULT_CLIENT_ORIGIN];
+};
+
+const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Memeriksa apakah origin request diizinkan oleh daftar origin/wildcard (mis. https://*.vercel.app).
+ */
+export const isOriginAllowed = (origin: string | undefined, allowedOrigins: string[]): boolean => {
+  if (!origin) {
+    return true;
+  }
+
+  const normalizedOrigin = origin.trim().replace(/\/+$/, '');
+  for (const pattern of allowedOrigins) {
+    if (pattern === '*' || pattern === normalizedOrigin) {
+      return true;
+    }
+
+    if (pattern.includes('*')) {
+      const regexPattern = `^${pattern.split('*').map(escapeRegex).join(WILDCARD_HOST_LABEL)}$`;
+      if (new RegExp(regexPattern).test(normalizedOrigin)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+};
+
+const isPublicHttpsOrigin = (origin: string): boolean => {
+  try {
+    const { protocol, hostname } = new URL(origin);
+    return protocol === 'https:' && !LOOPBACK_HOSTNAMES.has(hostname) && !hostname.endsWith('.localhost');
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Fallback PUBLIC_WEB_URL saat env tidak diisi: origin https non-localhost diutamakan agar tautan
+ * nota di production tidak diam-diam mengarah ke localhost; pola wildcard dilewati karena bukan URL.
+ */
+export const resolveDefaultPublicWebUrl = (origins: string[]): string => {
+  const concreteOrigins = origins.filter((origin) => !origin.includes('*'));
+  return concreteOrigins.find(isPublicHttpsOrigin) ?? concreteOrigins[0] ?? DEFAULT_CLIENT_ORIGIN;
+};
+
+/**
+ * Jumlah hop reverse proxy yang dipercaya Express (`trust proxy`) agar req.ip dibaca dari
+ * X-Forwarded-For yang ditulis proxy Vercel, bukan dari header kiriman klien.
+ * Default 1 bila env VERCEL terisi atau NODE_ENV=production, selain itu 0. Hanya angka yang
+ * diterima: `true` (percaya semua hop) ditolak karena membuat IP klien mudah dipalsukan.
+ */
+export const resolveTrustProxy = (
+  raw: string | undefined,
+  runtime: { vercel?: string; nodeEnv: string }
+): number => {
+  const behindProxy = Boolean(runtime.vercel?.trim()) || runtime.nodeEnv === 'production';
+  const fallback = behindProxy ? 1 : 0;
+  const value = raw?.trim();
+  if (!value) {
+    return fallback;
+  }
+  if (/^\d+$/.test(value)) {
+    return parseInt(value, 10);
+  }
+  console.warn(`[WARN] [Config] TRUST_PROXY harus berupa angka hop (0, 1, 2, ...); memakai default ${fallback}.`);
+  return fallback;
+};
+
 export const PORT: number = parseInt(process.env.PORT || '5000', 10);
 export const NODE_ENV: string = process.env.NODE_ENV || 'development';
+export const TRUST_PROXY: number = resolveTrustProxy(process.env.TRUST_PROXY, {
+  vercel: process.env.VERCEL,
+  nodeEnv: NODE_ENV,
+});
 export const DATABASE_URL: string | undefined = process.env.DATABASE_URL;
 export const FASTAPI_SERVICE_URL: string = process.env.FASTAPI_SERVICE_URL || 'http://localhost:8000';
 export const FASTAPI_TIMEOUT_MS: number = parseInt(process.env.FASTAPI_TIMEOUT_MS || '2000', 10);
 export const FASTAPI_CUSTOM_HEADERS: Record<string, string> = parseFastApiCustomHeaders(
   process.env.FASTAPI_CUSTOM_HEADERS
 );
-export const CLIENT_ORIGIN: string = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
+export const CLIENT_ORIGINS: string[] = parseClientOrigins(process.env.CLIENT_ORIGIN);
+export const CLIENT_ORIGIN: string = process.env.CLIENT_ORIGIN || DEFAULT_CLIENT_ORIGIN;
 // Outlet berada di Jakarta; dipakai untuk kode order harian & rekap kas per tanggal lokal.
 export const BUSINESS_TIMEZONE: string = process.env.BUSINESS_TIMEZONE || 'Asia/Jakarta';
 export const BUSINESS_NAME: string = process.env.BUSINESS_NAME || 'JB Laundry';
 // Alamat publik aplikasi web; nota digital dibuka di `${PUBLIC_WEB_URL}/nota/:orderId`.
-export const PUBLIC_WEB_URL: string = (process.env.PUBLIC_WEB_URL || CLIENT_ORIGIN).replace(/\/+$/, '');
+export const PUBLIC_WEB_URL: string = (
+  process.env.PUBLIC_WEB_URL || resolveDefaultPublicWebUrl(CLIENT_ORIGINS)
+).replace(/\/+$/, '');
+
+if (NODE_ENV === 'production' && !isPublicHttpsOrigin(PUBLIC_WEB_URL)) {
+  console.warn(
+    `[WARN] [Config] PUBLIC_WEB_URL=${PUBLIC_WEB_URL} bukan URL https publik; tautan nota tidak bisa dibuka pelanggan.`
+  );
+}

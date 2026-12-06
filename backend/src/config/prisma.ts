@@ -1,6 +1,6 @@
 /**
  * Prisma Client Singleton Instance
- * Menghindari multiple connections pada development hot-reload
+ * Mencegah multiple connections pada hot-reload maupun serverless warm container
  */
 
 import { PrismaClient } from '@prisma/client';
@@ -18,8 +18,6 @@ const globalForPrisma = globalThis as unknown as {
 
 export const prisma: PrismaClient = globalForPrisma.prisma ?? prismaClientSingleton();
 
-if (NODE_ENV !== 'production') {
-  globalForPrisma.prisma = prisma;
-}
+globalForPrisma.prisma = prisma;
 
 export default prisma;

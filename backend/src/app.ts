@@ -7,18 +7,22 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 
-import { CLIENT_ORIGIN, NODE_ENV } from './config/env';
+import { CLIENT_ORIGINS, isOriginAllowed, NODE_ENV, TRUST_PROXY } from './config/env';
 import v1Router from './routes/v1';
 import errorHandler from './middlewares/error.middleware';
 import { error } from './utils/response';
 
 export const app: Application = express();
 
+app.set('trust proxy', TRUST_PROXY);
+
 app.use(helmet());
 
 app.use(
   cors({
-    origin: CLIENT_ORIGIN || '*',
+    origin: (origin, callback) => {
+      callback(null, isOriginAllowed(origin, CLIENT_ORIGINS));
+    },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
     credentials: true,

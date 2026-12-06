@@ -15,7 +15,7 @@ import { nextOrderCode, orderCodePrefix } from '../utils/orderCode';
 import { calculateOrderPrice } from './pricing.service';
 import { getPricingConfig } from './tariff.service';
 
-const MAX_ORDER_CODE_ATTEMPTS = 3;
+const MAX_ORDER_CODE_ATTEMPTS = 10;
 
 export interface CreateOrderInput {
   customer_name: string;

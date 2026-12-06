@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Download, Send } from 'lucide-react';
-import { Badge } from '../components/ui/badge';
+import { ArrowLeft, Check, Download, Send } from 'lucide-react';
+import { Badge, BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
@@ -16,13 +16,22 @@ import {
 } from '../utils/format';
 import { fetchPublicReceipt } from '../services/posApi';
 
-function getStatusLabel(status: UiOrderStatus): string {
-  if (status === 'RECEIVED') return 'Diterima';
-  if (status === 'WASHING') return 'Dicuci';
-  if (status === 'IRONING') return 'Disetrika';
-  if (status === 'READY_PICKUP') return 'Siap Ambil';
-  if (status === 'READY_DELIVERY') return 'Siap Antar';
-  return 'Selesai';
+const RECEIPT_STEPS = ['Dijemput', 'Ditimbang', 'Dicuci', 'Siap Antar', 'Selesai'] as const;
+
+function getStatusBadgeMeta(status: UiOrderStatus): { label: string; variant: BadgeVariant } {
+  if (status === 'RECEIVED') return { label: 'Diterima', variant: 'neutral' };
+  if (status === 'WASHING') return { label: 'Sedang Dicuci', variant: 'warning' };
+  if (status === 'IRONING') return { label: 'Sedang Disetrika', variant: 'warning' };
+  if (status === 'READY_PICKUP') return { label: 'Siap Diambil', variant: 'info' };
+  if (status === 'READY_DELIVERY') return { label: 'Siap Diantar', variant: 'info' };
+  return { label: 'Selesai', variant: 'success' };
+}
+
+function getActiveStepIndex(status: UiOrderStatus): number {
+  if (status === 'RECEIVED') return 1;
+  if (status === 'WASHING' || status === 'IRONING') return 2;
+  if (status === 'READY_PICKUP' || status === 'READY_DELIVERY') return 3;
+  return 5;
 }
 
 export function PublicReceiptPage(): JSX.Element {
@@ -77,6 +86,9 @@ export function PublicReceiptPage(): JSX.Element {
       active = false;
     };
   }, [orderId]);
+
+  const statusMeta = getStatusBadgeMeta(order.status);
+  const activeStepIndex = getActiveStepIndex(order.status);
 
   const shareText = `Nota Digital JB Laundry\nNo. Nota: #${order.orderCode}\nPelanggan: ${
     order.customerName
@@ -133,11 +145,50 @@ export function PublicReceiptPage(): JSX.Element {
               </h2>
             </div>
             <div className="flex flex-col items-end gap-1.5">
-              <Badge variant="neutral">Status: {getStatusLabel(order.status)}</Badge>
+              <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
               <Badge variant={order.paymentStatus === 'PAID' ? 'success' : 'warning'}>
                 {order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas'}
               </Badge>
             </div>
+          </div>
+
+          {/* Status Pesanan 5 Tahap (sesuai Figma 05 - Nota Digital Publik Pelanggan) */}
+          <div
+            aria-label="Progres status pesanan"
+            className="grid grid-cols-5 gap-1 pt-0.5"
+          >
+            {RECEIPT_STEPS.map((stepLabel, idx) => {
+              const isCompleted = idx < activeStepIndex;
+              const isActive = idx === activeStepIndex;
+              return (
+                <div key={stepLabel} className="flex flex-col items-center gap-1.5 text-center">
+                  <div
+                    className={cn(
+                      'w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors',
+                      isCompleted
+                        ? 'bg-brand-600 text-white'
+                        : isActive
+                        ? 'bg-brand-100 border-2 border-brand-600'
+                        : 'bg-white border-[1.5px] border-slate-300'
+                    )}
+                  >
+                    {isCompleted && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
+                  </div>
+                  <span
+                    className={cn(
+                      'text-[11px] leading-[15px]',
+                      isActive
+                        ? 'font-bold text-brand-600'
+                        : isCompleted
+                        ? 'font-medium text-slate-600'
+                        : 'font-normal text-slate-400'
+                    )}
+                  >
+                    {stepLabel}
+                  </span>
+                </div>
+              );
+            })}
           </div>
 
           <div className="h-px bg-slate-200" />

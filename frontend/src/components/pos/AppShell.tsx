@@ -29,12 +29,13 @@ export function AppShell({
 }: AppShellProps): JSX.Element {
   const navigate = useNavigate();
   const { user, logout, orders, pickupQueue, aiInbox, pushToast } = useApp();
+  const isOwner = user.role === 'OWNER';
   const unreadWebChats = aiInbox.reduce((sum, item) => sum + (item.unreadByAdmin ?? 0), 0);
 
   const handleLogout = (): void => {
     logout();
-    pushToast('info', 'Sesi admin berakhir', 'Anda kembali ke halaman utama pelanggan.');
-    navigate('/');
+    pushToast('info', 'Sesi berakhir', 'Anda keluar ke Portal Kasir & Pemilik.');
+    navigate('/portal');
   };
 
   return (
@@ -180,31 +181,33 @@ export function AppShell({
             </NavLink>
           </div>
 
-          <div className="flex flex-col gap-1">
-            <p className="px-3 pb-1 text-xs font-semibold text-slate-500 leading-[18px]">
-              Laporan
-            </p>
-            <NavLink
-              to="/rekap-kas"
-              className={({ isActive }) =>
-                cn(
-                  'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
-                  isActive
-                    ? 'bg-brand-100 text-brand-800 font-semibold'
-                    : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <TrendingUp
-                    className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
-                  />
-                  <span className="flex-1 truncate">Rekap Kas</span>
-                </>
-              )}
-            </NavLink>
-          </div>
+          {isOwner && (
+            <div className="flex flex-col gap-1">
+              <p className="px-3 pb-1 text-xs font-semibold text-slate-500 leading-[18px]">
+                Laporan
+              </p>
+              <NavLink
+                to="/rekap-kas"
+                className={({ isActive }) =>
+                  cn(
+                    'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
+                    isActive
+                      ? 'bg-brand-100 text-brand-800 font-semibold'
+                      : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
+                  )
+                }
+              >
+                {({ isActive }) => (
+                  <>
+                    <TrendingUp
+                      className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
+                    />
+                    <span className="flex-1 truncate">Rekap Kas</span>
+                  </>
+                )}
+              </NavLink>
+            </div>
+          )}
         </nav>
 
         {/* Profil Pengguna */}
@@ -265,10 +268,13 @@ export function AppShell({
         </main>
       </div>
 
-      {/* Bottom Navigation Mobile (68px) */}
+      {/* Bottom Navigation Mobile (68px; 5 tab untuk Owner, 4 tab untuk Kasir tanpa Rekap Kas) */}
       <nav
         aria-label="Navigasi bawah mobile"
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 h-[68px] bg-white border-t border-slate-200 grid grid-cols-5"
+        className={cn(
+          'no-print lg:hidden fixed bottom-0 inset-x-0 z-30 h-[68px] bg-white border-t border-slate-200 grid',
+          isOwner ? 'grid-cols-5' : 'grid-cols-4'
+        )}
       >
         <NavLink
           to="/kasir"
@@ -351,24 +357,26 @@ export function AppShell({
           )}
         </NavLink>
 
-        <NavLink
-          to="/rekap-kas"
-          className={({ isActive }) =>
-            cn(
-              'flex flex-col items-center justify-center gap-1 h-full relative',
-              isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-800'
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <TrendingUp className="w-[20px] h-[20px]" />
-              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
-                Rekap Kas
-              </span>
-            </>
-          )}
-        </NavLink>
+        {isOwner && (
+          <NavLink
+            to="/rekap-kas"
+            className={({ isActive }) =>
+              cn(
+                'flex flex-col items-center justify-center gap-1 h-full relative',
+                isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-800'
+              )
+            }
+          >
+            {({ isActive }) => (
+              <>
+                <TrendingUp className="w-[20px] h-[20px]" />
+                <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
+                  Rekap Kas
+                </span>
+              </>
+            )}
+          </NavLink>
+        )}
       </nav>
     </div>
   );

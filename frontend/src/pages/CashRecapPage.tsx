@@ -3,8 +3,10 @@ import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
   Calendar,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   FileText,
   Printer,
@@ -110,6 +112,39 @@ const FALLBACK_DASHBOARD: DashboardData = {
       riskLevel: 'MEDIUM',
       recommendedAction: 'Ingatkan jadwal antar-jemput rutin akhir pekan via WhatsApp.',
     },
+    {
+      id: 'churn-4',
+      customerName: 'Bambang Hartono',
+      customerPhone: '081288881004',
+      frequency: 6,
+      recencyHari: 25,
+      totalBelanjaRp: 312000,
+      churnProbability: 0.52,
+      riskLevel: 'MEDIUM',
+      recommendedAction: 'Tawarkan paket Cuci + Setrika Reguler gratis jemput Pos Wisma Sani.',
+    },
+    {
+      id: 'churn-5',
+      customerName: 'Nadia Kusuma',
+      customerPhone: '081388881005',
+      frequency: 3,
+      recencyHari: 19,
+      totalBelanjaRp: 158000,
+      churnProbability: 0.48,
+      riskLevel: 'MEDIUM',
+      recommendedAction: 'Kirim pengingat promo Dry Clean kemeja & bed cover bulan ini.',
+    },
+    {
+      id: 'churn-6',
+      customerName: 'Dedi Kurniawan',
+      customerPhone: '081788881006',
+      frequency: 7,
+      recencyHari: 16,
+      totalBelanjaRp: 345000,
+      churnProbability: 0.34,
+      riskLevel: 'LOW',
+      recommendedAction: 'Pertahankan layanan kilat & kirim link form pick-up praktis.',
+    },
   ],
   dailyRows: [
     { dateLabel: 'Sel, 24 Nov', ordersCount: 14, cash: 410000, qris: 215000, bcaTransfer: 120000, total: 745000 },
@@ -123,20 +158,117 @@ const FALLBACK_DASHBOARD: DashboardData = {
   isFromBackend: false,
 };
 
+const ID_SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agt',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+] as const;
+
+function toLocalIsoDate(d: Date): string {
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 function isoDateOffset(daysOffset: number): string {
-  const d = new Date(Date.now() + daysOffset * 86400000);
-  return d.toISOString().slice(0, 10);
+  const d = new Date();
+  d.setDate(d.getDate() + daysOffset);
+  return toLocalIsoDate(d);
+}
+
+function parseIsoParts(iso: string): { year: number; month: number; day: number } {
+  const [y, m, d] = iso.split('-').map(Number);
+  return {
+    year: Number.isFinite(y) ? y : 2026,
+    month: Number.isFinite(m) ? m : 1,
+    day: Number.isFinite(d) ? d : 1,
+  };
+}
+
+function formatIndonesianRange(fromIso: string, toIso: string): string {
+  const a = parseIsoParts(fromIso);
+  const b = parseIsoParts(toIso);
+  const monA = ID_SHORT_MONTHS[a.month - 1] ?? 'Jan';
+  const monB = ID_SHORT_MONTHS[b.month - 1] ?? 'Jan';
+
+  if (fromIso === toIso) {
+    return `${a.day} ${monA} ${a.year}`;
+  }
+  if (a.year === b.year && a.month === b.month) {
+    return `${a.day}–${b.day} ${monA} ${a.year}`;
+  }
+  if (a.year === b.year) {
+    return `${a.day} ${monA}–${b.day} ${monB} ${b.year}`;
+  }
+  return `${a.day} ${monA} ${a.year}–${b.day} ${monB} ${b.year}`;
+}
+
+function countDaysInclusive(fromIso: string, toIso: string): number {
+  const start = new Date(`${fromIso}T00:00:00`).getTime();
+  const end = new Date(`${toIso}T00:00:00`).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return 1;
+  return Math.max(1, Math.round((end - start) / 86400000) + 1);
 }
 
 export function CashRecapPage(): JSX.Element {
   const { orders, pushToast } = useApp();
 
   const [period, setPeriod] = useState<DashboardPeriod>('MONTH');
+  const [customStartDate, setCustomStartDate] = useState<string>(() => isoDateOffset(-13));
+  const [customEndDate, setCustomEndDate] = useState<string>(() => isoDateOffset(0));
+  const [draftStartDate, setDraftStartDate] = useState<string>(() => isoDateOffset(-13));
+  const [draftEndDate, setDraftEndDate] = useState<string>(() => isoDateOffset(0));
+  const [showCustomPicker, setShowCustomPicker] = useState<boolean>(false);
+  const [customDateError, setCustomDateError] = useState<string | null>(null);
   const [methodFilter, setMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
   const [granularity, setGranularity] = useState<'day' | 'week'>('day');
   const [loadMetric, setLoadMetric] = useState<'ORDERS' | 'WEIGHT'>('WEIGHT');
   const [tablePage, setTablePage] = useState<number>(1);
+  const [visibleChurnCount, setVisibleChurnCount] = useState<number>(3);
   const [data, setData] = useState<DashboardData>(FALLBACK_DASHBOARD);
+
+  const activeRange = useMemo(() => {
+    const today = isoDateOffset(0);
+    if (period === 'TODAY') {
+      return { from: today, to: today, days: 1, periodLabel: formatIndonesianRange(today, today) };
+    }
+    if (period === '7D') {
+      const from = isoDateOffset(-6);
+      return { from, to: today, days: 7, periodLabel: formatIndonesianRange(from, today) };
+    }
+    if (period === 'CUSTOM') {
+      const days = countDaysInclusive(customStartDate, customEndDate);
+      return {
+        from: customStartDate,
+        to: customEndDate,
+        days,
+        periodLabel: formatIndonesianRange(customStartDate, customEndDate),
+      };
+    }
+    const from = isoDateOffset(-29);
+    return {
+      from,
+      to: today,
+      days: 30,
+      periodLabel: FALLBACK_DASHBOARD.periodLabel,
+    };
+  }, [period, customStartDate, customEndDate]);
+
+  const visibleChurnRisks = useMemo(
+    () => data.churnRisks.slice(0, visibleChurnCount),
+    [data.churnRisks, visibleChurnCount]
+  );
+  const remainingChurnCount = Math.max(0, data.churnRisks.length - visibleChurnCount);
 
   const unpaidOrders = useMemo(
     () => orders.filter((o) => o.paymentStatus === 'UNPAID'),
@@ -145,14 +277,11 @@ export function CashRecapPage(): JSX.Element {
 
   useEffect(() => {
     let active = true;
-    const days = period === 'TODAY' ? 0 : period === '7D' ? 6 : 29;
-    const from = isoDateOffset(-days);
-    const to = isoDateOffset(0);
 
     Promise.all([
-      fetchDashboardSummary(from, to),
-      fetchDashboardRevenueTrend(from, to, granularity),
-      fetchDashboardServiceDistribution(from, to),
+      fetchDashboardSummary(activeRange.from, activeRange.to),
+      fetchDashboardRevenueTrend(activeRange.from, activeRange.to, granularity),
+      fetchDashboardServiceDistribution(activeRange.from, activeRange.to),
       fetchDashboardLoadProjection(),
     ]).then(([summary, trend, dist, proj]) => {
       if (!active) return;
@@ -169,6 +298,7 @@ export function CashRecapPage(): JSX.Element {
       if (!summary || summary.cash_in.transactions === 0) {
         setData({
           ...FALLBACK_DASHBOARD,
+          periodLabel: activeRange.periodLabel,
           loadProjection: updatedLoad,
           loadSource: proj?.source === 'MODEL' ? 'MODEL' : 'BASELINE',
           loadInsightDesc: proj?.warning || FALLBACK_DASHBOARD.loadInsightDesc,
@@ -199,6 +329,7 @@ export function CashRecapPage(): JSX.Element {
 
       setData({
         ...FALLBACK_DASHBOARD,
+        periodLabel: activeRange.periodLabel,
         totalCashIn: summary.cash_in.total,
         transactionCount: summary.cash_in.transactions,
         avgPerOrder: Math.round(summary.cash_in.total / Math.max(1, summary.cash_in.transactions)),
@@ -216,26 +347,83 @@ export function CashRecapPage(): JSX.Element {
     return () => {
       active = false;
     };
-  }, [period, granularity]);
+  }, [activeRange.from, activeRange.to, activeRange.periodLabel, granularity]);
 
   const filteredTotals = useMemo(() => {
-    const scale = period === 'TODAY' ? 0.045 : period === '7D' ? 0.36 : 1;
+    const scale = data.isFromBackend
+      ? 1
+      : period === 'TODAY'
+      ? 0.045
+      : period === '7D'
+      ? 0.36
+      : period === 'CUSTOM'
+      ? Math.min(2.5, Math.max(1 / 24, activeRange.days / 24))
+      : 1;
     const cashSum = Math.round(9840000 * scale);
     const qrisSum = Math.round(5910000 * scale);
     const bcaSum = Math.round(2715000 * scale);
 
-    if (methodFilter === 'CASH') return { total: cashSum, tx: Math.round(data.transactionCount * 0.53 * scale) };
-    if (methodFilter === 'QRIS') return { total: qrisSum, tx: Math.round(data.transactionCount * 0.32 * scale) };
-    if (methodFilter === 'BCA_TRANSFER') return { total: bcaSum, tx: Math.round(data.transactionCount * 0.15 * scale) };
+    if (methodFilter === 'CASH') {
+      return {
+        total: cashSum,
+        tx: Math.max(1, Math.round(data.transactionCount * 0.53 * scale)),
+        cashSum,
+        qrisSum,
+        bcaSum,
+      };
+    }
+    if (methodFilter === 'QRIS') {
+      return {
+        total: qrisSum,
+        tx: Math.max(1, Math.round(data.transactionCount * 0.32 * scale)),
+        cashSum,
+        qrisSum,
+        bcaSum,
+      };
+    }
+    if (methodFilter === 'BCA_TRANSFER') {
+      return {
+        total: bcaSum,
+        tx: Math.max(1, Math.round(data.transactionCount * 0.15 * scale)),
+        cashSum,
+        qrisSum,
+        bcaSum,
+      };
+    }
 
     return {
       total: Math.round(data.totalCashIn * scale),
       tx: Math.max(1, Math.round(data.transactionCount * scale)),
+      cashSum,
+      qrisSum,
+      bcaSum,
     };
-  }, [data, period, methodFilter]);
+  }, [data, period, activeRange.days, methodFilter]);
+
+  const handleApplyCustomDates = (e: React.FormEvent): void => {
+    e.preventDefault();
+    if (!draftStartDate || !draftEndDate) {
+      setCustomDateError('Pilih tanggal mulai dan tanggal selesai.');
+      return;
+    }
+    if (draftStartDate > draftEndDate) {
+      setCustomDateError('Tanggal mulai tidak boleh lebih besar dari tanggal selesai.');
+      return;
+    }
+    setCustomDateError(null);
+    setCustomStartDate(draftStartDate);
+    setCustomEndDate(draftEndDate);
+    setPeriod('CUSTOM');
+    setShowCustomPicker(false);
+    pushToast(
+      'info',
+      'Rentang tanggal diperbarui',
+      formatIndonesianRange(draftStartDate, draftEndDate)
+    );
+  };
 
   const handleDownloadReport = async (): Promise<void> => {
-    await fetchCashReport(isoDateOffset(-29), isoDateOffset(0));
+    await fetchCashReport(activeRange.from, activeRange.to);
     pushToast(
       'info',
       'Menyiapkan Laporan PDF A4',
@@ -301,7 +489,19 @@ export function CashRecapPage(): JSX.Element {
                 <button
                   key={p.key}
                   type="button"
-                  onClick={() => setPeriod(p.key)}
+                  onClick={() => {
+                    if (p.key === 'CUSTOM') {
+                      setDraftStartDate(customStartDate);
+                      setDraftEndDate(customEndDate);
+                      setCustomDateError(null);
+                      setPeriod('CUSTOM');
+                      setShowCustomPicker((prev) => (period === 'CUSTOM' ? !prev : true));
+                    } else {
+                      setPeriod(p.key);
+                      setShowCustomPicker(false);
+                      setCustomDateError(null);
+                    }
+                  }}
                   className={cn(
                     'h-8 px-3 rounded-[6px] text-[13px] transition-all',
                     period === p.key
@@ -314,10 +514,26 @@ export function CashRecapPage(): JSX.Element {
               ))}
             </div>
 
-            <span className="inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border border-slate-300 bg-white text-[13px] font-medium text-slate-700">
+            <button
+              type="button"
+              onClick={() => {
+                setDraftStartDate(customStartDate);
+                setDraftEndDate(customEndDate);
+                setCustomDateError(null);
+                setShowCustomPicker((v) => !v);
+              }}
+              aria-expanded={showCustomPicker}
+              className={cn(
+                'inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border text-[13px] font-medium transition-colors',
+                showCustomPicker || period === 'CUSTOM'
+                  ? 'border-brand-600 bg-brand-50/50 text-brand-800'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              )}
+            >
               <Calendar className="w-4 h-4 text-slate-500" />
               <span>{data.periodLabel}</span>
-            </span>
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            </button>
 
             <select
               value={methodFilter}
@@ -343,6 +559,115 @@ export function CashRecapPage(): JSX.Element {
             </Button>
           </div>
         </div>
+
+        {showCustomPicker && (
+          <form
+            onSubmit={handleApplyCustomDates}
+            className="no-print bg-white border border-brand-200 rounded-xl p-4 flex flex-col gap-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-end gap-3 flex-wrap">
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="custom-date-from"
+                  className="text-xs font-semibold text-slate-600"
+                >
+                  Dari tanggal
+                </label>
+                <input
+                  id="custom-date-from"
+                  type="date"
+                  value={draftStartDate}
+                  max={draftEndDate || undefined}
+                  onChange={(e) => {
+                    setCustomDateError(null);
+                    setDraftStartDate(e.target.value);
+                  }}
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-[13px] text-slate-900 focus:outline-none focus:border-brand-600"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="custom-date-to"
+                  className="text-xs font-semibold text-slate-600"
+                >
+                  Sampai tanggal
+                </label>
+                <input
+                  id="custom-date-to"
+                  type="date"
+                  value={draftEndDate}
+                  min={draftStartDate || undefined}
+                  onChange={(e) => {
+                    setCustomDateError(null);
+                    setDraftEndDate(e.target.value);
+                  }}
+                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-[13px] text-slate-900 focus:outline-none focus:border-brand-600"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomDateError(null);
+                    setDraftStartDate(isoDateOffset(-6));
+                    setDraftEndDate(isoDateOffset(0));
+                  }}
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
+                >
+                  7 Hari
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomDateError(null);
+                    setDraftStartDate(isoDateOffset(-13));
+                    setDraftEndDate(isoDateOffset(0));
+                  }}
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
+                >
+                  14 Hari
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    setCustomDateError(null);
+                    setDraftStartDate(toLocalIsoDate(new Date(now.getFullYear(), now.getMonth(), 1)));
+                    setDraftEndDate(toLocalIsoDate(now));
+                  }}
+                  className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
+                >
+                  Awal Bulan–Hari Ini
+                </button>
+              </div>
+
+              <div className="flex items-center gap-2 sm:ml-auto">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setShowCustomPicker(false);
+                    setCustomDateError(null);
+                  }}
+                >
+                  Tutup
+                </Button>
+                <Button type="submit" variant="primary" size="sm">
+                  Terapkan Tanggal
+                </Button>
+              </div>
+            </div>
+
+            {customDateError && (
+              <p className="text-xs font-medium text-rose-600" role="alert">
+                {customDateError}
+              </p>
+            )}
+          </form>
+        )}
 
         {/* 4 KPI Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
@@ -676,14 +1001,14 @@ export function CashRecapPage(): JSX.Element {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {data.churnRisks.map((cust) => {
+            {visibleChurnRisks.map((cust) => {
               const waRetentionMsg =
                 `Halo Kak ${cust.customerName}, apa kabar? Sudah beberapa minggu kami tidak menerima cucian Kakak di JB Laundry. ` +
                 `Jika sedang menumpuk cucian, kami siap jemput gratis area Duren Sawit hari ini. Balas pesan ini ya Kak!`;
               return (
                 <div
                   key={cust.id}
-                  className="rounded-xl border border-slate-200 p-4 flex flex-col gap-2.5 bg-slate-50/50"
+                  className="rounded-xl border border-slate-200 p-4 flex flex-col gap-3 bg-slate-50/50"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
@@ -707,11 +1032,7 @@ export function CashRecapPage(): JSX.Element {
                     </Badge>
                   </div>
 
-                  <p className="text-xs text-slate-600 leading-[18px]">
-                    {cust.recommendedAction}
-                  </p>
-
-                  <div className="mt-auto pt-1 flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-700 tabular-nums">
                       Total: {formatRupiah(cust.totalBelanjaRp)}
                     </span>
@@ -728,6 +1049,33 @@ export function CashRecapPage(): JSX.Element {
                 </div>
               );
             })}
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <span className="text-xs text-slate-500 tabular-nums">
+              Menampilkan {visibleChurnRisks.length} dari {data.churnRisks.length} pelanggan berisiko churn
+            </span>
+            {data.churnRisks.length > 3 && (
+              remainingChurnCount > 0 ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setVisibleChurnCount((c) => c + 3)}
+                >
+                  <span>Lihat lainnya ({remainingChurnCount})</span>
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                </Button>
+              ) : (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setVisibleChurnCount(3)}
+                >
+                  <span>Tampilkan lebih sedikit</span>
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
+                </Button>
+              )
+            )}
           </div>
         </section>
 
@@ -783,11 +1131,11 @@ export function CashRecapPage(): JSX.Element {
 
                 <tr className="bg-slate-50 font-bold text-slate-900 border-t border-slate-200">
                   <td className="py-3.5 px-5">Total Periode ({data.periodLabel})</td>
-                  <td className="py-3.5 px-4 text-right">{data.transactionCount}</td>
-                  <td className="py-3.5 px-4 text-right">{formatRupiah(9840000)}</td>
-                  <td className="py-3.5 px-4 text-right">{formatRupiah(5910000)}</td>
-                  <td className="py-3.5 px-4 text-right">{formatRupiah(2715000)}</td>
-                  <td className="py-3.5 px-5 text-right">{formatRupiah(data.totalCashIn)}</td>
+                  <td className="py-3.5 px-4 text-right">{filteredTotals.tx}</td>
+                  <td className="py-3.5 px-4 text-right">{formatRupiah(filteredTotals.cashSum)}</td>
+                  <td className="py-3.5 px-4 text-right">{formatRupiah(filteredTotals.qrisSum)}</td>
+                  <td className="py-3.5 px-4 text-right">{formatRupiah(filteredTotals.bcaSum)}</td>
+                  <td className="py-3.5 px-5 text-right">{formatRupiah(filteredTotals.total)}</td>
                 </tr>
               </tbody>
             </table>

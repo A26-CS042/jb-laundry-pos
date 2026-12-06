@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Check, Eye, EyeOff, Lock, ReceiptText, Store, User } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
@@ -9,16 +9,26 @@ import { UserRole } from '../types/pos';
 
 interface LoginLocationState {
   from?: string;
+  preferredRole?: UserRole;
 }
 
 export function LoginPage(): JSX.Element {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
   const routeState = (location.state as LoginLocationState | null) ?? null;
   const { login, orders, pushToast } = useApp();
 
-  const [role, setRole] = useState<UserRole>('STAFF');
-  const [username, setUsername] = useState<string>('dewi.kasir');
+  const initialRole: UserRole =
+    routeState?.preferredRole === 'OWNER' ||
+    searchParams.get('role')?.toUpperCase() === 'OWNER'
+      ? 'OWNER'
+      : 'STAFF';
+
+  const [role, setRole] = useState<UserRole>(initialRole);
+  const [username, setUsername] = useState<string>(
+    initialRole === 'OWNER' ? 'hadi.pemilik' : 'dewi.kasir'
+  );
   const [password, setPassword] = useState<string>('Password123!');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberDevice, setRememberDevice] = useState<boolean>(true);
@@ -48,8 +58,12 @@ export function LoginPage(): JSX.Element {
       'Sesi operasional JB Laundry aktif.'
     );
     const fallbackRoute = role === 'OWNER' ? '/rekap-kas' : '/kasir';
+    const requestedFrom =
+      routeState?.from && routeState.from !== '/login' ? routeState.from : null;
     const nextRoute =
-      routeState?.from && routeState.from !== '/login' ? routeState.from : fallbackRoute;
+      requestedFrom && !(role !== 'OWNER' && requestedFrom.startsWith('/rekap-kas'))
+        ? requestedFrom
+        : fallbackRoute;
     navigate(nextRoute);
   };
 
@@ -101,11 +115,11 @@ export function LoginPage(): JSX.Element {
       <div className="flex-1 flex flex-col items-center justify-center px-4 py-10 lg:px-12">
         <div className="w-full max-w-[440px] mb-3">
           <Link
-            to="/"
+            to="/portal"
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-brand-600 transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Kembali ke Halaman Pelanggan</span>
+            <span>Kembali ke Portal Kasir &amp; Pemilik</span>
           </Link>
         </div>
 
@@ -152,7 +166,7 @@ export function LoginPage(): JSX.Element {
                 </button>
               </div>
               <p className="text-xs text-slate-500 leading-[18px]">
-                Kasir: transaksi &amp; pesanan. Pemilik: semua menu termasuk Rekap Kas &amp; laporan.
+                Kasir: transaksi, antrean pick-up &amp; pesanan. Pemilik: semua menu termasuk Rekap Kas &amp; laporan.
               </p>
             </div>
 

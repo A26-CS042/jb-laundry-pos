@@ -156,21 +156,38 @@ export interface WebsiteChatFastApiResponse {
   server_action?: WebsiteChatServerAction | null;
 }
 
-export interface ChatOrderLookupItem {
-  id: string;
+/** Status tanpa data pribadi, untuk pencarian dengan kode nota (berurutan per hari, mudah ditebak). */
+export interface ChatOrderStatusItem {
   order_code: string;
-  customer_name: string;
   order_status: string;
   payment_status: string;
-  total_price: number;
   created_at: string;
+}
+
+/** Hanya untuk pencarian dengan UUID order: pemegang UUID memang sudah bisa membuka nota publiknya. */
+export interface ChatOrderReceiptItem extends ChatOrderStatusItem {
+  id: string;
+  customer_name: string;
+  total_price: number;
   receipt_url: string;
 }
+
+export type ChatOrderLookupItem = ChatOrderStatusItem | ChatOrderReceiptItem;
+
+export type ChatOrderLookupMatch = 'ORDER_ID' | 'ORDER_CODE';
+
+export type ChatOrderLookupReason =
+  | 'ORDER_REFERENCE_REQUIRED'
+  | 'INVALID_ORDER_REFERENCE'
+  | 'NOT_FOUND'
+  | 'LOOKUP_UNAVAILABLE';
 
 export type WebsiteChatServerActionResult =
   | {
       type: 'LOOKUP_ORDER';
       found: boolean;
+      matched_by: ChatOrderLookupMatch | null;
+      reason: ChatOrderLookupReason | null;
       orders: ChatOrderLookupItem[];
     }
   | {

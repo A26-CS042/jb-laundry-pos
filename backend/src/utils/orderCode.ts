@@ -22,3 +22,13 @@ export const nextOrderCode = (prefix: string, lastCode: string | null): string =
   const nextSeq = (Number.isNaN(lastSeq) ? 0 : lastSeq) + 1;
   return `${prefix}${String(nextSeq).padStart(3, '0')}`;
 };
+
+// Pelanggan bisa mengetik "#JBL-20261127-001", huruf kecil, atau spasi sebagai pemisah. Selain itu
+// kode wajib utuh, sehingga potongan kode atau wildcard tidak pernah dicocokkan ke pesanan.
+const ORDER_CODE_INPUT_RE = new RegExp(`^#?\\s*${ORDER_CODE_PREFIX}[-\\s](\\d{8})[-\\s](\\d{3,6})$`, 'i');
+
+/** Menormalkan kode nota ketikan pelanggan ke bentuk baku, contoh "#jbl-20261127-001" -> "JBL-20261127-001". */
+export const normalizeOrderCode = (input: string): string | null => {
+  const match = ORDER_CODE_INPUT_RE.exec(input.trim());
+  return match ? `${ORDER_CODE_PREFIX}-${match[1]}-${match[2]}` : null;
+};

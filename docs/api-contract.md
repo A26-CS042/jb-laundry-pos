@@ -21,10 +21,12 @@ Gagal:
 | HTTP | Kapan |
 | --- | --- |
 | `400` | Payload/query/param gagal validasi Joi |
+| `401` | Belum login, token tidak valid/kedaluwarsa, atau akun sudah dinonaktifkan |
+| `403` | Peran tidak berhak (misal `STAFF` membuka dasbor), login ke akun nonaktif, atau `Origin` request bercookie tidak terdaftar |
 | `404` | Pesanan tidak ditemukan |
 | `409` | Pesanan sudah lunas / dibatalkan, atau bentrok dengan kasir lain (coba lagi) |
 | `422` | Lolos Joi tetapi melanggar aturan bisnis (tarif tidak aktif, nominal melebihi sisa tagihan, biaya kiloan Rp0) |
-| `500` | Konfigurasi server belum lengkap (misal tabel `settings` kosong) |
+| `500` | Konfigurasi server belum lengkap (misal tabel `settings` kosong atau `JWT_SECRET` belum diisi) |
 | `503` | Basis data atau layanan AI/DS tidak dapat dijangkau |
 
 ## 2. Enum
@@ -55,6 +57,55 @@ Biaya flat per nota hanya untuk layanan tambahan ber-`pricing_unit = PER_ORDER` 
 Frontend boleh menampilkan pratinjau harga memakai `GET /services`, tetapi nilai yang tersimpan selalu hasil hitungan backend.
 
 ## 4. Endpoint
+
+### Autentikasi & hak akses
+
+Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama default `jbl_session`). Frontend web cukup mengirim request dengan `withCredentials: true`; klien non-browser boleh memakai header `Authorization: Bearer <access_token>`. Bila keduanya ada, cookie yang dipakai. Peran dan status aktif dibaca ulang dari database di setiap request, sehingga akun yang dinonaktifkan atau diturunkan perannya langsung kehilangan akses walau tokennya belum kedaluwarsa.
+
+| Akses | Endpoint |
+| --- | --- |
+| Publik | `GET /health`, `GET /services`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
+| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp` |
+| Pemilik (`OWNER`) | `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn` |
+
+Tanpa token `401`, peran tidak sesuai `403`. Autentikasi dicek sebelum validasi Joi, jadi request anonim tidak menerima detail validasi.
+
+Proteksi CSRF: request `POST`/`PUT`/`PATCH`/`DELETE` yang diautentikasi lewat cookie wajib membawa header `Origin` (atau `Referer`) yang terdaftar di `CLIENT_ORIGIN`; bila tidak, `403`. Browser mengirim header ini otomatis. Request ber-header Bearer tidak dicek.
+
+#### `POST /auth/login`
+
+| Field | Tipe | Aturan |
+| --- | --- | --- |
+| `email` | string | wajib, format email, tidak peka huruf besar/kecil |
+| `password` | string | wajib, maks 128 |
+| `remember_me` | boolean | opsional, default `false` |
+
+Respons `200` dengan `Set-Cookie: jbl_session=…; Path=/; HttpOnly; SameSite=Lax` dan `Cache-Control: no-store`:
+
+```json
+{
+  "status": "success",
+  "message": "Login berhasil. Selamat datang, Kasir Demo.",
+  "data": {
+    "user": { "id": "uuid", "name": "Kasir Demo", "email": "kasir.demo@example.com", "role": "STAFF" },
+    "access_token": "eyJ…",
+    "token_type": "Bearer",
+    "expires_at": "2026-12-08T17:00:00.000Z"
+  }
+}
+```
+
+Tanpa `remember_me`, cookie berupa session cookie (hilang saat browser ditutup) dan token berlaku 12 jam. Dengan `remember_me: true`, cookie dan token berlaku 7 hari (`Max-Age=604800`). `access_token` untuk klien non-browser; frontend web tidak perlu menyimpannya (jangan ke `localStorage`).
+
+Penolakan: `401` "Email atau kata sandi salah." (sama untuk email yang tidak terdaftar), `403` bila akun dinonaktifkan, `400` bila payload tidak valid.
+
+#### `POST /auth/logout` (publik)
+
+Menghapus cookie sesi dengan atribut yang sama seperti saat login. Jika cookie sesi ikut terkirim, header `Origin` (atau `Referer`) tetap wajib terdaftar di `CLIENT_ORIGIN` (`403` jika tidak) untuk mencegah logout CSRF lintas situs, sedangkan request tanpa cookie tetap berjalan normal. Token bersifat stateless: salinan token yang sudah dipegang klien tetap berlaku sampai `expires_at`.
+
+#### `GET /auth/me`
+
+Profil pengguna yang sedang login, `{ "id", "name", "email", "role" }`, untuk memulihkan sesi setelah halaman dimuat ulang. `401` bila sesi tidak valid.
 
 ### `GET /services`
 
@@ -208,7 +259,7 @@ Data nota digital untuk halaman `/nota/:orderId`. Dapat dibuka siapa pun yang me
 
 ### `GET /orders/:id/whatsapp-link` (kasir)
 
-Tautan `wa.me` siap buka untuk tombol "Kirim WhatsApp" di layar kasir. Memuat nomor lengkap pelanggan, jadi endpoint ini wajib dilindungi begitu modul autentikasi tersedia.
+Tautan `wa.me` siap buka untuk tombol "Kirim WhatsApp" di layar kasir. Memuat nomor lengkap pelanggan, jadi hanya bisa diakses `STAFF` & `OWNER`.
 
 ```json
 {
@@ -392,6 +443,7 @@ Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP)
 
 ## 5. Catatan
 
-- `created_by` / `recorded_by` bernilai `null` sampai modul autentikasi tersedia.
+- `created_by` (order), `recorded_by` (transaksi), dan `requested_by` (log `POST /ai/parse-whatsapp`) diisi otomatis dari pengguna yang login. Log `POST /chat` publik tetap `null`.
+- `JWT_SECRET` wajib diisi (minimal 32 karakter). Atribut cookie sesi diatur lewat `AUTH_COOKIE_NAME`, `AUTH_COOKIE_SAMESITE`, `AUTH_COOKIE_SECURE`, dan `AUTH_COOKIE_DOMAIN` (lihat `backend/.env.example`).
 - Alamat tautan nota memakai `PUBLIC_WEB_URL` (default sama dengan `CLIENT_ORIGIN`); nama usaha di nota memakai `BUSINESS_NAME`.
 - Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`).

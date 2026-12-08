@@ -9,6 +9,7 @@ import { websiteChatSchema } from '../../validations/ai.validation';
 import * as aiController from '../../controllers/ai.controller';
 import asyncHandler from '../../utils/asyncHandler';
 import { success } from '../../utils/response';
+import authRoutes from './auth.routes';
 import aiRoutes from './ai.routes';
 import serviceRoutes from './service.routes';
 import orderRoutes from './order.routes';
@@ -37,6 +38,9 @@ router.get('/health', (_req: Request, res: Response): Response => {
   });
 });
 
+// Matriks akses: publik = /health, /services, /orders/:id/receipt, /chat, /auth/login, /auth/logout;
+// rute lain dilindungi per router lewat requireCashier (STAFF & OWNER) atau requireOwner.
+router.use('/auth', authRoutes);
 router.use('/ai', aiRoutes);
 router.post('/chat', validate(websiteChatSchema), asyncHandler(aiController.websiteChat));
 router.use('/services', serviceRoutes);

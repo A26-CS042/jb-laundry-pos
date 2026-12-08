@@ -1,11 +1,12 @@
 import { Request, Response } from 'express';
 import * as transactionService from '../services/transaction.service';
+import requireUserId from '../utils/requestUser';
 import { success } from '../utils/response';
 
 export const create = async (req: Request, res: Response): Promise<void> => {
   const result = await transactionService.recordPayment(
     req.body as transactionService.CreateTransactionInput,
-    req.user?.id ?? null
+    requireUserId(req)
   );
   success(res, {
     statusCode: 201,

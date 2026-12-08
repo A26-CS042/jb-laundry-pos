@@ -129,6 +129,86 @@ export const resolveTrustProxy = (
   return fallback;
 };
 
+const MIN_JWT_SECRET_LENGTH = 32;
+
+/**
+ * JWT_SECRET sengaja tanpa nilai default: secret bawaan yang ikut ter-commit membuat siapa pun bisa
+ * memalsukan token pemilik. Kosong atau kurang dari 32 karakter dianggap belum diisi, sehingga
+ * endpoint terproteksi menolak dengan 500 sementara endpoint publik (nota, chat) tetap berjalan.
+ */
+export const resolveJwtSecret = (raw: string | undefined): string | null => {
+  const value = raw?.trim();
+  if (!value) {
+    return null;
+  }
+  if (value.length < MIN_JWT_SECRET_LENGTH) {
+    console.warn(
+      `[WARN] [Config] JWT_SECRET minimal ${MIN_JWT_SECRET_LENGTH} karakter; login dinonaktifkan sampai secret diganti.`
+    );
+    return null;
+  }
+  return value;
+};
+
+export type AuthCookieSameSite = 'lax' | 'strict' | 'none';
+
+export interface AuthCookieConfig {
+  name: string;
+  sameSite: AuthCookieSameSite;
+  secure: boolean;
+  domain?: string;
+}
+
+const DEFAULT_AUTH_COOKIE_NAME = 'jbl_session';
+const SAME_SITE_VALUES: readonly AuthCookieSameSite[] = ['lax', 'strict', 'none'];
+
+/**
+ * Atribut cookie sesi diatur lewat env agar pindah domain production cukup dari panel Vercel.
+ * Default lokal `SameSite=Lax` tanpa `Secure`; `Secure` otomatis aktif di production. Browser
+ * menolak `SameSite=None` tanpa `Secure`, jadi kombinasi itu dipaksa `Secure`.
+ */
+export const resolveAuthCookieConfig = (
+  raw: { name?: string; sameSite?: string; secure?: string; domain?: string },
+  nodeEnv: string
+): AuthCookieConfig => {
+  let name = raw.name?.trim() || DEFAULT_AUTH_COOKIE_NAME;
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) {
+    console.warn(`[WARN] [Config] AUTH_COOKIE_NAME tidak valid; memakai ${DEFAULT_AUTH_COOKIE_NAME}.`);
+    name = DEFAULT_AUTH_COOKIE_NAME;
+  }
+
+  const sameSiteRaw = raw.sameSite?.trim().toLowerCase();
+  let sameSite: AuthCookieSameSite = 'lax';
+  if (sameSiteRaw) {
+    if ((SAME_SITE_VALUES as readonly string[]).includes(sameSiteRaw)) {
+      sameSite = sameSiteRaw as AuthCookieSameSite;
+    } else {
+      console.warn('[WARN] [Config] AUTH_COOKIE_SAMESITE harus lax, strict, atau none; memakai lax.');
+    }
+  }
+
+  const secureDefault = nodeEnv === 'production';
+  const secureRaw = raw.secure?.trim().toLowerCase();
+  let secure = secureDefault;
+  if (secureRaw === 'true' || secureRaw === 'false') {
+    secure = secureRaw === 'true';
+  } else if (secureRaw) {
+    console.warn(`[WARN] [Config] AUTH_COOKIE_SECURE harus true atau false; memakai ${secureDefault}.`);
+  }
+  if (sameSite === 'none' && !secure) {
+    console.warn('[WARN] [Config] AUTH_COOKIE_SAMESITE=none mewajibkan Secure; AUTH_COOKIE_SECURE dipaksa true.');
+    secure = true;
+  }
+
+  const domain = raw.domain?.trim() || undefined;
+  if (domain && !/^\.?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*$/.test(domain)) {
+    console.warn('[WARN] [Config] AUTH_COOKIE_DOMAIN tidak valid; cookie dibatasi ke host backend.');
+    return { name, sameSite, secure };
+  }
+
+  return domain ? { name, sameSite, secure, domain } : { name, sameSite, secure };
+};
+
 export const PORT: number = parseInt(process.env.PORT || '5000', 10);
 export const NODE_ENV: string = process.env.NODE_ENV || 'development';
 export const TRUST_PROXY: number = resolveTrustProxy(process.env.TRUST_PROXY, {
@@ -156,3 +236,14 @@ if (NODE_ENV === 'production' && !isPublicHttpsOrigin(PUBLIC_WEB_URL)) {
     `[WARN] [Config] PUBLIC_WEB_URL=${PUBLIC_WEB_URL} bukan URL https publik; tautan nota tidak bisa dibuka pelanggan.`
   );
 }
+
+export const JWT_SECRET: string | null = resolveJwtSecret(process.env.JWT_SECRET);
+export const AUTH_COOKIE: AuthCookieConfig = resolveAuthCookieConfig(
+  {
+    name: process.env.AUTH_COOKIE_NAME,
+    sameSite: process.env.AUTH_COOKIE_SAMESITE,
+    secure: process.env.AUTH_COOKIE_SECURE,
+    domain: process.env.AUTH_COOKIE_DOMAIN,
+  },
+  NODE_ENV
+);

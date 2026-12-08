@@ -80,7 +80,7 @@ npx prisma studio
 `npm run test:integration` menjalankan aplikasi Express sungguhan terhadap PostgreSQL dan stub FastAPI lokal (`tests/integration/`):
 
 * **Database uji:** memakai `TEST_DATABASE_URL`, atau `DATABASE_URL` dengan nama database diganti `jb_laundry_test`. Migrasi diterapkan otomatis (`prisma migrate deploy`) dan seluruh tabel dikosongkan di antara pengujian, sehingga runner **menolak berjalan** bila nama database tidak berakhiran `_test`. Database pengembangan (`jb_laundry_db`) tidak disentuh.
-* **Cakupan:** seluruh endpoint `/api/v1`, penolakan input tidak valid oleh Joi (tanpa data tersimpan), persistensi `orders`, `transactions`, dan `ai_parsing_logs`, pembayaran bersamaan, serta fallback saat FastAPI error, timeout, atau offline (stub dengan `FASTAPI_TIMEOUT_MS=500`).
+* **Cakupan:** seluruh endpoint `/api/v1`, penolakan input tidak valid oleh Joi (tanpa data tersimpan), persistensi `orders`, `transactions`, dan `ai_parsing_logs`, pembayaran bersamaan, fallback saat FastAPI error, timeout, atau offline (stub dengan `FASTAPI_TIMEOUT_MS=500`), serta autentikasi (cookie HttpOnly & Bearer), matriks akses `OWNER`/`STAFF`, dan cek `Origin` untuk request bercookie. Runner memasang `JWT_SECRET` dan atribut cookie khusus pengujian, jadi `.env` lokal tidak perlu diubah.
 * **CI:** dijalankan otomatis di GitHub Actions dengan container PostgreSQL sementara.
 
 ---
@@ -107,17 +107,29 @@ Respons yang diharapkan:
 }
 ```
 
-### B. Uji WhatsApp Parser (Ekstraksi Chat via Gateway)
+### B. Login Kasir (wajib untuk endpoint kasir & pemilik)
+Isi `JWT_SECRET` di `.env` terlebih dahulu (lihat `.env.example`), lalu login memakai akun demo hasil seed:
+```bash
+curl -X POST http://localhost:5000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email": "kasir.demo@example.com", "password": "<kata sandi akun demo>"}'
+```
+
+Salin `data.access_token` dari respons dan kirim sebagai header `Authorization: Bearer <access_token>` pada contoh berikut. Browser memakai cookie `HttpOnly` yang dipasang otomatis oleh respons login.
+
+### C. Uji WhatsApp Parser (Ekstraksi Chat via Gateway)
 ```bash
 curl -X POST http://localhost:5000/api/v1/ai/parse-whatsapp \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <access_token>" \
   -d '{"raw_chat_text": "Halo kak mau cuci kiloan 5 kg tolong dijemput ya"}'
 ```
 
-### C. Buat Pesanan Kiloan
+### D. Buat Pesanan Kiloan
 ```bash
 curl -X POST http://localhost:5000/api/v1/orders \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <access_token>" \
   -d '{
     "customer_name": "Pelanggan Demo 1",
     "customer_phone": "081200000001",
@@ -130,10 +142,11 @@ curl -X POST http://localhost:5000/api/v1/orders \
 
 Respons `201 Created` dengan `total_price: 25000` (3,5 kg x Rp7.000 = Rp24.500, dibulatkan ke Rp1.000 terdekat).
 
-### D. Uji Penolakan Validasi Berat Kiloan Negatif (Joi)
+### E. Uji Penolakan Validasi Berat Kiloan Negatif (Joi)
 ```bash
 curl -X POST http://localhost:5000/api/v1/orders \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <access_token>" \
   -d '{
     "customer_name": "Pelanggan Demo 1",
     "customer_phone": "081200000001",
@@ -157,11 +170,12 @@ Respons yang diharapkan: Status HTTP `400 Bad Request` dengan pesan error:
 }
 ```
 
-### E. Catat Pembayaran
+### F. Catat Pembayaran
 ```bash
 curl -X POST http://localhost:5000/api/v1/transactions \
   -H "Content-Type: application/json" \
-  -d '{ "order_id": "<id dari langkah C>", "payment_method": "QRIS", "amount": 25000 }'
+  -H "Authorization: Bearer <access_token>" \
+  -d '{ "order_id": "<id dari langkah D>", "payment_method": "QRIS", "amount": 25000 }'
 ```
 
 ---
@@ -194,7 +208,11 @@ Backend Express dirancang agar dapat berjalan sebagai serverless app di **Vercel
    - `FASTAPI_SERVICE_URL` = `<URL_FASTAPI_PROD>` (opsional; jika kosong/offline, fallback lokal tetap aktif)
    - `FASTAPI_TIMEOUT_MS` = `2000`
    - `FASTAPI_CUSTOM_HEADERS` = `""` (opsional)
-3. **Khusus environment Production:** isi `PUBLIC_WEB_URL` secara eksplisit dengan URL frontend produksi agar tautan nota tidak mengarah ke `localhost`, dan batasi `CLIENT_ORIGIN` hanya ke origin frontend produksi. Pola `https://*.vercel.app` mengizinkan proyek Vercel milik siapa pun, jadi cukup dipakai di environment Preview.
+   - `JWT_SECRET` = string acak minimal 32 karakter, berbeda per environment (**wajib**; tanpa ini login & seluruh endpoint internal ditolak)
+   - `AUTH_COOKIE_SAMESITE` = `none` bila frontend dan backend berada di situs berbeda (misal dua subdomain `*.vercel.app`), atau `lax` bila berbagi domain induk; `AUTH_COOKIE_SECURE` biarkan kosong (otomatis `true` di production)
+   - `AUTH_COOKIE_DOMAIN` = kosong, atau domain induk bersama (misal `.domain-umkm.com`)
+3. **Khusus environment Production:** isi `PUBLIC_WEB_URL` secara eksplisit dengan URL frontend produksi agar tautan nota tidak mengarah ke `localhost`, dan batasi `CLIENT_ORIGIN` hanya ke origin frontend produksi. Pola `https://*.vercel.app` mengizinkan proyek Vercel milik siapa pun, jadi cukup dipakai di environment Preview; daftar yang sama juga dipakai untuk cek `Origin` pada request bercookie.
+4. **Akun demo hasil seed** memakai kata sandi bawaan yang tercantum di repositori. Setelah autentikasi aktif, ganti kata sandinya atau set `is_active = false` untuk akun tersebut di database production.
 
 ### C. Konfigurasi GitHub Repository Secrets
 Tambahkan secrets berikut pada repo GitHub (**Settings -> Secrets and variables -> Actions**):

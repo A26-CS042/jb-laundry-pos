@@ -13,7 +13,8 @@ export const register = Joi.object({
     'string.max': 'Nama lengkap maksimal 100 karakter.',
     'any.required': 'Nama lengkap wajib diisi.',
   }),
-  email: Joi.string().trim().email().required().messages({
+  // Email disimpan huruf kecil supaya login tidak gagal hanya karena kapitalisasi.
+  email: Joi.string().trim().lowercase().email().required().messages({
     'string.base': 'Email harus berupa teks.',
     'string.empty': 'Alamat email tidak boleh kosong.',
     'string.email': 'Format alamat email tidak valid (contoh: staff@jblaundry.com).',
@@ -26,20 +27,27 @@ export const register = Joi.object({
     'string.max': 'Kata sandi maksimal 50 karakter.',
     'any.required': 'Kata sandi wajib diisi.',
   }),
-  role: Joi.string().valid('OWNER', 'STAFF').default('STAFF').messages({
-    'any.only': 'Peran pengguna (role) hanya boleh bernilai OWNER atau STAFF.',
+  // Akun OWNER tidak bisa dibuat lewat registrasi; pemilik hanya menambahkan akun kasir.
+  role: Joi.string().valid('STAFF').default('STAFF').messages({
+    'any.only': 'Akun baru hanya dapat dibuat dengan peran STAFF.',
   }),
 });
 
 export const login = Joi.object({
-  email: Joi.string().trim().email().required().messages({
+  email: Joi.string().trim().lowercase().email().required().messages({
+    'string.base': 'Email harus berupa teks.',
     'string.empty': 'Alamat email tidak boleh kosong.',
     'string.email': 'Format alamat email tidak valid.',
     'any.required': 'Alamat email wajib diisi untuk login.',
   }),
-  password: Joi.string().required().messages({
+  password: Joi.string().max(128).required().messages({
+    'string.base': 'Kata sandi harus berupa teks.',
     'string.empty': 'Kata sandi tidak boleh kosong.',
+    'string.max': 'Kata sandi maksimal 128 karakter.',
     'any.required': 'Kata sandi wajib diisi untuk login.',
+  }),
+  remember_me: Joi.boolean().default(false).messages({
+    'boolean.base': 'remember_me harus bernilai true atau false.',
   }),
 });
 

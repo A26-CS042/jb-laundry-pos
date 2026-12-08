@@ -10,8 +10,10 @@ Backend dibangun dengan pemisahan tanggung jawab yang modular dan terstruktur:
 
 * `src/config/`: Variabel lingkungan (`env.ts`), koneksi basis data singleton (`prisma.ts`), dan klien Axios Server-to-Server (`axios.ts`).
 * `src/middlewares/`:
+  * `auth.middleware.ts`: Autentikasi JWT (`HttpOnly` cookie / `Bearer`), RBAC (`OWNER`/`STAFF`), dan cek `Origin` CSRF.
+  * `rateLimit.middleware.ts`: Pembatasan laju permintaan in-memory per IP (`POST /auth/login`, `POST /chat`, dan `/api/v1`).
   * `validate.middleware.ts`: Validasi body/query/params dengan skema Joi sebelum masuk kontroler.
-  * `error.middleware.ts`: Penanganan galat terpusat (`AppError`, Prisma P2002/P2025/P2034, DB tidak terjangkau, network error Axios).
+  * `error.middleware.ts`: Penanganan galat terpusat (`AppError`, Prisma P2002/P2025/P2034, payload > `256kb` -> 413, sanitasi 500 di production, dan sanitasi error Axios tanpa membocorkan header/detail internal).
 * `src/validations/`: Skema Joi request body, query, dan params.
 * `src/routes/v1/`: Definisi endpoint dengan awalan `/api/v1` (`orders`, `transactions`, `services`, `ai`).
 * `src/controllers/`: Penerjemah HTTP request/response yang tipis.
@@ -60,8 +62,10 @@ npm run prisma:migrate
 # Menerapkan migrasi yang sudah ada (Staging / Production)
 npx prisma migrate deploy
 
-# Mengisi basis data dengan akun demo, tarif 3-dimensi, dan aturan pembulatan
+# Mengisi tarif 3-dimensi & aturan pembulatan (serta akun demo hanya bila NODE_ENV != production)
 npm run prisma:seed
+# Opsional di non-production: hanya seed tarif & settings tanpa akun demo
+npm run prisma:seed -- --master-only
 
 # Menjalankan unit test kalkulasi tarif & validasi Joi (tanpa DB)
 npm test
@@ -201,18 +205,19 @@ Backend Express dirancang agar dapat berjalan sebagai serverless app di **Vercel
 2. Tambahkan Environment Variables di Vercel (**Settings -> Environment Variables**):
    - `NODE_ENV` = `production` (build tetap aman karena `vercel.json` memasang devDependencies lewat `npm ci --include=dev`)
    - `DATABASE_URL` = `<POOLED_CONNECTION_STRING>`
-   - `CLIENT_ORIGIN` = `http://localhost:5173,https://*.vercel.app` (pisahkan multi-origin dengan koma)
-   - `PUBLIC_WEB_URL` = `http://localhost:5173` (perbarui ke domain frontend produksi setelah deploy)
+   - `CLIENT_ORIGIN` = `https://domain-umkm.com,https://kasir.domain-umkm.com` (multi-origin dipisah koma; pergantian domain cukup via env tanpa ubah kode; wildcard terbuka `*` ditolak karena `credentials: true`)
+   - `PUBLIC_WEB_URL` = `https://domain-umkm.com` (domain publik frontend untuk tautan nota `/nota/:orderId`)
    - `BUSINESS_TIMEZONE` = `Asia/Jakarta`
    - `BUSINESS_NAME` = `JB Laundry`
    - `FASTAPI_SERVICE_URL` = `<URL_FASTAPI_PROD>` (opsional; jika kosong/offline, fallback lokal tetap aktif)
    - `FASTAPI_TIMEOUT_MS` = `2000`
    - `FASTAPI_CUSTOM_HEADERS` = `""` (opsional)
    - `JWT_SECRET` = string acak minimal 32 karakter, berbeda per environment (**wajib**; tanpa ini login & seluruh endpoint internal ditolak)
-   - `AUTH_COOKIE_SAMESITE` = `none` bila frontend dan backend berada di situs berbeda (misal dua subdomain `*.vercel.app`), atau `lax` bila berbagi domain induk; `AUTH_COOKIE_SECURE` biarkan kosong (otomatis `true` di production)
+   - `AUTH_COOKIE_SAMESITE` = `none` bila frontend dan backend berada di situs berbeda, atau `lax` bila berbagi domain induk; `AUTH_COOKIE_SECURE` biarkan kosong (otomatis `true` di production)
    - `AUTH_COOKIE_DOMAIN` = kosong, atau domain induk bersama (misal `.domain-umkm.com`)
-3. **Khusus environment Production:** isi `PUBLIC_WEB_URL` secara eksplisit dengan URL frontend produksi agar tautan nota tidak mengarah ke `localhost`, dan batasi `CLIENT_ORIGIN` hanya ke origin frontend produksi. Pola `https://*.vercel.app` mengizinkan proyek Vercel milik siapa pun, jadi cukup dipakai di environment Preview; daftar yang sama juga dipakai untuk cek `Origin` pada request bercookie.
-4. **Akun demo hasil seed** memakai kata sandi bawaan yang tercantum di repositori. Setelah autentikasi aktif, ganti kata sandinya atau set `is_active = false` untuk akun tersebut di database production.
+   - Opsional rate limit & payload: batas body request adalah `256kb`; rate limiter dapat disesuaikan via `RATE_LIMIT_LOGIN_WINDOW_MS`, `RATE_LIMIT_LOGIN_MAX`, `RATE_LIMIT_CHAT_WINDOW_MS`, `RATE_LIMIT_CHAT_MAX`, `RATE_LIMIT_API_WINDOW_MS`, `RATE_LIMIT_API_MAX` (lihat `.env.example`).
+3. **Khusus environment Production:** isi `PUBLIC_WEB_URL` secara eksplisit dengan URL frontend produksi agar tautan nota tidak mengarah ke `localhost`, dan batasi `CLIENT_ORIGIN` hanya ke origin frontend produksi (tanpa `*` terbuka). Daftar yang sama juga dipakai untuk cek `Origin` pada request bercookie.
+4. **Seed Production Guard (`prisma/seed.ts`):** saat `NODE_ENV=production`, skrip seed otomatis melewati pembuatan akun demo (`Password123!`) dan hanya mengisi master tarif & `settings`. Buat akun `OWNER`/`STAFF` produksi secara terpisah dengan kata sandi unik.
 
 ### C. Konfigurasi GitHub Repository Secrets
 Tambahkan secrets berikut pada repo GitHub (**Settings -> Secrets and variables -> Actions**):
@@ -224,6 +229,6 @@ Tambahkan secrets berikut pada repo GitHub (**Settings -> Secrets and variables 
 ### D. Penggunaan Plug-and-Play di Frontend
 Setelah backend live, tim frontend cukup mengatur `frontend/.env`:
 ```env
-VITE_API_BASE_URL=https://<domain-backend-vercel>.vercel.app/api/v1
+VITE_API_BASE_URL=https://api.domain-umkm.com/api/v1
 ```
 lalu menjalankan `npm run dev` di folder `frontend/` tanpa perlu menyalakan server backend maupun database lokal.

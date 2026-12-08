@@ -41,30 +41,58 @@ export const parseFastApiCustomHeaders = (raw?: string): Record<string, string> 
 
 const DEFAULT_CLIENT_ORIGIN = 'http://localhost:5173';
 // `*` pada pola origin hanya mewakili satu label hostname (huruf kecil, angka, tanda hubung),
-// jadi tidak bisa diisi titik, path, query, atau userinfo seperti `https://a@evil.vercel.app`.
+// jadi tidak bisa diisi titik, path, query, atau userinfo seperti `https://a@evil.domain-umkm.com`.
 const WILDCARD_HOST_LABEL = '[a-z0-9-]+';
+const SUBDOMAIN_WILDCARD_PATTERN = /^https?:\/\/\*\.([a-z0-9-]+\.)+[a-z0-9-]+(:\d+)?$/i;
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+const isValidOriginPattern = (entry: string): boolean => {
+  if (entry === '*' || entry.toLowerCase() === 'null') {
+    return false;
+  }
+  if (entry.includes('*')) {
+    return SUBDOMAIN_WILDCARD_PATTERN.test(entry);
+  }
+  return true;
+};
 
 /**
  * Mem-parsing daftar origin CORS yang dipisahkan koma menjadi array yang bersih.
+ * Pola wildcard terbuka (`*`, `https://*`, `null`) ditolak karena `credentials: true` aktif.
  */
 export const parseClientOrigins = (raw?: string): string[] => {
   if (!raw || !raw.trim()) {
     return [DEFAULT_CLIENT_ORIGIN];
   }
 
-  const origins = raw
+  const rawEntries = raw
     .split(',')
     .map((entry) => entry.trim().replace(/\/+$/, ''))
     .filter(Boolean);
 
-  return origins.length > 0 ? origins : [DEFAULT_CLIENT_ORIGIN];
+  if (rawEntries.length === 0) {
+    return [DEFAULT_CLIENT_ORIGIN];
+  }
+
+  const validOrigins: string[] = [];
+  for (const entry of rawEntries) {
+    if (!isValidOriginPattern(entry)) {
+      console.warn(
+        `[WARN] [Config] CLIENT_ORIGIN menolak pola wildcard/tidak valid "${entry}" saat credentials aktif; entri diabaikan.`
+      );
+      continue;
+    }
+    validOrigins.push(entry);
+  }
+
+  return validOrigins;
 };
 
 const escapeRegex = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Memeriksa apakah origin request diizinkan oleh daftar origin/wildcard (mis. https://*.vercel.app).
+ * Memeriksa apakah origin request diizinkan oleh daftar origin/subdomain wildcard (mis. https://*.domain-umkm.com).
+ * Wildcard terbuka `*` dan origin `null` selalu ditolak karena `credentials: true` aktif.
  */
 export const isOriginAllowed = (origin: string | undefined, allowedOrigins: string[]): boolean => {
   if (!origin) {
@@ -72,16 +100,25 @@ export const isOriginAllowed = (origin: string | undefined, allowedOrigins: stri
   }
 
   const normalizedOrigin = origin.trim().replace(/\/+$/, '');
+  if (normalizedOrigin.toLowerCase() === 'null') {
+    return false;
+  }
+
   for (const pattern of allowedOrigins) {
-    if (pattern === '*' || pattern === normalizedOrigin) {
-      return true;
+    if (!isValidOriginPattern(pattern)) {
+      continue;
     }
 
-    if (pattern.includes('*')) {
-      const regexPattern = `^${pattern.split('*').map(escapeRegex).join(WILDCARD_HOST_LABEL)}$`;
-      if (new RegExp(regexPattern).test(normalizedOrigin)) {
+    if (!pattern.includes('*')) {
+      if (pattern === normalizedOrigin) {
         return true;
       }
+      continue;
+    }
+
+    const regexPattern = `^${pattern.split('*').map(escapeRegex).join(WILDCARD_HOST_LABEL)}$`;
+    if (new RegExp(regexPattern).test(normalizedOrigin)) {
+      return true;
     }
   }
 
@@ -209,6 +246,26 @@ export const resolveAuthCookieConfig = (
   return domain ? { name, sameSite, secure, domain } : { name, sameSite, secure };
 };
 
+export const REQUEST_BODY_LIMIT = '256kb';
+
+/**
+ * Mem-parsing bilangan bulat positif dari env; fallback bila kosong atau tidak valid.
+ */
+export const resolvePositiveInt = (raw: string | undefined, fallback: number, envName: string): number => {
+  const value = raw?.trim();
+  if (!value) {
+    return fallback;
+  }
+  if (/^\d+$/.test(value)) {
+    const parsed = parseInt(value, 10);
+    if (parsed > 0) {
+      return parsed;
+    }
+  }
+  console.warn(`[WARN] [Config] ${envName} harus berupa bilangan bulat positif; memakai default ${fallback}.`);
+  return fallback;
+};
+
 export const PORT: number = parseInt(process.env.PORT || '5000', 10);
 export const NODE_ENV: string = process.env.NODE_ENV || 'development';
 export const TRUST_PROXY: number = resolveTrustProxy(process.env.TRUST_PROXY, {
@@ -223,6 +280,11 @@ export const FASTAPI_CUSTOM_HEADERS: Record<string, string> = parseFastApiCustom
 );
 export const CLIENT_ORIGINS: string[] = parseClientOrigins(process.env.CLIENT_ORIGIN);
 export const CLIENT_ORIGIN: string = process.env.CLIENT_ORIGIN || DEFAULT_CLIENT_ORIGIN;
+if (NODE_ENV === 'production' && CLIENT_ORIGINS.length === 0) {
+  console.warn(
+    '[WARN] [Config] CLIENT_ORIGIN tidak memiliki origin valid; seluruh request lintas-origin browser akan ditolak.'
+  );
+}
 // Outlet berada di Jakarta; dipakai untuk kode order harian & rekap kas per tanggal lokal.
 export const BUSINESS_TIMEZONE: string = process.env.BUSINESS_TIMEZONE || 'Asia/Jakarta';
 export const BUSINESS_NAME: string = process.env.BUSINESS_NAME || 'JB Laundry';
@@ -236,6 +298,37 @@ if (NODE_ENV === 'production' && !isPublicHttpsOrigin(PUBLIC_WEB_URL)) {
     `[WARN] [Config] PUBLIC_WEB_URL=${PUBLIC_WEB_URL} bukan URL https publik; tautan nota tidak bisa dibuka pelanggan.`
   );
 }
+
+export const RATE_LIMIT_LOGIN_WINDOW_MS: number = resolvePositiveInt(
+  process.env.RATE_LIMIT_LOGIN_WINDOW_MS,
+  15 * 60 * 1000,
+  'RATE_LIMIT_LOGIN_WINDOW_MS'
+);
+export const RATE_LIMIT_LOGIN_MAX: number = resolvePositiveInt(
+  process.env.RATE_LIMIT_LOGIN_MAX,
+  20,
+  'RATE_LIMIT_LOGIN_MAX'
+);
+export const RATE_LIMIT_CHAT_WINDOW_MS: number = resolvePositiveInt(
+  process.env.RATE_LIMIT_CHAT_WINDOW_MS,
+  60 * 1000,
+  'RATE_LIMIT_CHAT_WINDOW_MS'
+);
+export const RATE_LIMIT_CHAT_MAX: number = resolvePositiveInt(
+  process.env.RATE_LIMIT_CHAT_MAX,
+  30,
+  'RATE_LIMIT_CHAT_MAX'
+);
+export const RATE_LIMIT_API_WINDOW_MS: number = resolvePositiveInt(
+  process.env.RATE_LIMIT_API_WINDOW_MS,
+  60 * 1000,
+  'RATE_LIMIT_API_WINDOW_MS'
+);
+export const RATE_LIMIT_API_MAX: number = resolvePositiveInt(
+  process.env.RATE_LIMIT_API_MAX,
+  200,
+  'RATE_LIMIT_API_MAX'
+);
 
 export const JWT_SECRET: string | null = resolveJwtSecret(process.env.JWT_SECRET);
 export const AUTH_COOKIE: AuthCookieConfig = resolveAuthCookieConfig(

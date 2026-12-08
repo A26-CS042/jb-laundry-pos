@@ -8,7 +8,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
 
-import { CLIENT_ORIGINS, isOriginAllowed, NODE_ENV, TRUST_PROXY } from './config/env';
+import { CLIENT_ORIGINS, isOriginAllowed, NODE_ENV, REQUEST_BODY_LIMIT, TRUST_PROXY } from './config/env';
 import v1Router from './routes/v1';
 import errorHandler from './middlewares/error.middleware';
 import { error } from './utils/response';
@@ -34,8 +34,8 @@ if (NODE_ENV !== 'test') {
   app.use(morgan(NODE_ENV === 'development' ? 'dev' : 'combined'));
 }
 
-app.use(express.json({ limit: '5mb' }));
-app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+app.use(express.json({ limit: REQUEST_BODY_LIMIT }));
+app.use(express.urlencoded({ extended: true, limit: REQUEST_BODY_LIMIT }));
 app.use(cookieParser());
 
 app.get('/', (_req: Request, res: Response) => {

@@ -1,15 +1,27 @@
 import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Order, Prisma } from '@prisma/client';
-import { Api, CHAT_OK, createFastApiStub, customer, prisma, resetDatabase, startApp } from './helpers';
+import {
+  Api,
+  bearerFor,
+  CHAT_OK,
+  createFastApiStub,
+  customer,
+  prisma,
+  RawRequest,
+  resetDatabase,
+  startApp,
+} from './helpers';
 
 let api: Api;
+let request: RawRequest;
 let close: () => Promise<void>;
 const stub = createFastApiStub();
 
 before(async () => {
   await stub.start();
-  ({ api, close } = await startApp());
+  // POST /chat dan nota publik diuji tanpa token, sama seperti pelanggan di widget chat.
+  ({ api, request, close } = await startApp({ asRole: null }));
 });
 beforeEach(async () => {
   await resetDatabase();
@@ -49,9 +61,13 @@ const lookupReply = (action: LookupAction) => ({
   server_action: { type: 'LOOKUP_ORDER', order_id: null, customer_name: null, complaint_summary: null, ...action },
 });
 
-const askStatus = (action: LookupAction, message = 'Kak, cek status cucian saya dong') => {
+const askStatus = (
+  action: LookupAction,
+  message = 'Kak, cek status cucian saya dong',
+  headers: Record<string, string> = {}
+) => {
   stub.setChatReply(lookupReply(action));
-  return api('POST', '/chat', { session_id: 'sess-lookup', message });
+  return request('POST', '/chat', { body: { session_id: 'sess-lookup', message }, headers });
 };
 
 const seedOrder = (n: number, overrides: Partial<Prisma.OrderCreateInput> = {}): Promise<Order> =>
@@ -199,6 +215,20 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
     );
     assertNoOtherOrders(r.json, target);
     assert.equal(JSON.stringify(r.json).includes(target.id), false);
+  });
+
+  test('a cashier session token does not widen the public lookup', async () => {
+    const staff = bearerFor('STAFF');
+    const byName = await askStatus({ customer_name: 'Pelanggan Demo' }, 'Cek cucian atas nama Pelanggan Demo', staff);
+    assert.equal(byName.status, 200);
+    assert.equal(byName.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
+    assertNoOtherOrders(byName.json);
+
+    const byCode = await askStatus({ order_id: 'JBL-20261208-001' }, 'Cek nota JBL-20261208-001', staff);
+    assert.equal(byCode.status, 200);
+    assert.equal(byCode.json.data.server_action_result.matched_by, 'ORDER_CODE');
+    assertNoOtherOrders(byCode.json, orders[0]);
+    assert.equal(JSON.stringify(byCode.json).includes(orders[0].id), false);
   });
 
   test('well-formed but unknown references report NOT_FOUND', async () => {

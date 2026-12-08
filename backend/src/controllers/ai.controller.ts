@@ -6,6 +6,7 @@
 import { Request, Response } from 'express';
 import aiDsClient from '../services/aiDsClient.service';
 import { PredictChurnRequest, WebsiteChatMessageInput } from '../types/aiDs.types';
+import requireUserId from '../utils/requestUser';
 import { success } from '../utils/response';
 
 export const normalizeChatMessages = (body: {
@@ -18,11 +19,10 @@ export const normalizeChatMessages = (body: {
 
 export const parseWhatsApp = async (req: Request, res: Response): Promise<void> => {
   const { raw_chat_text } = req.body as { raw_chat_text: string };
-  const requestedBy = req.user?.id ?? null;
 
   const aiResponse = await aiDsClient.parseWhatsAppChat({
     rawChatText: raw_chat_text,
-    requestedBy,
+    requestedBy: requireUserId(req),
   });
 
   success(res, {

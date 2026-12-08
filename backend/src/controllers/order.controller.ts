@@ -1,9 +1,10 @@
 import { Request, Response } from 'express';
 import * as orderService from '../services/order.service';
+import requireUserId from '../utils/requestUser';
 import { success } from '../utils/response';
 
 export const create = async (req: Request, res: Response): Promise<void> => {
-  const order = await orderService.createOrder(req.body as orderService.CreateOrderInput, req.user?.id ?? null);
+  const order = await orderService.createOrder(req.body as orderService.CreateOrderInput, requireUserId(req));
   success(res, {
     statusCode: 201,
     message: `Pesanan ${order.order_code} berhasil dibuat.`,

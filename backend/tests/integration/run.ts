@@ -70,6 +70,13 @@ const main = async (): Promise<void> => {
     BUSINESS_TIMEZONE: 'Asia/Jakarta',
     BUSINESS_NAME: 'JB Laundry',
     PUBLIC_WEB_URL: 'http://localhost:5173',
+    // Nilai khusus pengujian; atribut cookie dikunci agar asersi Set-Cookie tidak bergantung pada .env lokal.
+    CLIENT_ORIGIN: 'http://localhost:5173',
+    JWT_SECRET: 'integration-test-only-jwt-secret-do-not-use-elsewhere',
+    AUTH_COOKIE_NAME: 'jbl_session',
+    AUTH_COOKIE_SAMESITE: 'lax',
+    AUTH_COOKIE_SECURE: 'false',
+    AUTH_COOKIE_DOMAIN: '',
   };
 
   console.log(`[INFO] Database uji: ${new URL(databaseUrl).pathname.slice(1)} di ${new URL(databaseUrl).host}`);

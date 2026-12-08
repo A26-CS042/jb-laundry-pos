@@ -1,4 +1,5 @@
-// Diisi oleh middleware autentikasi (belum tersedia); sampai saat itu selalu undefined.
+// Diisi middleware `authenticate` (auth.middleware.ts) dengan peran terbaru dari database;
+// undefined pada rute publik.
 declare global {
   namespace Express {
     interface Request {

@@ -1,6 +1,6 @@
 import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Api, customer, prisma, resetDatabase, startApp } from './helpers';
+import { Api, customer, prisma, resetDatabase, startApp, TEST_USERS } from './helpers';
 
 let api: Api;
 let close: () => Promise<void>;
@@ -94,7 +94,7 @@ describe('POST /orders', () => {
     assert.equal(row.total_price, 35000);
     assert.equal(row.payment_status, 'UNPAID');
     assert.equal(row.pickup_address, 'Alamat Demo 1');
-    assert.equal(row.created_by, null);
+    assert.equal(row.created_by, TEST_USERS.OWNER.id);
   });
 
   test('computes totals for every clothing / laundry combination', async () => {

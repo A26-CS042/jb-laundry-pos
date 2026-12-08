@@ -5,8 +5,11 @@
 
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
+import bcrypt from 'bcryptjs';
+import { UserRole } from '@prisma/client';
 import app from '../../src/app';
 import prisma from '../../src/config/prisma';
+import { issueAccessToken, SESSION_TTL_SECONDS } from '../../src/services/auth.service';
 import { settings, tariffs } from '../../prisma/seed-data';
 
 export { prisma };
@@ -20,17 +23,45 @@ export interface ApiResponse {
 
 export type Api = (method: string, path: string, body?: unknown, rawBody?: string) => Promise<ApiResponse>;
 
-export const startApp = async (): Promise<{ api: Api; close: () => Promise<void> }> => {
+export interface RequestOptions {
+  body?: unknown;
+  rawBody?: string;
+  headers?: Record<string, string>;
+}
+
+/** Request tanpa header autentikasi bawaan, untuk menguji login, cookie, dan penolakan akses. */
+export type RawRequest = (method: string, path: string, options?: RequestOptions) => Promise<ApiResponse>;
+
+// ID tetap agar token yang dibuat sekali tetap berlaku setelah resetDatabase() membuat ulang akun.
+export const TEST_USERS = {
+  OWNER: { id: '00000000-0000-4000-8000-00000000a001', name: 'Pemilik Uji', email: 'pemilik.uji@example.com', role: 'OWNER' },
+  STAFF: { id: '00000000-0000-4000-8000-00000000b001', name: 'Kasir Uji', email: 'kasir.uji@example.com', role: 'STAFF' },
+} as const satisfies Record<UserRole, { id: string; name: string; email: string; role: UserRole }>;
+
+export const TEST_PASSWORD = 'kata-sandi-uji-123';
+const TEST_PASSWORD_HASH = bcrypt.hashSync(TEST_PASSWORD, 4);
+
+export const bearerFor = (role: UserRole): Record<string, string> => ({
+  Authorization: `Bearer ${issueAccessToken(TEST_USERS[role], SESSION_TTL_SECONDS).token}`,
+});
+
+/**
+ * `api` mengirim token Bearer akun OWNER uji secara bawaan (akses penuh) agar pengujian endpoint
+ * fokus pada logika bisnis; `asRole: null` untuk request anonim.
+ */
+export const startApp = async (
+  { asRole = 'OWNER' }: { asRole?: UserRole | null } = {}
+): Promise<{ api: Api; request: RawRequest; close: () => Promise<void> }> => {
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>((resolve) => server.once('listening', () => resolve()));
   const { port } = server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}/api/v1`;
 
-  const api: Api = async (method, path, body, rawBody) => {
+  const request: RawRequest = async (method, path, { body, rawBody, headers = {} } = {}) => {
     const started = Date.now();
     const res = await fetch(`${baseUrl}${path}`, {
       method,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...headers },
       body: rawBody ?? (body === undefined ? undefined : JSON.stringify(body)),
     });
     const text = await res.text();
@@ -43,13 +74,17 @@ export const startApp = async (): Promise<{ api: Api; close: () => Promise<void>
     return { status: res.status, json, headers: res.headers, elapsedMs: Date.now() - started };
   };
 
+  const api: Api = (method, path, body, rawBody) =>
+    request(method, path, { body, rawBody, headers: asRole ? bearerFor(asRole) : {} });
+
   return {
     api,
+    request,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };
 };
 
-/** Mengosongkan seluruh tabel lalu mengisi ulang tarif & pengaturan. Hanya untuk database *_test. */
+/** Mengosongkan seluruh tabel lalu mengisi ulang tarif, pengaturan, dan akun uji. Hanya untuk database *_test. */
 export const resetDatabase = async (): Promise<void> => {
   const [{ db }] = await prisma.$queryRaw<Array<{ db: string }>>`SELECT current_database() AS db`;
   if (!db.endsWith('_test')) {
@@ -60,6 +95,9 @@ export const resetDatabase = async (): Promise<void> => {
   );
   await prisma.service.createMany({ data: tariffs });
   await prisma.setting.createMany({ data: settings });
+  await prisma.user.createMany({
+    data: Object.values(TEST_USERS).map((user) => ({ ...user, password_hash: TEST_PASSWORD_HASH })),
+  });
 };
 
 export type StubMode = 'ok' | 'error' | 'slow';

@@ -11,6 +11,9 @@ interface LoginBody {
 }
 
 export const login = async (req: Request, res: Response): Promise<void> => {
+  // Fail-fast sebelum query DB/bcrypt agar tidak muncul oracle 401/403 vs 500 saat JWT_SECRET kosong.
+  authService.requireJwtSecret();
+
   const { email, password, remember_me } = req.body as LoginBody;
   const user = await authService.verifyCredentials(email, password);
 

@@ -5,11 +5,12 @@ import jwt from 'jsonwebtoken';
 import { resolveAuthCookieConfig, resolveJwtSecret } from '../src/config/env';
 import {
   authorize,
+  createCookieOriginGuard,
   extractAccessToken,
   isTrustedMutationOrigin,
   resolveRequestOrigin,
 } from '../src/middlewares/auth.middleware';
-import { issueAccessToken, verifyAccessToken } from '../src/services/auth.service';
+import { issueAccessToken, requireJwtSecret, verifyAccessToken } from '../src/services/auth.service';
 import AppError from '../src/utils/appError';
 
 const SECRET = 'unit-test-only-jwt-secret-0123456789abcdef';
@@ -101,8 +102,41 @@ test('verifyAccessToken rejects expired, tampered, foreign, unsigned and malform
 });
 
 test('a missing JWT_SECRET fails closed with 500 instead of issuing or accepting tokens', () => {
+  expectAppError(() => requireJwtSecret(null), 500, /JWT_SECRET/);
+  assert.equal(requireJwtSecret(SECRET), SECRET);
   expectAppError(() => issueAccessToken(USER, 60, null), 500, /JWT_SECRET/);
   expectAppError(() => verifyAccessToken('token-apa-saja', null), 500, /JWT_SECRET/);
+});
+
+const runCookieOriginGuard = (
+  cookies: Record<string, unknown> | undefined,
+  headers: Record<string, string | undefined> = {}
+): unknown => {
+  let forwarded: unknown = 'next tidak dipanggil';
+  const req = {
+    cookies,
+    get: (name: string) => headers[name.toLowerCase()],
+  } as unknown as Request;
+  createCookieOriginGuard(['http://localhost:5173'], 'jbl_session')(req, {} as Response, (err?: unknown) => {
+    forwarded = err;
+  });
+  return forwarded;
+};
+
+test('createCookieOriginGuard allows cookieless requests and enforces Origin/Referer when cookie is present', () => {
+  assert.equal(runCookieOriginGuard(undefined), undefined);
+  assert.equal(runCookieOriginGuard({}), undefined);
+  assert.equal(runCookieOriginGuard({ jbl_session: '' }), undefined);
+  assert.equal(runCookieOriginGuard({ jbl_session: 'expired-or-active' }, { origin: 'http://localhost:5173' }), undefined);
+  assert.equal(
+    runCookieOriginGuard({ jbl_session: 'expired-or-active' }, { referer: 'http://localhost:5173/kasir' }),
+    undefined
+  );
+
+  for (const headers of [{}, { origin: 'null' }, { origin: 'https://evil.example.com' }]) {
+    const err = runCookieOriginGuard({ jbl_session: 'expired-or-active' }, headers);
+    assert.ok(err instanceof AppError && err.statusCode === 403, JSON.stringify(headers));
+  }
 });
 
 const runAuthorize = (roles: Parameters<typeof authorize>, user?: Request['user']): unknown => {

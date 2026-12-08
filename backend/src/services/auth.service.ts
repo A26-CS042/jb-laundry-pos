@@ -32,7 +32,7 @@ export interface IssuedAccessToken {
 
 const INVALID_CREDENTIALS = 'Email atau kata sandi salah.';
 
-const requireJwtSecret = (secret: string | null): string => {
+export const requireJwtSecret = (secret: string | null = JWT_SECRET): string => {
   if (!secret) {
     throw new AppError(500, 'Konfigurasi autentikasi server belum lengkap (JWT_SECRET). Hubungi admin sistem.');
   }
@@ -83,18 +83,13 @@ export const verifyAccessToken = (token: string, secret: string | null = JWT_SEC
   return { sub: payload.sub, role: payload.role };
 };
 
-let dummyHash: Promise<string> | null = null;
-
-// Email yang tidak terdaftar tetap menjalani bcrypt.compare agar waktu respons tidak membocorkan
-// email mana yang punya akun.
-const getDummyHash = (): Promise<string> => {
-  dummyHash ??= bcrypt.hash('jb-laundry-dummy-password', 10);
-  return dummyHash;
-};
+// Hash bcrypt dummy statis (cost 10) agar email tak terdaftar tetap menjalani bcrypt.compare
+// tanpa beban hash tambahan saat cold start serverless.
+const DUMMY_PASSWORD_HASH = '$2b$10$qDvEfWN49CWa.k/UVXFY5ORKOF3Lot2ijE62dKopYRbeTz0vvtMK2';
 
 export const verifyCredentials = async (email: string, password: string): Promise<AuthUser> => {
   const user = await prisma.user.findUnique({ where: { email } });
-  const passwordMatches = await bcrypt.compare(password, user?.password_hash ?? (await getDummyHash()));
+  const passwordMatches = await bcrypt.compare(password, user?.password_hash ?? DUMMY_PASSWORD_HASH);
 
   if (!user || !passwordMatches) {
     throw new AppError(401, INVALID_CREDENTIALS);

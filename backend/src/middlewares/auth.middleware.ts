@@ -14,6 +14,7 @@ export type TokenSource = 'cookie' | 'bearer';
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const ROLE_LABELS: Record<UserRole, string> = { OWNER: 'pemilik usaha', STAFF: 'kasir' };
 const LOGIN_REQUIRED = 'Autentikasi diperlukan. Silakan login terlebih dahulu.';
+const UNTRUSTED_ORIGIN = 'Permintaan ditolak karena asal (Origin) request tidak diizinkan.';
 
 /** Cookie HttpOnly diutamakan; header `Authorization: Bearer` untuk klien non-browser. */
 export const extractAccessToken = (
@@ -50,6 +51,26 @@ export const resolveRequestOrigin = (origin: string | undefined, referer: string
 export const isTrustedMutationOrigin = (origin: string | null, allowedOrigins: string[]): boolean =>
   Boolean(origin) && isOriginAllowed(origin as string, allowedOrigins.filter((pattern) => pattern !== '*'));
 
+/**
+ * Proteksi CSRF untuk endpoint publik berbasis cookie (mis. POST /auth/logout):
+ * bila cookie sesi ikut terkirim, Origin/Referer wajib terdaftar di CLIENT_ORIGINS.
+ * Request tanpa cookie (klien non-browser/Bearer) tetap diizinkan.
+ */
+export const createCookieOriginGuard =
+  (allowedOrigins: string[] = CLIENT_ORIGINS, cookieName: string = AUTH_COOKIE.name): RequestHandler =>
+  (req, _res, next) => {
+    const cookieValue = req.cookies?.[cookieName];
+    if (typeof cookieValue === 'string' && cookieValue.trim()) {
+      if (!isTrustedMutationOrigin(resolveRequestOrigin(req.get('origin'), req.get('referer')), allowedOrigins)) {
+        next(new AppError(403, UNTRUSTED_ORIGIN));
+        return;
+      }
+    }
+    next();
+  };
+
+export const requireTrustedOriginIfCookiePresent: RequestHandler = createCookieOriginGuard();
+
 export const authenticate: RequestHandler = asyncHandler(async (req, _res, next) => {
   const extracted = extractAccessToken(req.cookies?.[AUTH_COOKIE.name], req.get('authorization'));
   if (!extracted) {
@@ -61,7 +82,7 @@ export const authenticate: RequestHandler = asyncHandler(async (req, _res, next)
     MUTATING_METHODS.has(req.method) &&
     !isTrustedMutationOrigin(resolveRequestOrigin(req.get('origin'), req.get('referer')), CLIENT_ORIGINS)
   ) {
-    throw new AppError(403, 'Permintaan ditolak karena asal (Origin) request tidak diizinkan.');
+    throw new AppError(403, UNTRUSTED_ORIGIN);
   }
 
   const claims = verifyAccessToken(extracted.token);

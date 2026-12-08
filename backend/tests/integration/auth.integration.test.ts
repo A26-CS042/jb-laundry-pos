@@ -319,7 +319,9 @@ describe('CSRF origin check for cookie sessions', () => {
 
 describe('POST /auth/logout', () => {
   test('clears the session cookie with the same attributes it was set with', async () => {
-    const r = await request('POST', '/auth/logout', { headers: { Cookie: await loginCookie('OWNER') } });
+    const r = await request('POST', '/auth/logout', {
+      headers: { Cookie: await loginCookie('OWNER'), Origin: ORIGIN },
+    });
     assert.equal(r.status, 200);
     const cleared = sessionSetCookie(r) ?? '';
     assert.match(cleared, new RegExp(`^${COOKIE_NAME}=;`));
@@ -327,5 +329,25 @@ describe('POST /auth/logout', () => {
     assert.match(cleared, /; Path=\//);
     assert.match(cleared, /; HttpOnly/i);
     assert.match(cleared, /; SameSite=Lax/i);
+  });
+
+  test('rejects cookie-bearing logout with untrusted, null, or missing Origin', async () => {
+    const cookie = await loginCookie('OWNER');
+    for (const headers of [{ Origin: 'https://evil.example.com' }, { Origin: 'null' }, {}]) {
+      const r = await request('POST', '/auth/logout', { headers: { Cookie: cookie, ...headers } });
+      assert.equal(r.status, 403, JSON.stringify(headers));
+      assert.equal(sessionSetCookie(r), undefined);
+    }
+  });
+
+  test('still clears an expired or malformed cookie when Origin is trusted', async () => {
+    const expired = issueAccessToken(TEST_USERS.OWNER, -60).token;
+    for (const token of [expired, 'bukan-token-valid']) {
+      const r = await request('POST', '/auth/logout', {
+        headers: { Cookie: `${COOKIE_NAME}=${token}`, Origin: ORIGIN },
+      });
+      assert.equal(r.status, 200);
+      assert.match(sessionSetCookie(r) ?? '', new RegExp(`^${COOKIE_NAME}=;`));
+    }
   });
 });

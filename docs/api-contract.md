@@ -101,7 +101,7 @@ Penolakan: `401` "Email atau kata sandi salah." (sama untuk email yang tidak ter
 
 #### `POST /auth/logout` (publik)
 
-Menghapus cookie sesi dengan atribut yang sama seperti saat login. Token bersifat stateless: salinan token yang sudah dipegang klien tetap berlaku sampai `expires_at`.
+Menghapus cookie sesi dengan atribut yang sama seperti saat login. Jika cookie sesi ikut terkirim, header `Origin` (atau `Referer`) tetap wajib terdaftar di `CLIENT_ORIGIN` (`403` jika tidak) untuk mencegah logout CSRF lintas situs, sedangkan request tanpa cookie tetap berjalan normal. Token bersifat stateless: salinan token yang sudah dipegang klien tetap berlaku sampai `expires_at`.
 
 #### `GET /auth/me`
 

@@ -12,6 +12,18 @@ import {
   WebsiteChatMessageInput,
   WhatsAppIntent,
 } from '../types/aiDs.types';
+import { extractOrderCodeFromText } from '../utils/orderCode';
+
+const EMBEDDED_UUID_RE = /(?<![0-9a-fA-F])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-fA-F])/i;
+
+/** Mengekstrak UUID order atau kode nota utuh dari pesan pelanggan untuk fallback lokal. */
+export const extractOrderReferenceFromText = (rawText: string): string | null => {
+  const uuidMatch = EMBEDDED_UUID_RE.exec(rawText);
+  if (uuidMatch) {
+    return uuidMatch[1].toLowerCase();
+  }
+  return extractOrderCodeFromText(rawText);
+};
 
 const LAUNDRY_KEYWORDS_RE =
   /laundry|londri|cuci|setrika|gosok|jemput|antar|pos|totebag|sprei|bed\s*cover|bedcover|sepatu|jas|kemeja|kaos|celana|handuk|kg|kilo|reguler|express|ekspres|kilat|nota|pesanan|order|komplain|keluhan|rusak|noda|harga|tarif/;
@@ -21,7 +33,7 @@ export const detectLocalIntent = (rawText: string): WhatsAppIntent => {
   if (/komplain|keluh|rusak|luntur|hilang|kecewa|bau|sobek/.test(lower)) {
     return 'KELUHAN';
   }
-  if (/status|sudah selesai|udah jadi|kapan selesai|jadi belum|lacak/.test(lower)) {
+  if (/status|sudah selesai|udah jadi|kapan selesai|jadi belum|lacak/.test(lower) || extractOrderReferenceFromText(rawText) !== null) {
     return 'TANYA_STATUS';
   }
   if (/harga|tarif|berapa|biaya|daftar layanan|bisa cuci/.test(lower)) {
@@ -190,8 +202,11 @@ export const buildChatFallback = (
     });
     quickReplies = ['Tanya daftar tarif', 'Lacak cucian'];
   } else if (intent === 'TANYA_STATUS') {
-    text = 'Untuk mengecek status cucian, silakan buka halaman Nota Digital (/nota) atau masukkan kode nota Anda.';
-    serverAction = { type: 'LOOKUP_ORDER' };
+    const orderRef = extractOrderReferenceFromText(lastText);
+    text = orderRef
+      ? 'Layanan asisten AI sedang sibuk. Berikut hasil pengecekan status pesanan berdasarkan referensi yang Anda kirim.'
+      : 'Untuk mengecek status cucian, silakan buka halaman Nota Digital (/nota) atau masukkan kode nota Anda.';
+    serverAction = orderRef ? { type: 'LOOKUP_ORDER', order_id: orderRef } : { type: 'LOOKUP_ORDER' };
     quickReplies = ['Buka Form Pick-Up', 'Daftar Tarif'];
   } else if (intent === 'KELUHAN') {
     text =

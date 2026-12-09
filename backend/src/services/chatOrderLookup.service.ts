@@ -52,7 +52,7 @@ export type ChatOrderRow = Prisma.OrderGetPayload<{ select: typeof CHAT_ORDER_SE
 export type ChatOrderFinder = (where: Prisma.OrderWhereUniqueInput) => Promise<ChatOrderRow | null>;
 
 export const resolveOrderReference = (action: WebsiteChatServerAction): ChatOrderReference => {
-  const ref = action.order_id?.trim() ?? '';
+  const ref = typeof action.order_id === 'string' ? action.order_id.trim() : '';
   if (!ref) {
     return { kind: 'MISSING' };
   }

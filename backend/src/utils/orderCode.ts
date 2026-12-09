@@ -23,12 +23,28 @@ export const nextOrderCode = (prefix: string, lastCode: string | null): string =
   return `${prefix}${String(nextSeq).padStart(3, '0')}`;
 };
 
-// Pelanggan bisa mengetik "#JBL-20261127-001", huruf kecil, atau spasi sebagai pemisah. Selain itu
-// kode wajib utuh, sehingga potongan kode atau wildcard tidak pernah dicocokkan ke pesanan.
-const ORDER_CODE_INPUT_RE = new RegExp(`^#?\\s*${ORDER_CODE_PREFIX}[-\\s](\\d{8})[-\\s](\\d{3,6})$`, 'i');
+// Pelanggan bisa mengetik "#JBL-20261127-001", huruf kecil, spasi ganda, atau spasi di sekitar tanda hubung.
+// Kode tetap wajib utuh sehingga potongan kode atau wildcard tidak pernah dicocokkan ke pesanan.
+const ORDER_CODE_SEP_RE = '(?:\\s*-\\s*|\\s+)';
+const ORDER_CODE_INPUT_RE = new RegExp(
+  `^#?\\s*${ORDER_CODE_PREFIX}${ORDER_CODE_SEP_RE}(\\d{8})${ORDER_CODE_SEP_RE}(\\d{3,6})$`,
+  'i'
+);
 
 /** Menormalkan kode nota ketikan pelanggan ke bentuk baku, contoh "#jbl-20261127-001" -> "JBL-20261127-001". */
 export const normalizeOrderCode = (input: string): string | null => {
   const match = ORDER_CODE_INPUT_RE.exec(input.trim());
+  return match ? `${ORDER_CODE_PREFIX}-${match[1]}-${match[2]}` : null;
+};
+
+const ORDER_CODE_INLINE_SEP_RE = '(?:[ \\t]*-[ \\t]*|[ \\t]+)';
+const ORDER_CODE_EMBEDDED_RE = new RegExp(
+  `(?<![A-Za-z0-9_#])#?[ \\t]*${ORDER_CODE_PREFIX}${ORDER_CODE_INLINE_SEP_RE}(\\d{8})${ORDER_CODE_INLINE_SEP_RE}(\\d{3,6})(?![A-Za-z0-9_%])`,
+  'i'
+);
+
+/** Mengekstrak kode nota utuh pertama dari teks bebas (untuk fallback lokal saat FastAPI offline). */
+export const extractOrderCodeFromText = (text: string): string | null => {
+  const match = ORDER_CODE_EMBEDDED_RE.exec(text);
   return match ? `${ORDER_CODE_PREFIX}-${match[1]}-${match[2]}` : null;
 };

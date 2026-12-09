@@ -48,6 +48,25 @@ test('resolveOrderReference only accepts an order UUID or a full order code', ()
   assert.deepEqual(resolveOrderReference(lookup({ order_id: 'Pelanggan Demo 3' })), { kind: 'INVALID' });
 });
 
+test('non-string order_id from upstream never throws and returns ORDER_REFERENCE_REQUIRED', async () => {
+  const { calls, finder } = recordingFinder();
+  const nonStrings: unknown[] = [12345, 0, true, { code: 'JBL-20261208-003' }, ['JBL-20261208-003']];
+  for (const badOrderId of nonStrings) {
+    const action = { type: 'LOOKUP_ORDER', order_id: badOrderId } as unknown as WebsiteChatServerAction;
+    assert.deepEqual(resolveOrderReference(action), { kind: 'MISSING' });
+    const { result, linkedOrderId } = await lookupOrderForChat(action, finder);
+    assert.deepEqual(result, {
+      type: 'LOOKUP_ORDER',
+      found: false,
+      matched_by: null,
+      reason: 'ORDER_REFERENCE_REQUIRED',
+      orders: [],
+    });
+    assert.equal(linkedOrderId, null);
+  }
+  assert.equal(calls.length, 0);
+});
+
 test('partial customer name never reaches the database nor returns order data', async () => {
   const { calls, finder } = recordingFinder();
   for (const customer_name of ['Demo', 'a', '%', 'Pelanggan Demo 3']) {

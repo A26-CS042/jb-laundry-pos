@@ -241,17 +241,90 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
     }
   });
 
-  test('local fallback while FastAPI is offline asks for an order reference instead of searching names', async () => {
+  test('non-string order_id from upstream returns ORDER_REFERENCE_REQUIRED without 500', async () => {
+    for (const badOrderId of [12345, { code: 'JBL-20261208-001' }]) {
+      const r = await askStatus({ order_id: badOrderId as unknown as string });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.data.server_action_result.found, false);
+      assert.equal(r.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
+      assertNoOtherOrders(r.json);
+    }
+  });
+
+  test('local fallback while FastAPI is offline resolves exact order code or UUID and rejects names/partials', async () => {
     await stub.stop();
     try {
-      const r = await api('POST', '/chat', {
+      const byName = await api('POST', '/chat', {
         session_id: 'sess-lookup',
         message: 'Kak, cek status cucian atas nama Demo',
       });
-      assert.equal(r.status, 200);
-      assert.equal(r.json.meta.is_fallback, true);
-      assert.equal(r.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
-      assertNoOtherOrders(r.json);
+      assert.equal(byName.status, 200);
+      assert.equal(byName.json.meta.is_fallback, true);
+      assert.equal(byName.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
+      assertNoOtherOrders(byName.json);
+
+      const byPartial = await api('POST', '/chat', {
+        session_id: 'sess-lookup',
+        message: 'Cek status JBL-20261208',
+      });
+      assert.equal(byPartial.status, 200);
+      assert.equal(byPartial.json.meta.is_fallback, true);
+      assert.equal(byPartial.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
+      assertNoOtherOrders(byPartial.json);
+
+      const targetByCode = orders[1];
+      const byCode = await api('POST', '/chat', {
+        session_id: 'sess-lookup',
+        message: 'Kak, cek status cucian JBL - 20261208 - 002 dong',
+      });
+      assert.equal(byCode.status, 200);
+      assert.equal(byCode.json.meta.is_fallback, true);
+      assert.deepEqual(byCode.json.data.server_action_result, {
+        type: 'LOOKUP_ORDER',
+        found: true,
+        matched_by: 'ORDER_CODE',
+        reason: null,
+        orders: [
+          {
+            order_code: 'JBL-20261208-002',
+            order_status: 'READY',
+            payment_status: 'PAID',
+            created_at: '2026-12-08T02:00:00.000Z',
+          },
+        ],
+      });
+      assertNoOtherOrders(byCode.json, targetByCode);
+      const serializedByCode = JSON.stringify(byCode.json);
+      for (const secret of [targetByCode.id, '/nota/', targetByCode.customer_name, 'total_price']) {
+        assert.equal(serializedByCode.includes(secret), false, `${secret} bocor di fallback`);
+      }
+
+      const targetByUuid = orders[2];
+      const byUuid = await api('POST', '/chat', {
+        session_id: 'sess-lookup',
+        message: `Lacak pesanan ${targetByUuid.id.toUpperCase()}`,
+      });
+      assert.equal(byUuid.status, 200);
+      assert.equal(byUuid.json.meta.is_fallback, true);
+      assert.deepEqual(byUuid.json.data.server_action_result, {
+        type: 'LOOKUP_ORDER',
+        found: true,
+        matched_by: 'ORDER_ID',
+        reason: null,
+        orders: [
+          {
+            id: targetByUuid.id,
+            order_code: 'JBL-20261208-003',
+            order_status: 'PROCESSING',
+            payment_status: 'UNPAID',
+            created_at: '2026-12-08T03:00:00.000Z',
+            customer_name: 'Pelanggan Demo 3',
+            total_price: 21000,
+            receipt_url: `http://localhost:5173/nota/${targetByUuid.id}`,
+          },
+        ],
+      });
+      assertNoOtherOrders(byUuid.json, targetByUuid);
     } finally {
       await stub.start();
     }

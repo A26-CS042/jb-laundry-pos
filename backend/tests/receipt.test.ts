@@ -30,10 +30,12 @@ const order = (overrides: Partial<Order> = {}): Order => ({
   satuan_price: 0,
   total_price: 35000,
   estimated_completion_at: null,
+  estimate_source: null,
   raw_whatsapp_text: 'chat mentah demo',
   ai_intent_result: 'PEMESANAN',
   ai_extracted_metadata: null,
   order_status: 'RECEIVED',
+  status_reason: null,
   payment_status: 'UNPAID',
   notes: 'catatan internal demo',
   created_by: null,
@@ -77,6 +79,19 @@ test('estimateCompletion prefers the DS prediction, then the SLA', () => {
   const predicted = new Date('2026-11-28T08:00:00Z');
   assert.deepEqual(estimateCompletion(order({ estimated_completion_at: predicted }), info), { at: predicted, source: 'MODEL' });
   assert.deepEqual(estimateCompletion(order(), info), { at: new Date('2026-11-30T03:00:00Z'), source: 'SLA' });
+});
+
+test('estimateCompletion keeps the stored SLA snapshot even after the tariff SLA changes', () => {
+  const snapshot = new Date('2026-11-30T03:00:00Z');
+  const fasterSla: ReceiptServiceInfo = { ...info, laundry: { name: 'Cuci Komplit Reguler', default_duration_hours: 24 } };
+  assert.deepEqual(estimateCompletion(order({ estimated_completion_at: snapshot, estimate_source: 'SLA' }), fasterSla), {
+    at: snapshot,
+    source: 'SLA',
+  });
+  assert.deepEqual(estimateCompletion(order({ estimated_completion_at: snapshot, estimate_source: 'MODEL' }), info), {
+    at: snapshot,
+    source: 'MODEL',
+  });
 });
 
 test('estimateCompletion for KHUSUS follows the ironing variant SLA', () => {
@@ -166,6 +181,47 @@ test('WhatsApp text variants for KHUSUS, SATUAN and payment states', () => {
   );
   assert.ok(satuan.includes('Layanan: Cucian satuan (Cuci Komplit Reguler)'));
   assert.ok(satuan.includes('Pembayaran: Dibayar Rp10.000 (Tunai), sisa Rp25.000'));
+});
+
+test('WhatsApp text for a RECEIVED order is unchanged by the status lifecycle', () => {
+  const text = buildWhatsAppText(buildReceipt({ ...order(), transactions: [] }, info, BASE_URL, 'JB Laundry'));
+  assert.equal(
+    text,
+    [
+      'Halo Kak Pelanggan Demo 1,',
+      'terima kasih sudah mempercayakan cucian ke JB Laundry.',
+      '',
+      'No. Nota: JBL-20261127-001',
+      'Layanan: Cuci Komplit Reguler (3,5 kg)',
+      'Tambahan: Treatment Noda / Khusus',
+      'Total: Rp35.000',
+      'Pembayaran: Belum dibayar',
+      'Estimasi selesai: Senin, 30 November 2026 pukul 10.00 WIB',
+      '',
+      `Nota digital: ${BASE_URL}/nota/6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f`,
+    ].join('\n')
+  );
+});
+
+test('WhatsApp text shows the status and drops the estimate once the laundry is ready', () => {
+  const textFor = (overrides: Partial<Order>): string =>
+    buildWhatsAppText(buildReceipt({ ...order(overrides), transactions: [] }, info, BASE_URL));
+
+  const processing = textFor({ order_status: 'PROCESSING' });
+  assert.ok(processing.includes('Status pesanan: Sedang diproses'));
+  assert.ok(processing.includes('Estimasi selesai: Senin, 30 November 2026 pukul 10.00 WIB'));
+
+  const expected: Array<[Partial<Order>, string]> = [
+    [{ order_status: 'READY', order_source: 'WHATSAPP' }, 'Status pesanan: Siap diantar'],
+    [{ order_status: 'READY', order_source: 'WALK_IN' }, 'Status pesanan: Siap diambil'],
+    [{ order_status: 'COMPLETED' }, 'Status pesanan: Selesai'],
+    [{ order_status: 'CANCELLED' }, 'Status pesanan: Dibatalkan'],
+  ];
+  for (const [overrides, line] of expected) {
+    const text = textFor(overrides);
+    assert.ok(text.includes(line), `${JSON.stringify(overrides)} should include "${line}"`);
+    assert.ok(!text.includes('Estimasi selesai'), `${JSON.stringify(overrides)} should not show an estimate`);
+  }
 });
 
 test('control characters in the customer name cannot break the message', () => {

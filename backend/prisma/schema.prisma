@@ -81,6 +81,13 @@ enum PaymentMethod {
   BCA_TRANSFER
 }
 
+/// Asal nilai orders.estimated_completion_at: SLA = snapshot SLA tarif saat order
+/// dibuat, MODEL = prediksi Turnaround Time dari model DS.
+enum EstimateSource {
+  SLA
+  MODEL
+}
+
 // -------------------------------------------------------------
 // MODELS
 // -------------------------------------------------------------
@@ -137,7 +144,7 @@ model Order {
   id             String      @id @default(uuid())
   order_code     String      @unique @db.VarChar(30) // Contoh: JBL-20261127-001
   customer_name  String      @db.VarChar(100)
-  customer_phone String      @db.VarChar(25) // Digunakan untuk nota digital via wa.me/
+  customer_phone String      @db.VarChar(25) // Format lokal kanonik 08xx; diubah ke 62xx saat membuat tautan wa.me/
   pickup_address String?     @db.Text
   order_source   OrderSource @default(WALK_IN)
 
@@ -154,8 +161,11 @@ model Order {
   satuan_price    Int @default(0) // Nominal manual kasir untuk SATUAN / BIASA_SATUAN
   total_price     Int
 
-  // Integrasi Hasil Model Data Science (Turnaround Time Prediction)
+  // Snapshot SLA saat order dibuat (estimate_source = SLA) agar nota lama tidak
+  // ikut berubah ketika SLA tarif diedit; nanti bisa ditimpa prediksi DS (MODEL).
+  // Order lama yang terisi tanpa estimate_source dianggap MODEL.
   estimated_completion_at DateTime?
+  estimate_source         EstimateSource?
 
   // Integrasi Hasil Gen AI Service (WhatsApp Parser NER & Intent)
   raw_whatsapp_text     String? @db.Text
@@ -163,6 +173,8 @@ model Order {
   ai_extracted_metadata Json?
 
   order_status   OrderStatus   @default(RECEIVED)
+  // Alasan perubahan status terakhir (mis. alasan pembatalan); null bila transisi terakhir tanpa alasan.
+  status_reason  String?       @db.VarChar(255)
   payment_status PaymentStatus @default(UNPAID)
   notes          String?       @db.Text
 
@@ -177,6 +189,9 @@ model Order {
   ai_logs      AiParsingLog[]
 
   @@index([created_at])
+  @@index([order_status, created_at])
+  @@index([payment_status, created_at])
+  @@index([customer_phone])
   @@map("orders")
 }
 

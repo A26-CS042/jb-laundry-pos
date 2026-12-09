@@ -1,7 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { calculateOrderPrice, roundKiloanPrice, RoundingRule, TariffTable } from '../src/services/pricing.service';
+import {
+  calculateOrderPrice,
+  resolveSlaHours,
+  roundKiloanPrice,
+  RoundingRule,
+  TariffTable,
+} from '../src/services/pricing.service';
 import AppError from '../src/utils/appError';
+
+test('resolveSlaHours uses the ironing variant for KHUSUS and the laundry type otherwise', () => {
+  assert.equal(resolveSlaHours('REGULER', { default_duration_hours: 72 }, { default_duration_hours: 6 }), 72);
+  assert.equal(resolveSlaHours('KHUSUS', { default_duration_hours: 72 }, { default_duration_hours: 24 }), 24);
+  assert.equal(resolveSlaHours('KHUSUS', { default_duration_hours: 72 }, { default_duration_hours: null }), null);
+  assert.equal(resolveSlaHours('EXPRESS', undefined, undefined), null);
+  assert.equal(resolveSlaHours('KILAT', { default_duration_hours: 0 }, undefined), null);
+});
 
 // Tarif uji mengikuti Project Hub (26 Nov 2026); di runtime nilai ini berasal dari tabel services.
 const tariffs: TariffTable = {

@@ -22,6 +22,7 @@ export interface RoundingRule {
 export interface TariffEntry {
   pricing_unit: PricingUnit;
   price: number;
+  default_duration_hours?: number | null;
 }
 
 export interface TariffTable {
@@ -50,6 +51,17 @@ export const IRONING_SERVICES: ReadonlySet<AdditionalService> = new Set<Addition
   'SETRIKA_EXPRESS',
   'SETRIKA_KILAT',
 ]);
+
+type SlaSource = { default_duration_hours?: number | null } | undefined;
+
+/**
+ * SLA standar (jam) sebuah pesanan. KHUSUS (setrika saja) mengikuti varian setrika
+ * yang dipilih; jenis laundry lain mengikuti SLA jenis laundry-nya.
+ */
+export const resolveSlaHours = (laundryType: LaundryType, laundry: SlaSource, additional: SlaSource): number | null => {
+  const hours = laundryType === 'KHUSUS' ? additional?.default_duration_hours : laundry?.default_duration_hours;
+  return hours && hours > 0 ? hours : null;
+};
 
 /**
  * Hitung dalam satuan seperseratus kg agar 2,35 kg x Rp7.000 tidak terkena

@@ -22,9 +22,9 @@ Gagal:
 | --- | --- |
 | `400` | Payload/query/param gagal validasi Joi |
 | `401` | Belum login, token tidak valid/kedaluwarsa, atau akun sudah dinonaktifkan |
-| `403` | Peran tidak berhak (misal `STAFF` membuka dasbor), login ke akun nonaktif, atau `Origin` request bercookie tidak terdaftar |
+| `403` | Peran tidak berhak (misal `STAFF` membuka dasbor atau memakai `allow_unpaid_completion`), login ke akun nonaktif, atau `Origin` request bercookie tidak terdaftar |
 | `404` | Pesanan tidak ditemukan |
-| `409` | Pesanan sudah lunas / dibatalkan, atau bentrok dengan kasir lain (coba lagi) |
+| `409` | Pesanan sudah lunas / dibatalkan, perubahan status bertentangan dengan status atau pembayaran saat ini, atau bentrok dengan kasir lain (coba lagi) |
 | `413` | Ukuran payload request melebihi batas maksimum (`256kb`) |
 | `422` | Lolos Joi tetapi melanggar aturan bisnis (tarif tidak aktif, nominal melebihi sisa tagihan, biaya kiloan Rp0) |
 | `429` | Terlalu banyak permintaan (rate limit terlampaui; lihat header `Retry-After`) |
@@ -39,9 +39,10 @@ Gagal:
 | `laundry_type` | `REGULER`, `EXPRESS`, `KILAT`, `KHUSUS` |
 | `additional_service` | `TIDAK_ADA`, `SETRIKA`, `SETRIKA_EXPRESS`, `SETRIKA_KILAT`, `TREATMENT`, `LAINNYA` |
 | `order_source` | `WALK_IN`, `WHATSAPP` |
-| `order_status` | `RECEIVED`, `PROCESSING`, `READY`, `COMPLETED`, `CANCELLED` |
+| `order_status` | `RECEIVED`, `PROCESSING`, `READY`, `COMPLETED`, `CANCELLED` (transisi: lihat `PATCH /orders/:id/status`) |
 | `payment_status` | `UNPAID`, `PAID` |
 | `payment_method` | `CASH`, `QRIS`, `BCA_TRANSFER` |
+| `estimate_source` | `SLA`, `MODEL`, atau `null` (order tanpa estimasi tersimpan) |
 
 ## 3. Rumus tagihan (dihitung di backend)
 
@@ -67,7 +68,7 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 | Akses | Endpoint |
 | --- | --- |
 | Publik | `GET /health`, `GET /services`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
-| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp` |
+| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp` |
 | Pemilik (`OWNER`) | `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn` |
 
 Tanpa token `401`, peran tidak sesuai `403`. Autentikasi dicek sebelum validasi Joi, jadi request anonim tidak menerima detail validasi.
@@ -133,7 +134,7 @@ Katalog tarif aktif dan aturan pembulatan.
 | Field | Tipe | Aturan |
 | --- | --- | --- |
 | `customer_name` | string | wajib, 2–100 karakter |
-| `customer_phone` | string | wajib, `08…` / `62…` / `+62…` |
+| `customer_phone` | string | wajib, `08…` / `62…` / `+62…`; disimpan dalam format `08…` |
 | `pickup_address` | string \| null | opsional, maks 255 |
 | `order_source` | enum | default `WALK_IN` |
 | `clothing_type` | enum | wajib |
@@ -166,6 +167,8 @@ Respons `201`:
   "data": {
     "id": "uuid",
     "order_code": "JBL-20261127-001",
+    "customer_name": "Pelanggan Demo 1",
+    "customer_phone": "081200000001",
     "clothing_type": "BIASA",
     "laundry_type": "REGULER",
     "additional_service": "TREATMENT",
@@ -175,11 +178,14 @@ Respons `201`:
     "additional_fee": 10000,
     "satuan_price": 0,
     "total_price": 35000,
+    "estimated_completion_at": "2026-11-30T03:00:00.000Z",
+    "estimate_source": "SLA",
     "order_status": "RECEIVED",
+    "status_reason": null,
     "payment_status": "UNPAID",
     "amount_paid": 0,
     "amount_due": 35000,
-    "created_by": null,
+    "created_by": "uuid",
     "created_at": "2026-11-27T03:00:00.000Z"
   }
 }
@@ -187,9 +193,21 @@ Respons `201`:
 
 `price_per_kg`, `kiloan_subtotal`, `additional_fee`, dan `satuan_price` adalah snapshot saat order dibuat; perubahan tarif berikutnya tidak mengubah nota lama. `order_code` berurutan per tanggal WIB.
 
+`estimated_completion_at` juga di-snapshot saat order dibuat dari SLA tarif (`default_duration_hours`; `KHUSUS` memakai SLA varian setrika) dengan `estimate_source = "SLA"`, jadi SLA yang diedit kemudian tidak menggeser estimasi nota lama. Bila tarif belum punya SLA, keduanya `null`. `customer_phone` selalu disimpan dalam format `08…` (`+62812…`, `62812…`, dan `0062812…` menjadi `0812…`).
+
 ### `GET /orders`
 
-Query: `page` (default 1), `limit` (default 20, maks 100), `order_status`, `payment_status`. Urut terbaru dulu. Saat kosong: `data: []`, `meta.total: 0`.
+| Query | Aturan |
+| --- | --- |
+| `page` | default 1 |
+| `limit` | default 20, maks 100 |
+| `order_status`, `payment_status`, `order_source` | enum, opsional |
+| `q` | opsional, maks 100 karakter. Dicari di `order_code` (kode utuh boleh diawali `#`, huruf kecil, atau berspasi; potongan kode juga cocok), `customer_name` (sebagian, tidak peka huruf besar/kecil), dan `customer_phone` (minimal 4 digit; ketikan `62…`/`+62…` ikut dicocokkan ke format `08…`) |
+| `from`, `to` | opsional, `YYYY-MM-DD` WIB berdasarkan tanggal order dibuat. Maks 366 hari; `to` sebelum `from` ditolak `400`. Hanya `to` → `from` = 30 hari sebelumnya; hanya `from` → `to` = hari ini |
+| `sort_by` | `created_at` (default), `estimated_completion_at` (order tanpa estimasi selalu di akhir), `total_price` |
+| `sort_order` | `desc` (default) atau `asc` |
+
+Tanpa `q`/`from`/`to`/`sort_*`, perilakunya sama seperti sebelumnya (terbaru dulu). `meta` selalu `{ page, limit, total, total_pages }`. Saat kosong: `data: []`, `meta.total: 0`. Tanda `#` di query string wajib di-encode (`%23`); `params` Axios melakukannya otomatis.
 
 ```json
 { "status": "success", "data": [ { "…": "ringkasan order + amount_paid + amount_due" } ], "meta": { "page": 1, "limit": 20, "total": 0, "total_pages": 0 } }
@@ -198,6 +216,58 @@ Query: `page` (default 1), `limit` (default 20, maks 100), `order_status`, `paym
 ### `GET /orders/:id`
 
 `:id` = UUID order. Mengembalikan field yang sama dengan `POST /orders` ditambah `transactions` (urut `paid_at`). `404` bila tidak ada.
+
+### `PATCH /orders/:id/status`
+
+Mengubah status pesanan dari layar kasir (`STAFF` & `OWNER`).
+
+| Field | Tipe | Aturan |
+| --- | --- | --- |
+| `order_status` | enum | wajib, status tujuan |
+| `allow_unpaid_completion` | boolean | opsional, default `false`; hanya `OWNER` yang boleh memakainya untuk menyelesaikan pesanan belum lunas |
+| `reason` | string \| null | opsional, maks 255; disimpan (di-trim) di `status_reason` |
+
+| Dari | Boleh ke |
+| --- | --- |
+| `RECEIVED` | `PROCESSING`, `READY`, `CANCELLED` |
+| `PROCESSING` | `RECEIVED`, `READY`, `COMPLETED`, `CANCELLED` |
+| `READY` | `PROCESSING`, `COMPLETED`, `CANCELLED` |
+| `COMPLETED`, `CANCELLED` | — (final) |
+
+- Mundur satu langkah (`READY` → `PROCESSING`, `PROCESSING` → `RECEIVED`) dipakai untuk membatalkan salah klik.
+- Status tujuan sama dengan status sekarang adalah no-op `200` dengan `meta.changed: false`, termasuk untuk status final, sehingga klik ganda aman. Tidak ada data yang ditulis.
+- `CANCELLED` ditolak `409` bila pesanan sudah menerima pembayaran (`amount_paid > 0`), karena belum ada pencatatan refund.
+- `COMPLETED` wajib `payment_status = PAID` (`409` bila belum lunas). `OWNER` boleh memaksa dengan `allow_unpaid_completion: true`; `STAFF` yang mengirim flag itu untuk pesanan belum lunas mendapat `403`.
+- `status_reason` berisi alasan perubahan status terakhir; transisi tanpa `reason` mengosongkannya (`null`).
+- Pembatalan dan pembayaran (`POST /transactions`) pada pesanan yang sama tidak bisa sama-sama berhasil bila terjadi bersamaan; yang kalah mendapat `409`.
+
+Contoh request:
+
+```json
+{ "order_status": "CANCELLED", "reason": "Pelanggan membatalkan pesanan" }
+```
+
+Respons `200`:
+
+```json
+{
+  "status": "success",
+  "message": "Status pesanan JBL-20261127-001 diperbarui dari RECEIVED ke CANCELLED.",
+  "data": {
+    "id": "uuid",
+    "order_code": "JBL-20261127-001",
+    "order_status": "CANCELLED",
+    "status_reason": "Pelanggan membatalkan pesanan",
+    "payment_status": "UNPAID",
+    "amount_paid": 0,
+    "amount_due": 35000,
+    "…": "field ringkasan order lain seperti POST /orders"
+  },
+  "meta": { "changed": true, "previous_status": "RECEIVED" }
+}
+```
+
+Penolakan: `400` ID/body tidak valid, `401` belum login, `403` `STAFF` memakai `allow_unpaid_completion`, `404` pesanan tidak ada, `409` status sudah final, transisi tidak ada di tabel (dengan `errors[0].field = "order_status"` berisi daftar tujuan yang diizinkan), pembatalan pesanan yang sudah dibayar, penyelesaian pesanan belum lunas, atau bentrok dengan kasir lain (coba lagi).
 
 ### `POST /transactions`
 
@@ -257,7 +327,7 @@ Data nota digital untuk halaman `/nota/:orderId`. Dapat dibuka siapa pun yang me
 }
 ```
 
-`estimated_completion.source`: `MODEL` bila prediksi DS sudah tersimpan di order, `SLA` bila dihitung dari `default_duration_hours` tarif (Reguler 72 jam, Express 24, Kilat 12), atau `null` bila belum ada (misal `KHUSUS` yang durasinya belum diisi). `404` bila ID tidak ditemukan.
+`estimated_completion.source` mengikuti `estimate_source` order: `SLA` untuk snapshot SLA tarif saat order dibuat (Reguler 72 jam, Express 24, Kilat 12), `MODEL` untuk prediksi DS. Order lama yang belum punya snapshot tetap dihitung dari `default_duration_hours` tarif saat ini (`SLA`), sedangkan estimasi lama tanpa sumber dianggap `MODEL`. `null` bila belum ada estimasi (misal `KHUSUS` yang durasinya belum diisi). `404` bila ID tidak ditemukan.
 
 ### `GET /orders/:id/whatsapp-link` (kasir)
 
@@ -277,7 +347,17 @@ Tautan `wa.me` siap buka untuk tombol "Kirim WhatsApp" di layar kasir. Memuat no
 }
 ```
 
-Nomor `08…`/`+62…`/`62…` dinormalisasi ke `62…`. Teks pesan tidak memuat nomor HP, alamat, maupun catatan internal, dan seluruhnya di-encode di parameter `text`. `422` bila nomor tidak bisa dipakai untuk wa.me.
+Nomor `08…`/`+62…`/`62…`/`0062…` dinormalisasi ke `62…`. Teks pesan tidak memuat nomor HP, alamat, maupun catatan internal, dan seluruhnya di-encode di parameter `text`. `422` bila nomor tidak bisa dipakai untuk wa.me.
+
+Teks menyesuaikan `order_status`. `RECEIVED` tanpa baris status (sama persis seperti contoh di atas). Status lain menambah baris setelah `Pembayaran`:
+
+| `order_status` | Baris tambahan | Baris `Estimasi selesai` |
+| --- | --- | --- |
+| `RECEIVED` | — | ditampilkan |
+| `PROCESSING` | `Status pesanan: Sedang diproses` | ditampilkan |
+| `READY` | `Status pesanan: Siap diambil` (walk-in) / `Siap diantar` (`order_source = WHATSAPP`) | dihapus |
+| `COMPLETED` | `Status pesanan: Selesai` | dihapus |
+| `CANCELLED` | `Status pesanan: Dibatalkan` | dihapus |
 
 ### Dasbor pemilik (`/dashboard/...`)
 
@@ -449,3 +529,4 @@ Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP)
 - `JWT_SECRET` wajib diisi (minimal 32 karakter). Atribut cookie sesi diatur lewat `AUTH_COOKIE_NAME`, `AUTH_COOKIE_SAMESITE`, `AUTH_COOKIE_SECURE`, dan `AUTH_COOKIE_DOMAIN` (lihat `backend/.env.example`).
 - Alamat tautan nota memakai `PUBLIC_WEB_URL` (default sama dengan `CLIENT_ORIGIN`); nama usaha di nota memakai `BUSINESS_NAME`.
 - Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`).
+- Migrasi `20261209101655_order_lifecycle_sla_snapshot` menambah `estimate_source` dan `status_reason`, tiga indeks `orders`, serta menormalkan `customer_phone` lama ke format `08…` sekali jalan. Jalankan `npx prisma migrate dev` (lokal) atau `npx prisma migrate deploy` setelah pull.

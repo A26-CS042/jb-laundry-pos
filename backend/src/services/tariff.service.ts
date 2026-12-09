@@ -24,7 +24,7 @@ export const getActiveServices = (db: DbClient = prisma): Promise<Service[]> =>
 export const buildTariffTable = (services: Service[]): TariffTable => {
   const table: TariffTable = { laundry: {}, additional: {} };
   for (const s of services) {
-    const entry = { pricing_unit: s.pricing_unit, price: s.price };
+    const entry = { pricing_unit: s.pricing_unit, price: s.price, default_duration_hours: s.default_duration_hours };
     if (s.dimension === 'LAUNDRY_TYPE') {
       table.laundry[s.code as LaundryType] = entry;
     } else {

@@ -11,7 +11,6 @@
 
 import { Prisma } from '@prisma/client';
 import fastApiClient from '../config/axios';
-import { PUBLIC_WEB_URL } from '../config/env';
 import prisma from '../config/prisma';
 import {
   DailyForecastItem,
@@ -24,10 +23,10 @@ import {
   PredictDemandResponse,
   WebsiteChatFastApiResponse,
   WebsiteChatMessageInput,
-  WebsiteChatServerAction,
   WebsiteChatServerActionResult,
 } from '../types/aiDs.types';
 import { buildChatFallback, buildChurnFallback, parseLocally3D } from './aiFallback.service';
+import { lookupOrderForChat } from './chatOrderLookup.service';
 
 export interface ParseChatParams {
   rawChatText: string;
@@ -58,63 +57,6 @@ export interface WebsiteChatGatewayData extends WebsiteChatFastApiResponse {
   quick_replies: Array<{ label: string; prompt: string }>;
   server_action_result: WebsiteChatServerActionResult | null;
 }
-
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-const lookupOrdersForChat = async (
-  action: WebsiteChatServerAction
-): Promise<Extract<WebsiteChatServerActionResult, { type: 'LOOKUP_ORDER' }>> => {
-  const orderRef = action.order_id?.trim() ?? '';
-  const customerName = action.customer_name?.trim() ?? '';
-
-  if (!orderRef && !customerName) {
-    return { type: 'LOOKUP_ORDER', found: false, orders: [] };
-  }
-
-  const where: Prisma.OrderWhereInput = orderRef
-    ? UUID_RE.test(orderRef)
-      ? { OR: [{ id: orderRef }, { order_code: { equals: orderRef, mode: 'insensitive' } }] }
-      : { order_code: { equals: orderRef, mode: 'insensitive' } }
-    : {
-        customer_name: { contains: customerName, mode: 'insensitive' },
-        order_status: { not: 'CANCELLED' },
-      };
-
-  try {
-    // Hanya ambil ringkasan status publik; jangan sertakan nomor HP, alamat, atau catatan internal.
-    const rows = await prisma.order.findMany({
-      where,
-      select: {
-        id: true,
-        order_code: true,
-        customer_name: true,
-        order_status: true,
-        payment_status: true,
-        total_price: true,
-        created_at: true,
-      },
-      orderBy: { created_at: 'desc' },
-      take: 3,
-    });
-
-    const orders = rows.map((row) => ({
-      id: row.id,
-      order_code: row.order_code,
-      customer_name: row.customer_name,
-      order_status: row.order_status,
-      payment_status: row.payment_status,
-      total_price: row.total_price,
-      created_at: row.created_at.toISOString(),
-      receipt_url: `${PUBLIC_WEB_URL}/nota/${row.id}`,
-    }));
-
-    return { type: 'LOOKUP_ORDER', found: orders.length > 0, orders };
-  } catch (dbError: unknown) {
-    const dbErrorMessage = dbError instanceof Error ? dbError.message : String(dbError);
-    console.warn(`[WARN] [AI Chat Order Lookup] Gagal membaca status pesanan: ${dbErrorMessage}`);
-    return { type: 'LOOKUP_ORDER', found: false, orders: [] };
-  }
-};
 
 export class AiDsClientService {
   /**
@@ -293,8 +235,9 @@ export class AiDsClientService {
     const serverAction = chatResponse.server_action ?? null;
 
     if (serverAction?.type === 'LOOKUP_ORDER') {
-      serverActionResult = await lookupOrdersForChat(serverAction);
-      linkedOrderId = serverActionResult.orders[0]?.id ?? null;
+      const lookup = await lookupOrderForChat(serverAction);
+      serverActionResult = lookup.result;
+      linkedOrderId = lookup.linkedOrderId;
     }
 
     let savedLog: { id: string } | null = null;

@@ -43,6 +43,38 @@ test('buildChatFallback aligns action_card action and server_action across inten
   assert.equal(pricing.message.blocks[0]?.type, 'price_table');
 });
 
+test('buildChatFallback extracts full order code or UUID on TANYA_STATUS without widening partial/name queries', () => {
+  const orderId = '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
+
+  const withCode = buildChatFallback('s-5', [
+    { role: 'user', content: 'Kak, cek status cucian #jbl - 20261208 - 002 ya' },
+  ]);
+  assert.equal(withCode.message.meta.classifier_top_intent, 'TANYA_STATUS');
+  assert.deepEqual(withCode.server_action, { type: 'LOOKUP_ORDER', order_id: 'JBL-20261208-002' });
+
+  const bareCode = buildChatFallback('s-6', [{ role: 'user', content: '#jbl  20261208  002' }]);
+  assert.equal(bareCode.message.meta.classifier_top_intent, 'TANYA_STATUS');
+  assert.deepEqual(bareCode.server_action, { type: 'LOOKUP_ORDER', order_id: 'JBL-20261208-002' });
+
+  const withUuid = buildChatFallback('s-7', [
+    { role: 'user', content: `Cek nota https://jblaundry.example/nota/${orderId.toUpperCase()}` },
+  ]);
+  assert.equal(withUuid.message.meta.classifier_top_intent, 'TANYA_STATUS');
+  assert.deepEqual(withUuid.server_action, { type: 'LOOKUP_ORDER', order_id: orderId });
+
+  const nameOnly = buildChatFallback('s-8', [{ role: 'user', content: 'Cek status cucian atas nama Demo' }]);
+  assert.deepEqual(nameOnly.server_action, { type: 'LOOKUP_ORDER' });
+
+  const partialCode = buildChatFallback('s-9', [{ role: 'user', content: 'Cek status JBL-20261208' }]);
+  assert.deepEqual(partialCode.server_action, { type: 'LOOKUP_ORDER' });
+
+  const complaintWithCode = buildChatFallback('s-10', [
+    { role: 'user', content: 'Baju rusak di nota JBL-20261208-002' },
+  ]);
+  assert.equal(complaintWithCode.message.meta.classifier_top_intent, 'KELUHAN');
+  assert.equal(complaintWithCode.server_action?.type, 'CREATE_COMPLAINT');
+});
+
 test('normalizeChatMessages keeps messages[] or wraps shorthand message', () => {
   assert.deepEqual(
     normalizeChatMessages({

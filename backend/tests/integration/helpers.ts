@@ -193,6 +193,7 @@ export const CHAT_OK = {
 export const createFastApiStub = () => {
   const port = Number(process.env.FASTAPI_STUB_PORT);
   let mode: StubMode = 'ok';
+  let chatReply: unknown = CHAT_OK;
   let server: http.Server | null = null;
   const calls: Array<{ path: string; body: unknown }> = [];
 
@@ -210,7 +211,7 @@ export const createFastApiStub = () => {
         if (req.url === '/api/v1/parse-chat') return reply(200, PARSE_CHAT_OK);
         if (req.url === '/api/v1/predict-demand') return reply(200, DEMAND_OK);
         if (req.url === '/api/v1/predict-churn') return reply(200, CHURN_OK);
-        if (req.url === '/api/v1/chat') return reply(200, CHAT_OK);
+        if (req.url === '/api/v1/chat') return reply(200, chatReply);
         return reply(404, { status: 'error', message: 'not found' });
       };
 
@@ -227,6 +228,10 @@ export const createFastApiStub = () => {
     calls,
     setMode: (next: StubMode): void => {
       mode = next;
+    },
+    /** Mengganti respons POST /api/v1/chat (misal untuk menguji server_action); tanpa argumen kembali ke CHAT_OK. */
+    setChatReply: (next: unknown = CHAT_OK): void => {
+      chatReply = next;
     },
     start: (): Promise<void> =>
       new Promise((resolve) => {

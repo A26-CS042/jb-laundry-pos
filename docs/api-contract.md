@@ -412,9 +412,36 @@ Menerima `{ "raw_chat_text": "…" }`, memvalidasi dengan Joi (minimal 3 karakte
 
 Menerima 11 fitur perilaku pelanggan DS (`frequency`, `total_belanja_rp`, `rata_belanja_rp`, `total_berat_kg`, `rata_berat_kg`, `rasio_express_kilat`, `rasio_satuan`, `freq_layanan_tambahan`, `rata_jeda_hari`, `recency_hari`, `tenure_hari`) dan meneruskannya ke `POST /api/v1/predict-churn` FastAPI. Bila FastAPI offline/timeout, memakai heuristik fallback deterministik berdasarkan `recency_hari` dan `frequency`.
 
-### `POST /chat` (proxy chatbot website)
+### `POST /chat` (proxy chatbot website, publik)
 
-Menerima `{ "session_id": "…", "messages": [{ "role": "user" | "assistant", "content": "…" }] }` (atau `{ "message": "…", "session_id": "…" }`), meneruskannya ke `POST /api/v1/chat` FastAPI (UDRIL + Adaptive FAISS RAG + Server-Driven UI blocks), mencatat log intent ke `ai_parsing_logs`, serta mengembalikan balasan beserta `blocks`, `quick_replies`, `server_action`, dan fallback lokal bila layanan AI offline.
+Menerima `{ "session_id": "…", "messages": [{ "role": "user" | "assistant", "content": "…" }] }` (atau `{ "message": "…", "session_id": "…" }`), meneruskannya ke `POST /api/v1/chat` FastAPI (UDRIL + Adaptive FAISS RAG + Server-Driven UI blocks), mencatat log intent ke `ai_parsing_logs`, serta mengembalikan balasan beserta `blocks`, `quick_replies`, `server_action`, `server_action_result`, dan fallback lokal bila layanan AI offline.
+
+#### `server_action_result` untuk `LOOKUP_ORDER`
+
+Endpoint ini publik, jadi `LOOKUP_ORDER` dari FastAPI hanya dieksekusi dengan referensi pesanan yang exact di `server_action.order_id`, dan hasilnya maksimal satu pesanan. `server_action.customer_name` diabaikan: potongan nama tidak pernah dipakai untuk mencari pesanan, sehingga input generik atau parsial tidak mengembalikan data pelanggan lain.
+
+| `server_action.order_id` | Hasil |
+| --- | --- |
+| UUID order (dari tautan nota `/nota/:id`) | `matched_by: "ORDER_ID"`, ringkasan nota: `id`, `order_code`, `customer_name`, `order_status`, `payment_status`, `total_price`, `created_at`, `receipt_url` |
+| Kode nota utuh `JBL-YYYYMMDD-NNN`; boleh diawali `#`, huruf kecil, atau dipisah spasi | `matched_by: "ORDER_CODE"`, status saja: `order_code`, `order_status`, `payment_status`, `created_at` |
+| Kosong, termasuk bila FastAPI hanya mengirim `customer_name` | `found: false`, `reason: "ORDER_REFERENCE_REQUIRED"`, tanpa query database |
+| Bentuk lain (potongan kode, `JB-205`, nama, wildcard `%`) | `found: false`, `reason: "INVALID_ORDER_REFERENCE"`, tanpa query database |
+
+Kode nota berurutan per hari sehingga mudah ditebak, maka pencarian dengan kode nota tidak mengembalikan UUID, `receipt_url`, nama pelanggan, maupun nominal tagihan. `reason` lain: `NOT_FOUND` (format valid, pesanan tidak ada) dan `LOOKUP_UNAVAILABLE` (basis data gagal dibaca). Saat `found: true`, `reason` bernilai `null`.
+
+```json
+{
+  "type": "LOOKUP_ORDER",
+  "found": true,
+  "matched_by": "ORDER_CODE",
+  "reason": null,
+  "orders": [
+    { "order_code": "JBL-20261208-003", "order_status": "PROCESSING", "payment_status": "UNPAID", "created_at": "2026-12-08T03:00:00.000Z" }
+  ]
+}
+```
+
+Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP) belum didukung karena `server_action` FastAPI belum membawa field verifikasi; menunggu kesepakatan kontrak dengan `ai-service`.
 
 ## 5. Catatan
 

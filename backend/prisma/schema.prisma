@@ -1,0 +1,262 @@
+// Prisma Schema untuk JB Laundry - POS & Rekap Kas Otomatis MVP
+// Capstone Project A26-CS042 (Dicoding - GoTo Asah 2026)
+// Model layanan mengikuti standar 3-dimensi DS (Project Hub, 26 Nov 2026):
+// clothing_type x laundry_type x additional_service.
+
+generator client {
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -------------------------------------------------------------
+// ENUMS
+// -------------------------------------------------------------
+
+enum UserRole {
+  OWNER
+  STAFF
+}
+
+/// Dimensi 1 - Jenis_Pakaian
+enum ClothingType {
+  BIASA
+  SATUAN
+  BIASA_SATUAN
+}
+
+/// Dimensi 2 - Jenis_Laundry
+enum LaundryType {
+  REGULER
+  EXPRESS
+  KILAT
+  KHUSUS
+}
+
+/// Dimensi 3 - Layanan_Tambahan
+enum AdditionalService {
+  TIDAK_ADA
+  SETRIKA
+  SETRIKA_EXPRESS
+  SETRIKA_KILAT
+  TREATMENT
+  LAINNYA
+}
+
+enum TariffDimension {
+  LAUNDRY_TYPE
+  ADDITIONAL_SERVICE
+}
+
+enum PricingUnit {
+  PER_KG
+  PER_ORDER
+}
+
+enum OrderSource {
+  WALK_IN
+  WHATSAPP
+}
+
+enum OrderStatus {
+  RECEIVED
+  PROCESSING
+  READY
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+}
+
+enum PaymentMethod {
+  CASH
+  QRIS
+  BCA_TRANSFER
+}
+
+/// Asal nilai orders.estimated_completion_at: SLA = snapshot SLA tarif saat order
+/// dibuat, MODEL = prediksi Turnaround Time dari model DS.
+enum EstimateSource {
+  SLA
+  MODEL
+}
+
+// -------------------------------------------------------------
+// MODELS
+// -------------------------------------------------------------
+
+/// Pengguna (Owner & Staf Kasir)
+model User {
+  id            String   @id @default(uuid())
+  name          String   @db.VarChar(100)
+  email         String   @unique @db.VarChar(150)
+  password_hash String   @db.VarChar(255)
+  role          UserRole @default(STAFF)
+  is_active     Boolean  @default(true)
+  created_at    DateTime @default(now())
+  updated_at    DateTime @updatedAt
+
+  orders       Order[]        @relation("UserCreatedOrders")
+  transactions Transaction[]  @relation("UserRecordedTransactions")
+  ai_logs      AiParsingLog[] @relation("UserRequestedAiLogs")
+
+  @@map("users")
+}
+
+/// Katalog tarif per dimensi layanan. `code` berisi nilai enum LaundryType
+/// atau AdditionalService sesuai `dimension`, sehingga tarif bisa diubah
+/// pemilik tanpa mengubah kode.
+model Service {
+  id                     String          @id @default(uuid())
+  dimension              TariffDimension
+  code                   String          @db.VarChar(30)
+  name                   String          @db.VarChar(100)
+  pricing_unit           PricingUnit
+  price                  Int // Rupiah (integer)
+  default_duration_hours Int? // SLA standar; null bila mengikuti dimensi lain
+  is_active              Boolean         @default(true)
+  created_at             DateTime        @default(now())
+  updated_at             DateTime        @updatedAt
+
+  @@unique([dimension, code])
+  @@map("services")
+}
+
+/// Pengaturan bisnis key-value (contoh: aturan pembulatan harga).
+model Setting {
+  key         String   @id @db.VarChar(50)
+  value       String   @db.VarChar(100)
+  description String?  @db.Text
+  updated_at  DateTime @updatedAt
+
+  @@map("settings")
+}
+
+/// Pesanan Laundry Kasir
+model Order {
+  id             String      @id @default(uuid())
+  order_code     String      @unique @db.VarChar(30) // Contoh: JBL-20261127-001
+  customer_name  String      @db.VarChar(100)
+  customer_phone String      @db.VarChar(25) // Format lokal kanonik 08xx; diubah ke 62xx saat membuat tautan wa.me/
+  pickup_address String?     @db.Text
+  order_source   OrderSource @default(WALK_IN)
+
+  clothing_type      ClothingType
+  laundry_type       LaundryType
+  additional_service AdditionalService @default(TIDAK_ADA)
+  weight_kg          Decimal           @default(0) @db.Decimal(5, 2) // 0 untuk SATUAN
+
+  // Snapshot tarif saat order dibuat, agar perubahan tarif di tabel services
+  // tidak mengubah nilai nota yang sudah terbit.
+  price_per_kg    Int @default(0)
+  kiloan_subtotal Int @default(0) // Sudah dibulatkan sesuai settings
+  additional_fee  Int @default(0) // Biaya flat per nota (contoh: TREATMENT)
+  satuan_price    Int @default(0) // Nominal manual kasir untuk SATUAN / BIASA_SATUAN
+  total_price     Int
+
+  // Snapshot SLA saat order dibuat (estimate_source = SLA) agar nota lama tidak
+  // ikut berubah ketika SLA tarif diedit; nanti bisa ditimpa prediksi DS (MODEL).
+  // Order lama yang terisi tanpa estimate_source dianggap MODEL.
+  estimated_completion_at DateTime?
+  estimate_source         EstimateSource?
+
+  // Integrasi Hasil Gen AI Service (WhatsApp Parser NER & Intent)
+  raw_whatsapp_text     String? @db.Text
+  ai_intent_result      String? @db.VarChar(50)
+  ai_extracted_metadata Json?
+
+  order_status   OrderStatus   @default(RECEIVED)
+  // Alasan perubahan status terakhir (mis. alasan pembatalan); null bila transisi terakhir tanpa alasan.
+  status_reason  String?       @db.VarChar(255)
+  payment_status PaymentStatus @default(UNPAID)
+  notes          String?       @db.Text
+
+  // Nullable sampai modul autentikasi tersedia.
+  created_by String?
+  creator    User?   @relation("UserCreatedOrders", fields: [created_by], references: [id], onDelete: SetNull)
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  transactions Transaction[]
+  ai_logs      AiParsingLog[]
+
+  @@index([created_at])
+  @@index([order_status, created_at])
+  @@index([payment_status, created_at])
+  @@index([customer_phone])
+  @@map("orders")
+}
+
+/// Transaksi Pembayaran Kasir
+model Transaction {
+  id       String @id @default(uuid())
+  order_id String
+  order    Order  @relation(fields: [order_id], references: [id], onDelete: Cascade)
+
+  daily_recap_id String?
+  daily_recap    DailyCashRecap? @relation(fields: [daily_recap_id], references: [id], onDelete: SetNull)
+
+  payment_method PaymentMethod
+  amount         Int // Rupiah
+  paid_at        DateTime      @default(now())
+
+  // Nullable sampai modul autentikasi tersedia.
+  recorded_by String?
+  recorder    User?   @relation("UserRecordedTransactions", fields: [recorded_by], references: [id], onDelete: SetNull)
+
+  notes      String?  @db.Text
+  created_at DateTime @default(now())
+
+  @@index([order_id])
+  @@index([paid_at])
+  @@map("transactions")
+}
+
+/// Rekapitulasi Kas Harian Otomatis
+model DailyCashRecap {
+  id                 String   @id @default(uuid())
+  recap_date         DateTime @unique @db.Date
+  total_orders       Int      @default(0)
+  total_cash         Int      @default(0)
+  total_qris         Int      @default(0)
+  total_bca_transfer Int      @default(0)
+  total_revenue      Int      @default(0)
+
+  // Integrasi Hasil Model Data Science (Demand Prediction)
+  predicted_demand_next_day Float?
+
+  created_at DateTime @default(now())
+  updated_at DateTime @updatedAt
+
+  transactions Transaction[]
+
+  @@map("daily_cash_recap")
+}
+
+/// Riwayat Hasil Layanan Gen AI (WhatsApp Parsing Logs)
+model AiParsingLog {
+  id                 String  @id @default(uuid())
+  raw_chat_text      String  @db.Text
+  detected_intent    String  @db.VarChar(50)
+  confidence_score   Float?
+  extracted_entities Json
+  is_fallback        Boolean @default(false)
+
+  order_id String?
+  order    Order?  @relation(fields: [order_id], references: [id], onDelete: SetNull)
+
+  requested_by String?
+  user         User?   @relation("UserRequestedAiLogs", fields: [requested_by], references: [id], onDelete: SetNull)
+
+  created_at DateTime @default(now())
+
+  @@map("ai_parsing_logs")
+}

@@ -1,0 +1,110 @@
+name: Full-Stack CI Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - development
+      - 'feature/**'
+  pull_request:
+    branches:
+      - main
+      - development
+
+jobs:
+  backend-validation:
+    name: Backend Validation (Prisma & TypeScript)
+    runs-on: ubuntu-latest
+    services:
+      # Database sementara khusus pengujian integrasi; dibuang setelah job selesai.
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: jb_laundry_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js Runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install Backend Dependencies
+        working-directory: backend
+        run: npm ci
+
+      - name: Validate Prisma Schema
+        working-directory: backend
+        run: |
+          npx prisma format --check
+          npx prisma validate
+        env:
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/jb_laundry_test?schema=public"
+
+      - name: Generate Prisma Client
+        working-directory: backend
+        run: npx prisma generate
+        env:
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/jb_laundry_test?schema=public"
+
+      - name: Typecheck Backend (tsc)
+        working-directory: backend
+        run: npm run typecheck
+
+      - name: Unit Test Backend (pricing & Joi)
+        working-directory: backend
+        run: npm test
+
+      - name: Integration Test Backend (PostgreSQL & FastAPI fallback)
+        working-directory: backend
+        run: npm run test:integration
+        env:
+          TEST_DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/jb_laundry_test?schema=public"
+
+      - name: Build Backend (tsc)
+        working-directory: backend
+        run: npm run build
+
+      - name: Verify Express App Module Integrity
+        working-directory: backend
+        run: node -e "require('./dist/app'); console.log('[SUCCESS] Express application loaded cleanly.');"
+        env:
+          PORT: 5000
+          NODE_ENV: test
+          DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/jb_laundry_test?schema=public"
+
+  frontend-build:
+    name: Frontend Build Verification (Vite React TypeScript)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js Runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Frontend Dependencies
+        working-directory: frontend
+        run: npm install
+
+      - name: Typecheck Frontend (tsc)
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Execute Vite Production Build
+        working-directory: frontend
+        run: npm run build

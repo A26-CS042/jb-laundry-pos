@@ -1,0 +1,280 @@
+import { PaymentMethod, SelectedSatuanItem, ServiceTab } from '../types/pos';
+
+const ID_DAYS = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const ID_MONTHS_FULL = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+const ID_MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'];
+
+/**
+ * Memformat angka menjadi string Rupiah Indonesia, mis. Rp115.000 atau −Rp500.
+ */
+export function formatRupiah(amount: number): string {
+  const rounded = Math.round(amount);
+  const absFormatted = Math.abs(rounded).toLocaleString('id-ID');
+  return rounded < 0 ? `−Rp${absFormatted}` : `Rp${absFormatted}`;
+}
+
+/**
+ * Format ringkas tarif per kg untuk tampilan mobile, mis. 10000 -> "10 rb/kg".
+ */
+export function formatCompactRate(price: number): string {
+  const thousands = price / 1000;
+  const formatted = Number.isInteger(thousands)
+    ? String(thousands)
+    : thousands.toLocaleString('id-ID', { maximumFractionDigits: 1 });
+  return `${formatted} rb/kg`;
+}
+
+/**
+ * Format berat cucian bergaya Indonesia dengan koma desimal (mis. 4.7 -> "4,7").
+ */
+export function formatWeightId(weight: number): string {
+  if (!Number.isFinite(weight) || weight <= 0) return '0';
+  return Number(weight.toFixed(2)).toLocaleString('id-ID', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 2,
+  });
+}
+
+/**
+ * Mengurai input berat dari pengguna (mendukung koma dan titik), maks 2 angka di belakang koma.
+ */
+export function parseWeightInput(raw: string): number {
+  const cleaned = raw.trim().replace(/\s+/g, '').replace(',', '.');
+  if (!cleaned || !/^\d+(\.\d+)?$/.test(cleaned)) {
+    return NaN;
+  }
+  const value = Number(cleaned);
+  if (!Number.isFinite(value)) return NaN;
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Mengurai input nominal uang Rupiah menjadi bilangan bulat.
+ */
+export function parseRupiahInput(raw: string): number {
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return 0;
+  return Number.parseInt(digits, 10);
+}
+
+/**
+ * Membersihkan spasi, tanda hubung, dan tanda kurung dari nomor HP/WhatsApp.
+ */
+export function normalizePhone(raw: string): string {
+  return raw.trim().replace(/[\s\-().]/g, '');
+}
+
+/**
+ * Memvalidasi format nomor telepon Indonesia sesuai kontrak backend (/^(?:\+62|62|0)[0-9]{8,15}$/).
+ */
+export function isValidIndonesianPhone(raw: string): boolean {
+  const normalized = normalizePhone(raw);
+  return /^(?:\+62|62|0)[0-9]{8,15}$/.test(normalized);
+}
+
+/**
+ * Membangun tautan WhatsApp wa.me dengan nomor berawalan 62 dan pesan ter-encode.
+ */
+export function toWhatsAppLink(phone: string, text: string): string {
+  let waNumber = normalizePhone(phone).replace(/^\+/, '');
+  if (waNumber.startsWith('0')) {
+    waNumber = `62${waNumber.slice(1)}`;
+  }
+  return `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`;
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0');
+}
+
+function formatClockDot(date: Date): string {
+  return `${pad2(date.getHours())}.${pad2(date.getMinutes())}`;
+}
+
+/**
+ * Menghasilkan label tanggal & shift operasional saat ini dalam Bahasa Indonesia.
+ */
+export function formatIndonesianDateInfo(date: Date): {
+  headerDate: string;
+  shortDate: string;
+  timeWib: string;
+  shiftLabel: string;
+} {
+  const dayName = ID_DAYS[date.getDay()];
+  const dayNum = date.getDate();
+  const monthFull = ID_MONTHS_FULL[date.getMonth()];
+  const monthShort = ID_MONTHS_SHORT[date.getMonth()];
+  const year = date.getFullYear();
+
+  const hour = date.getHours();
+  let shiftLabel = 'Shift malam';
+  if (hour >= 6 && hour < 12) {
+    shiftLabel = 'Shift pagi';
+  } else if (hour >= 12 && hour < 17) {
+    shiftLabel = 'Shift siang';
+  } else if (hour >= 17 && hour < 22) {
+    shiftLabel = 'Shift sore';
+  }
+
+  return {
+    headerDate: `${dayName}, ${dayNum} ${monthFull} ${year}`,
+    shortDate: `${dayName}, ${dayNum} ${monthShort} ${year}`,
+    timeWib: `${formatClockDot(date)} WIB`,
+    shiftLabel,
+  };
+}
+
+/**
+ * Menghitung estimasi tanggal, jam selesai, dan rentang jendela waktu berdasarkan durasi paket.
+ */
+export function formatCompletionEstimate(
+  baseDate: Date,
+  durationHours: number
+): {
+  dateLabel: string;
+  timeLabel: string;
+  windowRange: string;
+} {
+  const target = new Date(baseDate.getTime() + durationHours * 60 * 60 * 1000);
+  const startWindow = new Date(target.getTime() - 60 * 60 * 1000);
+  const endWindow = new Date(target.getTime() + 60 * 60 * 1000);
+
+  const dayName = ID_DAYS[target.getDay()];
+  const dayNum = target.getDate();
+  const monthShort = ID_MONTHS_SHORT[target.getMonth()];
+  const year = target.getFullYear();
+
+  return {
+    dateLabel: `${dayName}, ${dayNum} ${monthShort} ${year}`,
+    timeLabel: `pukul ${formatClockDot(target)} WIB`,
+    windowRange: `${formatClockDot(startWindow)}–${formatClockDot(endWindow)}`,
+  };
+}
+
+/**
+ * Menghasilkan pratinjau kode nota sementara berformat JBL-DDMMYY-NNN.
+ */
+export function generateDraftOrderCode(sequence: number, date: Date = new Date()): string {
+  const dd = pad2(date.getDate());
+  const mm = pad2(date.getMonth() + 1);
+  const yy = String(date.getFullYear()).slice(-2);
+  const seq = String(Math.max(1, sequence)).padStart(3, '0');
+  return `JBL-${dd}${mm}${yy}-${seq}`;
+}
+
+export function getPaymentMethodLabel(method: PaymentMethod | null): string {
+  if (method === 'CASH') return 'Tunai';
+  if (method === 'QRIS') return 'QRIS';
+  if (method === 'BCA_TRANSFER') return 'Transfer BCA';
+  return 'Bayar saat pengambilan';
+}
+
+export interface BuildReceiptTextParams {
+  orderCode: string;
+  customerName: string;
+  serviceTab: ServiceTab;
+  washModeLabel: string;
+  packageLabel: string;
+  weightKg: number;
+  pricePerKg: number;
+  rawKiloanPrice: number;
+  additionalFee?: number;
+  customSatuanPrice?: number;
+  selectedSatuan: SelectedSatuanItem[];
+  customDryCleanPrice?: number;
+  selectedDryClean?: SelectedSatuanItem[];
+  subtotalRaw: number;
+  roundingDelta: number;
+  totalPrice: number;
+  paymentStatus: 'PAID' | 'UNPAID';
+  paymentMethod: PaymentMethod | null;
+  cashReceived?: number;
+  changeAmount?: number;
+  estimateDateLabel: string;
+  estimateTimeLabel: string;
+  notes?: string;
+}
+
+/**
+ * Menyusun teks nota ringkas dan rapi untuk disalin atau dikirim ke WhatsApp pelanggan.
+ * Mematuhi aturan zero-emoji agar selaras dengan standar CS042-56.
+ */
+export function buildWhatsAppReceiptText(params: BuildReceiptTextParams): string {
+  const lines: string[] = [
+    '*JB LAUNDRY — Java Brothers*',
+    `Nota: *#${params.orderCode}*`,
+    `Pelanggan: ${params.customerName.trim() || '-'}`,
+    '--------------------------------',
+  ];
+
+  if (params.serviceTab === 'KILOAN' && params.weightKg > 0) {
+    lines.push(
+      `- ${params.washModeLabel} (${params.packageLabel})`,
+      `  ${formatWeightId(params.weightKg)} kg x ${formatRupiah(params.pricePerKg)} = ${formatRupiah(params.rawKiloanPrice)}`
+    );
+  }
+
+  if (params.additionalFee && params.additionalFee > 0) {
+    lines.push(`- Treatment Noda / Khusus = ${formatRupiah(params.additionalFee)}`);
+  }
+
+  for (const entry of params.selectedSatuan) {
+    lines.push(
+      `- ${entry.item.name}`,
+      `  ${entry.quantity} x ${formatRupiah(entry.item.price)} = ${formatRupiah(entry.subtotal)}`
+    );
+  }
+
+  if (params.customSatuanPrice && params.customSatuanPrice > 0) {
+    lines.push(`- Item Satuan Lainnya (Manual) = ${formatRupiah(params.customSatuanPrice)}`);
+  }
+
+  for (const entry of params.selectedDryClean ?? []) {
+    lines.push(
+      `- Dry Clean · ${entry.item.name}`,
+      `  ${entry.quantity} x ${formatRupiah(entry.item.price)} = ${formatRupiah(entry.subtotal)}`
+    );
+  }
+
+  if (params.customDryCleanPrice && params.customDryCleanPrice > 0) {
+    lines.push(`- Dry Clean Lainnya (Manual) = ${formatRupiah(params.customDryCleanPrice)}`);
+  }
+
+  if (params.roundingDelta !== 0) {
+    lines.push(`Subtotal: ${formatRupiah(params.subtotalRaw)}`);
+    lines.push(`Pembulatan: ${formatRupiah(params.roundingDelta)}`);
+  }
+
+  lines.push(`*Total Tagihan: ${formatRupiah(params.totalPrice)}*`);
+
+  if (params.paymentStatus === 'PAID') {
+    lines.push(`Status: *LUNAS* (${getPaymentMethodLabel(params.paymentMethod)})`);
+    if (params.paymentMethod === 'CASH' && params.cashReceived && params.cashReceived > 0) {
+      lines.push(`Diterima: ${formatRupiah(params.cashReceived)} · Kembalian: ${formatRupiah(params.changeAmount ?? 0)}`);
+    }
+  } else {
+    lines.push('Status: *BELUM LUNAS* (Bayar saat pengambilan)');
+  }
+
+  lines.push(`Estimasi Selesai: ${params.estimateDateLabel}, ${params.estimateTimeLabel}`);
+
+  if (params.notes?.trim()) {
+    lines.push(`Catatan: ${params.notes.trim()}`);
+  }
+
+  lines.push('--------------------------------', 'Terima kasih telah mempercayakan cucian Anda di JB Laundry!');
+  return lines.join('\n');
+}

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createOrder, listOrdersQuery } from '../src/validations/order.validation';
+import { createOrder, listOrdersQuery, updateOrderStatus } from '../src/validations/order.validation';
 import { createTransaction } from '../src/validations/transaction.validation';
 
 const base = {
@@ -72,6 +72,55 @@ test('list query defaults and bounds', () => {
   assert.deepEqual(value, { page: 1, limit: 20 });
   assert.ok(listOrdersQuery.validate({ limit: 101 }).error);
   assert.ok(listOrdersQuery.validate({ payment_status: 'LUNAS' }).error);
+});
+
+test('list query accepts search, WIB date range, source and sorting', () => {
+  const { error, value } = listOrdersQuery.validate({
+    q: ' #JBL-20261209 ',
+    from: '2026-12-01',
+    to: '2026-12-09',
+    order_source: 'WHATSAPP',
+    sort_by: 'estimated_completion_at',
+    sort_order: 'asc',
+  });
+  assert.equal(error, undefined);
+  assert.equal(value.q, '#JBL-20261209');
+  assert.equal(listOrdersQuery.validate({ q: '' }).error, undefined);
+});
+
+test('list query rejects unknown sort, source, invalid dates and long search terms', () => {
+  const invalid = [
+    { sort_by: 'customer_phone' },
+    { sort_order: 'up' },
+    { order_source: 'TELEGRAM' },
+    { from: '2026-02-30' },
+    { to: '09-12-2026' },
+    { q: 'x'.repeat(101) },
+  ];
+  for (const query of invalid) {
+    assert.ok(listOrdersQuery.validate(query).error, JSON.stringify(query));
+  }
+});
+
+test('status update body: order_status required, boolean override, reason up to 255 chars', () => {
+  const { error, value } = updateOrderStatus.validate({ order_status: 'READY' });
+  assert.equal(error, undefined);
+  assert.deepEqual(value, { order_status: 'READY', allow_unpaid_completion: false });
+  assert.equal(updateOrderStatus.validate({ order_status: 'CANCELLED', reason: null }).error, undefined);
+  assert.equal(updateOrderStatus.validate({ order_status: 'CANCELLED', reason: '' }).error, undefined);
+  assert.equal(updateOrderStatus.validate({ order_status: 'CANCELLED', reason: 'x'.repeat(255) }).error, undefined);
+
+  const invalid = [
+    {},
+    { order_status: '' },
+    { order_status: 'DONE' },
+    { order_status: 'COMPLETED', allow_unpaid_completion: 'ya' },
+    { order_status: 'CANCELLED', reason: 'x'.repeat(256) },
+    { order_status: 'CANCELLED', reason: 123 },
+  ];
+  for (const body of invalid) {
+    assert.ok(updateOrderStatus.validate(body).error, JSON.stringify(body));
+  }
 });
 
 test('transaction rejects zero/negative amount and unknown payment method', () => {

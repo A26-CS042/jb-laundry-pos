@@ -4,11 +4,15 @@
  */
 
 import Joi from 'joi';
-import { AdditionalService, ClothingType, LaundryType, OrderStatus, PaymentStatus } from '@prisma/client';
+import { AdditionalService, ClothingType, LaundryType, OrderSource, OrderStatus, PaymentStatus } from '@prisma/client';
+import { businessDate } from './dashboard.validation';
 
 const CLOTHING_TYPES = Object.values(ClothingType);
 const LAUNDRY_TYPES = Object.values(LaundryType);
 const ADDITIONAL_SERVICES = Object.values(AdditionalService);
+const ORDER_STATUSES = Object.values(OrderStatus);
+const ORDER_SOURCES = Object.values(OrderSource);
+const ORDER_SORT_FIELDS = ['created_at', 'estimated_completion_at', 'total_price'];
 const IRONING_SERVICES = [AdditionalService.SETRIKA, AdditionalService.SETRIKA_EXPRESS, AdditionalService.SETRIKA_KILAT];
 
 // Batas kolom orders.weight_kg DECIMAL(5,2).
@@ -114,11 +118,47 @@ export const listOrdersQuery = Joi.object({
     'number.max': 'Parameter limit maksimal 100.',
   }),
   order_status: Joi.string()
-    .valid(...Object.values(OrderStatus))
-    .messages({ 'any.only': `order_status harus salah satu dari: ${Object.values(OrderStatus).join(', ')}.` }),
+    .valid(...ORDER_STATUSES)
+    .messages({ 'any.only': `order_status harus salah satu dari: ${ORDER_STATUSES.join(', ')}.` }),
   payment_status: Joi.string()
     .valid(...Object.values(PaymentStatus))
     .messages({ 'any.only': `payment_status harus salah satu dari: ${Object.values(PaymentStatus).join(', ')}.` }),
+  order_source: Joi.string()
+    .valid(...ORDER_SOURCES)
+    .messages({ 'any.only': `order_source harus salah satu dari: ${ORDER_SOURCES.join(', ')}.` }),
+  q: Joi.string().trim().allow('').max(100).messages({
+    'string.base': 'Kata kunci pencarian (q) harus berupa teks.',
+    'string.max': 'Kata kunci pencarian (q) maksimal 100 karakter.',
+  }),
+  // Rentang tanggal dibuat (WIB); batas maksimal 366 hari dicek di service lewat resolveRange().
+  from: businessDate,
+  to: businessDate,
+  // Default urutan (created_at desc) diisi di service agar query lama tetap identik.
+  sort_by: Joi.string()
+    .valid(...ORDER_SORT_FIELDS)
+    .messages({ 'any.only': `sort_by harus salah satu dari: ${ORDER_SORT_FIELDS.join(', ')}.` }),
+  sort_order: Joi.string().valid('asc', 'desc').messages({
+    'any.only': 'sort_order hanya boleh asc atau desc.',
+  }),
+});
+
+export const updateOrderStatus = Joi.object({
+  order_status: Joi.string()
+    .valid(...ORDER_STATUSES)
+    .required()
+    .messages({
+      'string.base': 'Status tujuan (order_status) harus berupa teks.',
+      'string.empty': 'Status tujuan (order_status) tidak boleh kosong.',
+      'any.only': `Status tujuan (order_status) harus salah satu dari: ${ORDER_STATUSES.join(', ')}.`,
+      'any.required': 'Status tujuan (order_status) wajib diisi.',
+    }),
+  allow_unpaid_completion: Joi.boolean().default(false).messages({
+    'boolean.base': 'allow_unpaid_completion harus bernilai true atau false.',
+  }),
+  reason: Joi.string().trim().allow(null, '').max(255).messages({
+    'string.base': 'Alasan perubahan status (reason) harus berupa teks.',
+    'string.max': 'Alasan perubahan status (reason) maksimal 255 karakter.',
+  }),
 });
 
 export const orderIdParam = Joi.object({
@@ -140,6 +180,7 @@ export const parseWhatsAppChat = Joi.object({
 export default {
   createOrder,
   listOrdersQuery,
+  updateOrderStatus,
   orderIdParam,
   parseWhatsAppChat,
 };

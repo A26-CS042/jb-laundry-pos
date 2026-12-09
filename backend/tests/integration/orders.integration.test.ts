@@ -160,6 +160,37 @@ describe('POST /orders', () => {
     assert.equal(new Set(codes).size, 5);
     assert.deepEqual(codes.map((c: string) => c.slice(-3)), ['001', '002', '003', '004', '005']);
   });
+
+  test('stores the phone as 08xx and snapshots the SLA estimate at creation', async () => {
+    const r = await api('POST', '/orders', biasa({ customer_phone: '+6281200000009' }));
+    assert.equal(r.status, 201);
+    assert.equal(r.json.data.customer_phone, '081200000009');
+    assert.equal(r.json.data.estimate_source, 'SLA');
+    assert.equal(r.json.data.status_reason, null);
+    // Seed: Cuci Komplit Reguler ber-SLA 72 jam.
+    const slaMs = new Date(r.json.data.estimated_completion_at).getTime() - new Date(r.json.data.created_at).getTime();
+    assert.equal(slaMs, 72 * 3_600_000);
+
+    await prisma.service.update({
+      where: { dimension_code: { dimension: 'LAUNDRY_TYPE', code: 'REGULER' } },
+      data: { default_duration_hours: 24 },
+    });
+    const receipt = await api('GET', `/orders/${r.json.data.id}/receipt`);
+    assert.deepEqual(receipt.json.data.estimated_completion, { at: r.json.data.estimated_completion_at, source: 'SLA' });
+
+    const link = await api('GET', `/orders/${r.json.data.id}/whatsapp-link`);
+    assert.equal(link.json.data.wa_number, '6281200000009');
+  });
+
+  test('a service without an SLA stores no estimate', async () => {
+    // Seed: KHUSUS dan varian setrika belum punya SLA.
+    const r = await api('POST', '/orders', biasa({ laundry_type: 'KHUSUS', additional_service: 'SETRIKA', weight_kg: 2 }));
+    assert.equal(r.status, 201);
+    assert.equal(r.json.data.estimated_completion_at, null);
+    assert.equal(r.json.data.estimate_source, null);
+    const receipt = await api('GET', `/orders/${r.json.data.id}/receipt`);
+    assert.deepEqual(receipt.json.data.estimated_completion, { at: null, source: null });
+  });
 });
 
 describe('GET /orders and GET /orders/:id', () => {
@@ -184,6 +215,66 @@ describe('GET /orders and GET /orders/:id', () => {
   test('detail returns 404 for an unknown id and 400 for a non-UUID', async () => {
     assert.equal((await api('GET', '/orders/6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f')).status, 404);
     assert.equal((await api('GET', '/orders/bukan-uuid')).status, 400);
+  });
+
+  const namesFor = async (query: string): Promise<string[]> => {
+    const r = await api('GET', `/orders?${query}`);
+    assert.equal(r.status, 200, `${query}: ${JSON.stringify(r.json)}`);
+    assert.deepEqual(Object.keys(r.json.meta).sort(), ['limit', 'page', 'total', 'total_pages']);
+    return r.json.data.map((o: { customer_name: string }) => o.customer_name);
+  };
+
+  test('q finds orders by full or partial code, name, and phone typed as 08 or 62', async () => {
+    const first = (await api('POST', '/orders', biasa(customer(1)))).json.data;
+    await api('POST', '/orders', biasa(customer(2)));
+    await api('POST', '/orders', biasa({ customer_name: 'Pelanggan Demo 3', customer_phone: '+6281200000003' }));
+
+    const search = (q: string) => namesFor(`q=${encodeURIComponent(q)}`);
+    const [, date, seq] = first.order_code.split('-');
+
+    assert.deepEqual(await search(`#${first.order_code}`), ['Pelanggan Demo 1']);
+    assert.deepEqual(await search(`#jbl ${date} ${seq}`), ['Pelanggan Demo 1']);
+    assert.equal((await search(`JBL-${date}`)).length, 3);
+    assert.deepEqual(await search('demo 2'), ['Pelanggan Demo 2']);
+    assert.deepEqual(await search('6281200000003'), ['Pelanggan Demo 3']);
+    assert.deepEqual(await search('+62 812-0000-0003'), ['Pelanggan Demo 3']);
+    assert.deepEqual(await search('081200000003'), ['Pelanggan Demo 3']);
+    assert.deepEqual(await search('0003'), ['Pelanggan Demo 3']);
+    assert.deepEqual(await search('tidak-ada'), []);
+  });
+
+  test('filters by WIB creation date and order source, rejecting bad ranges', async () => {
+    const lastMinute = (await api('POST', '/orders', biasa(customer(1)))).json.data;
+    const midnight = (await api('POST', '/orders', biasa({ ...customer(2), order_source: 'WHATSAPP' }))).json.data;
+    // 1 Nov 2026 23.59 WIB vs 2 Nov 2026 00.00 WIB.
+    await prisma.order.update({ where: { id: lastMinute.id }, data: { created_at: new Date('2026-11-01T16:59:00Z') } });
+    await prisma.order.update({ where: { id: midnight.id }, data: { created_at: new Date('2026-11-01T17:00:00Z') } });
+
+    assert.deepEqual(await namesFor('from=2026-11-01&to=2026-11-01'), ['Pelanggan Demo 1']);
+    assert.deepEqual(await namesFor('from=2026-11-02&to=2026-11-02'), ['Pelanggan Demo 2']);
+    assert.deepEqual(await namesFor('from=2026-11-01&to=2026-11-02&order_source=WHATSAPP'), ['Pelanggan Demo 2']);
+    assert.deepEqual(await namesFor('from=2026-10-01&to=2026-10-31'), []);
+
+    assert.equal((await api('GET', '/orders?from=2026-11-05&to=2026-11-01')).status, 400);
+    assert.equal((await api('GET', '/orders?from=2025-01-01&to=2026-11-01')).status, 400);
+    assert.equal((await api('GET', '/orders?from=2026-02-30')).status, 400);
+    assert.equal((await api('GET', '/orders?order_source=TELEGRAM')).status, 400);
+  });
+
+  test('sorts by total_price or estimated_completion_at with empty estimates last', async () => {
+    await api('POST', '/orders', biasa({ ...customer(1), laundry_type: 'REGULER', weight_kg: 3.5 })); // Rp25.000, SLA 72 jam
+    await api('POST', '/orders', biasa({ ...customer(2), laundry_type: 'EXPRESS', weight_kg: 2 })); // Rp20.000, SLA 24 jam
+    await api('POST', '/orders', biasa({ ...customer(3), laundry_type: 'KILAT', weight_kg: 2.5 })); // Rp30.000, SLA 12 jam
+    await api('POST', '/orders', biasa({ ...customer(4), laundry_type: 'KHUSUS', additional_service: 'SETRIKA', weight_kg: 2 })); // Rp12.000, tanpa SLA
+
+    const order = async (query: string): Promise<string[]> => (await namesFor(query)).map((name) => name.slice(-1));
+
+    assert.deepEqual(await order('sort_by=total_price&sort_order=asc'), ['4', '2', '1', '3']);
+    assert.deepEqual(await order('sort_by=total_price&sort_order=desc'), ['3', '1', '2', '4']);
+    assert.deepEqual(await order('sort_by=estimated_completion_at&sort_order=asc'), ['3', '2', '1', '4']);
+    assert.deepEqual(await order('sort_by=estimated_completion_at&sort_order=desc'), ['1', '2', '3', '4']);
+    assert.deepEqual(await order('sort_order=asc'), ['1', '2', '3', '4']);
+    assert.equal((await api('GET', '/orders?sort_by=customer_phone')).status, 400);
   });
 });
 

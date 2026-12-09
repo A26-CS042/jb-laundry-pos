@@ -7,13 +7,13 @@
  * tautan wa.me untuk kasir.
  */
 
-import { Order, Service, Transaction } from '@prisma/client';
+import { EstimateSource, Order, OrderStatus, Service, Transaction } from '@prisma/client';
 import prisma from '../config/prisma';
 import { BUSINESS_NAME, PUBLIC_WEB_URL } from '../config/env';
 import AppError from '../utils/appError';
 import { formatDateTimeId, formatRupiah, formatWeightKg, PAYMENT_METHOD_LABELS } from '../utils/format';
 import { maskPhone, toWaNumber } from '../utils/phone';
-import { IRONING_SERVICES } from './pricing.service';
+import { IRONING_SERVICES, resolveSlaHours } from './pricing.service';
 
 const HOUR_MS = 3_600_000;
 
@@ -25,8 +25,6 @@ export interface ReceiptServiceInfo {
 }
 
 export type OrderWithTransactions = Order & { transactions: Transaction[] };
-
-export type EstimateSource = 'MODEL' | 'SLA';
 
 const humanizeCode = (code: string): string =>
   code
@@ -42,19 +40,19 @@ const cleanText = (value: string): string =>
     .trim();
 
 /**
- * Prediksi model DS (estimated_completion_at) diutamakan. Selama integrasi DS
- * belum mengisi kolom itu, dipakai SLA standar dari tabel services; untuk
- * KHUSUS (setrika saja) SLA mengikuti varian setrika yang dipilih.
+ * Estimasi tersimpan di order (snapshot SLA saat order dibuat, atau prediksi DS)
+ * diutamakan. Order lama tanpa snapshot tetap dihitung dari SLA tabel services;
+ * untuk KHUSUS (setrika saja) SLA mengikuti varian setrika yang dipilih.
  */
 export const estimateCompletion = (
-  order: Pick<Order, 'estimated_completion_at' | 'created_at' | 'laundry_type'>,
+  order: Pick<Order, 'estimated_completion_at' | 'estimate_source' | 'created_at' | 'laundry_type'>,
   info: ReceiptServiceInfo
 ): { at: Date | null; source: EstimateSource | null } => {
   if (order.estimated_completion_at) {
-    return { at: order.estimated_completion_at, source: 'MODEL' };
+    // Sebelum snapshot SLA ada, kolom ini hanya diisi prediksi DS, jadi nilai lama tanpa sumber dianggap MODEL.
+    return { at: order.estimated_completion_at, source: order.estimate_source ?? 'MODEL' };
   }
-  const hours =
-    order.laundry_type === 'KHUSUS' ? info.additional?.default_duration_hours : info.laundry?.default_duration_hours;
+  const hours = resolveSlaHours(order.laundry_type, info.laundry, info.additional);
   if (!hours) {
     return { at: null, source: null };
   }
@@ -132,12 +130,38 @@ const paymentLine = (receipt: Receipt): string => {
   return 'Pembayaran: Belum dibayar';
 };
 
+/** RECEIVED sengaja tanpa baris status agar teks nota awal tetap sama seperti sebelum lifecycle status ada. */
+const statusLine = (receipt: Receipt): string | null => {
+  switch (receipt.order_status) {
+    case 'PROCESSING':
+      return 'Status pesanan: Sedang diproses';
+    case 'READY':
+      // Order WhatsApp diantar ke pelanggan, sama dengan pemetaan READY di UI kasir.
+      return receipt.order_source === 'WHATSAPP' ? 'Status pesanan: Siap diantar' : 'Status pesanan: Siap diambil';
+    case 'COMPLETED':
+      return 'Status pesanan: Selesai';
+    case 'CANCELLED':
+      return 'Status pesanan: Dibatalkan';
+    default:
+      return null;
+  }
+};
+
+// Estimasi selesai hanya relevan selama cucian belum siap.
+const STATUSES_WITH_ESTIMATE: ReadonlySet<OrderStatus> = new Set<OrderStatus>(['RECEIVED', 'PROCESSING']);
+
+const estimateLine = (receipt: Receipt): string =>
+  receipt.estimated_completion.at
+    ? `Estimasi selesai: ${formatDateTimeId(receipt.estimated_completion.at)}`
+    : 'Estimasi selesai: akan dikonfirmasi kasir';
+
 /** Teks ringkas untuk wa.me; sengaja tanpa nomor HP, alamat, maupun catatan internal. */
 export const buildWhatsAppText = (receipt: Receipt): string => {
   const { service } = receipt;
   const hasExtra =
     service.additional_service !== 'TIDAK_ADA' &&
     !(service.laundry_type === 'KHUSUS' && IRONING_SERVICES.has(service.additional_service));
+  const status = statusLine(receipt);
 
   const lines = [
     `Halo Kak ${cleanText(receipt.customer_name)},`,
@@ -148,10 +172,8 @@ export const buildWhatsAppText = (receipt: Receipt): string => {
     ...(hasExtra ? [`Tambahan: ${service.additional_service_name}`] : []),
     `Total: ${formatRupiah(receipt.pricing.total_price)}`,
     paymentLine(receipt),
-    ...(receipt.order_status === 'CANCELLED' ? ['Status pesanan: Dibatalkan'] : []),
-    receipt.estimated_completion.at
-      ? `Estimasi selesai: ${formatDateTimeId(receipt.estimated_completion.at)}`
-      : 'Estimasi selesai: akan dikonfirmasi kasir',
+    ...(status ? [status] : []),
+    ...(STATUSES_WITH_ESTIMATE.has(receipt.order_status) ? [estimateLine(receipt)] : []),
     '',
     `Nota digital: ${receipt.receipt_url}`,
   ];

@@ -11,11 +11,18 @@ import {
 } from '@prisma/client';
 import prisma from '../config/prisma';
 import AppError from '../utils/appError';
-import { nextOrderCode, orderCodePrefix } from '../utils/orderCode';
-import { calculateOrderPrice } from './pricing.service';
+import { resolveRange, toUtcBounds } from '../utils/dateRange';
+import { nextOrderCode, normalizeOrderCode, orderCodePrefix } from '../utils/orderCode';
+import { normalizePhoneLocal } from '../utils/phone';
+import { calculateOrderPrice, resolveSlaHours } from './pricing.service';
 import { getPricingConfig } from './tariff.service';
 
 const MAX_ORDER_CODE_ATTEMPTS = 10;
+const HOUR_MS = 3_600_000;
+// Bila filter hanya mengirim `to`, `from` diisi 30 hari sebelumnya (sama dengan default tren dasbor).
+const DEFAULT_LIST_RANGE_DAYS = 30;
+// Potongan angka yang lebih pendek terlalu umum untuk dicocokkan ke nomor HP.
+const MIN_PHONE_SEARCH_DIGITS = 4;
 
 export interface CreateOrderInput {
   customer_name: string;
@@ -33,17 +40,25 @@ export interface CreateOrderInput {
   ai_extracted_metadata?: Record<string, unknown> | null;
 }
 
+export type OrderSortField = 'created_at' | 'estimated_completion_at' | 'total_price';
+
 export interface ListOrdersQuery {
   page: number;
   limit: number;
   order_status?: OrderStatus;
   payment_status?: PaymentStatus;
+  order_source?: OrderSource;
+  q?: string;
+  from?: string;
+  to?: string;
+  sort_by?: OrderSortField;
+  sort_order?: Prisma.SortOrder;
 }
 
 type OrderWithPayments = Order & { transactions: Transaction[] };
 type OrderWithAmounts = Order & { transactions: Array<Pick<Transaction, 'amount'>> };
 
-const sumPaid = (transactions: Array<Pick<Transaction, 'amount'>>): number =>
+export const sumPaid = (transactions: Array<Pick<Transaction, 'amount'>>): number =>
   transactions.reduce((total, t) => total + t.amount, 0);
 
 const serializeOrderBase = (order: Order) => ({
@@ -88,7 +103,13 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
     rounding
   );
 
-  const prefix = orderCodePrefix(new Date());
+  const now = new Date();
+  const slaHours = resolveSlaHours(
+    input.laundry_type,
+    tariffs.laundry[input.laundry_type],
+    tariffs.additional[input.additional_service]
+  );
+  const prefix = orderCodePrefix(now);
 
   // Kode order berurutan per hari; bila dua kasir menyimpan bersamaan, salah satu
   // terkena unique constraint lalu mengambil nomor berikutnya.
@@ -104,7 +125,7 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
         data: {
           order_code: nextOrderCode(prefix, last?.order_code ?? null),
           customer_name: input.customer_name,
-          customer_phone: input.customer_phone,
+          customer_phone: normalizePhoneLocal(input.customer_phone),
           pickup_address: emptyToNull(input.pickup_address),
           order_source: input.order_source,
           clothing_type: input.clothing_type,
@@ -112,11 +133,15 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
           additional_service: input.additional_service,
           weight_kg: new Prisma.Decimal(input.weight_kg ?? 0),
           ...breakdown,
+          // Snapshot SLA saat nota terbit: SLA tarif yang diedit kemudian tidak menggeser estimasi nota ini.
+          estimated_completion_at: slaHours ? new Date(now.getTime() + slaHours * HOUR_MS) : null,
+          estimate_source: slaHours ? 'SLA' : null,
           notes: emptyToNull(input.notes),
           raw_whatsapp_text: emptyToNull(input.raw_whatsapp_text),
           ai_intent_result: emptyToNull(input.ai_intent_result),
           ai_extracted_metadata: (input.ai_extracted_metadata ?? undefined) as Prisma.InputJsonValue | undefined,
           created_by: createdBy,
+          created_at: now,
         },
       });
       return serializeOrderSummary({ ...order, transactions: [] });
@@ -129,14 +154,67 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
   throw new AppError(409, 'Gagal membuat kode order unik. Silakan coba simpan kembali.');
 };
 
-export const listOrders = async ({ page, limit, order_status, payment_status }: ListOrdersQuery) => {
-  const where: Prisma.OrderWhereInput = { order_status, payment_status };
+/** Nomor tersimpan berformat 08xx, jadi ketikan 62xx / +62xx / 0062xx juga dicari dalam versi lokalnya. */
+const phoneSearchTerms = (term: string): string[] => {
+  const digits = term.replace(/\D/g, '');
+  if (digits.length < MIN_PHONE_SEARCH_DIGITS) return [];
+  const local = /^(?:0062|62)/.test(digits) ? normalizePhoneLocal(digits) : digits;
+  return [...new Set([digits, local])].filter((t) => t.length >= MIN_PHONE_SEARCH_DIGITS);
+};
+
+const buildSearchFilter = (q: string | undefined): Prisma.OrderWhereInput[] | undefined => {
+  const term = q?.trim();
+  if (!term) return undefined;
+
+  const conditions: Prisma.OrderWhereInput[] = [
+    { order_code: { contains: term.replace(/^#\s*/, ''), mode: 'insensitive' } },
+    { customer_name: { contains: term, mode: 'insensitive' } },
+    ...phoneSearchTerms(term).map((digits) => ({ customer_phone: { contains: digits } })),
+  ];
+  // Kode nota utuh berspasi (mis. "#jbl 20261127 001") tidak tertangkap `contains`.
+  const fullCode = normalizeOrderCode(term);
+  if (fullCode) conditions.push({ order_code: fullCode });
+  return conditions;
+};
+
+/** created_at & id menjadi kunci tambahan agar urutan stabil antarhalaman saat nilai utama kembar. */
+const buildOrderBy = (sortBy: OrderSortField, sortOrder: Prisma.SortOrder): Prisma.OrderOrderByWithRelationInput[] => {
+  if (sortBy === 'estimated_completion_at') {
+    return [{ estimated_completion_at: { sort: sortOrder, nulls: 'last' } }, { created_at: 'desc' }, { id: 'asc' }];
+  }
+  if (sortBy === 'total_price') {
+    return [{ total_price: sortOrder }, { created_at: 'desc' }, { id: 'asc' }];
+  }
+  return [{ created_at: sortOrder }, { id: sortOrder }];
+};
+
+export const listOrders = async ({
+  page,
+  limit,
+  order_status,
+  payment_status,
+  order_source,
+  q,
+  from,
+  to,
+  sort_by = 'created_at',
+  sort_order = 'desc',
+}: ListOrdersQuery) => {
+  const where: Prisma.OrderWhereInput = { order_status, payment_status, order_source };
+
+  if (from || to) {
+    const { start, end } = toUtcBounds(resolveRange({ from, to }, DEFAULT_LIST_RANGE_DAYS));
+    where.created_at = { gte: start, lt: end };
+  }
+
+  const search = buildSearchFilter(q);
+  if (search) where.OR = search;
 
   const [total, orders] = await prisma.$transaction([
     prisma.order.count({ where }),
     prisma.order.findMany({
       where,
-      orderBy: { created_at: 'desc' },
+      orderBy: buildOrderBy(sort_by, sort_order),
       skip: (page - 1) * limit,
       take: limit,
       include: { transactions: { select: { amount: true } } },

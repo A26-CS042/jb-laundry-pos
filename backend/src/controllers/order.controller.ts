@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import * as orderService from '../services/order.service';
-import requireUserId from '../utils/requestUser';
+import * as orderStatusService from '../services/orderStatus.service';
+import requireUserId, { requireUser } from '../utils/requestUser';
 import { success } from '../utils/response';
 
 export const create = async (req: Request, res: Response): Promise<void> => {
@@ -28,5 +29,22 @@ export const detail = async (req: Request, res: Response): Promise<void> => {
     statusCode: 200,
     message: 'Rincian pesanan berhasil dimuat.',
     data: order,
+  });
+};
+
+export const updateStatus = async (req: Request, res: Response): Promise<void> => {
+  const { role } = requireUser(req);
+  const { changed, previous_status, order } = await orderStatusService.updateOrderStatus(
+    req.params.id,
+    req.body as orderStatusService.UpdateOrderStatusInput,
+    role
+  );
+  success(res, {
+    statusCode: 200,
+    message: changed
+      ? `Status pesanan ${order.order_code} diperbarui dari ${previous_status} ke ${order.order_status}.`
+      : `Status pesanan ${order.order_code} sudah ${order.order_status}; tidak ada perubahan.`,
+    data: order,
+    meta: { changed, previous_status },
   });
 };

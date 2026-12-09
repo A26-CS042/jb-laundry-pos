@@ -6,7 +6,7 @@
 import Joi from 'joi';
 import { isValidDateString } from '../utils/dateRange';
 
-const businessDate = Joi.string()
+export const businessDate = Joi.string()
   .custom((value: string, helpers) => (isValidDateString(value) ? value : helpers.error('any.invalid')))
   .messages({
     'string.base': 'Tanggal {{#label}} harus berupa teks YYYY-MM-DD.',

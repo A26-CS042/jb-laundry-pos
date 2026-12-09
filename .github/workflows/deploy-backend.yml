@@ -3,7 +3,6 @@ name: Deploy Backend to Vercel
 on:
   push:
     branches:
-      - development
       - main
     paths:
       - 'backend/**'

@@ -16,9 +16,17 @@ test('parseClientOrigins defaults to localhost:5173 when undefined or blank', ()
 test('parseClientOrigins normalizes trailing slashes and trims comma-separated origins', () => {
   assert.deepEqual(parseClientOrigins('http://localhost:5173/'), ['http://localhost:5173']);
   assert.deepEqual(
-    parseClientOrigins(' http://localhost:5173/ , , https://jb-laundry.vercel.app/// '),
-    ['http://localhost:5173', 'https://jb-laundry.vercel.app']
+    parseClientOrigins(' http://localhost:5173/ , , https://domain-umkm.com/// '),
+    ['http://localhost:5173', 'https://domain-umkm.com']
   );
+});
+
+test('parseClientOrigins rejects open wildcard * and invalid origin patterns (fail-closed)', (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  assert.deepEqual(parseClientOrigins('*'), []);
+  assert.deepEqual(parseClientOrigins('https://*, http://localhost:5173, *'), ['http://localhost:5173']);
+  assert.deepEqual(parseClientOrigins('https://*.com, *://domain-umkm.com, null'), []);
+  assert.equal(warn.mock.callCount(), 6);
 });
 
 test('isOriginAllowed permits requests without an Origin header (curl, server-to-server)', () => {
@@ -26,44 +34,46 @@ test('isOriginAllowed permits requests without an Origin header (curl, server-to
 });
 
 test('isOriginAllowed matches exact origins with or without trailing slashes and rejects others', () => {
-  const allowed = ['http://localhost:5173', 'https://jb-laundry.vercel.app'];
+  const allowed = ['http://localhost:5173', 'https://domain-umkm.com'];
   assert.equal(isOriginAllowed('http://localhost:5173', allowed), true);
-  assert.equal(isOriginAllowed('https://jb-laundry.vercel.app/', allowed), true);
+  assert.equal(isOriginAllowed('https://domain-umkm.com/', allowed), true);
   assert.equal(isOriginAllowed('https://evil.example.com', allowed), false);
 });
 
-test('isOriginAllowed supports wildcard * and subdomain wildcard patterns', () => {
-  assert.equal(isOriginAllowed('https://anything.example.com', ['*']), true);
+test('isOriginAllowed rejects open wildcard * and null origin while supporting strict subdomain wildcards', () => {
+  assert.equal(isOriginAllowed('https://anything.example.com', ['*']), false);
+  assert.equal(isOriginAllowed('null', ['null', 'http://localhost:5173']), false);
+  assert.equal(isOriginAllowed('https://domain-umkm.com', []), false);
 
-  const previewAllowed = ['http://localhost:5173', 'https://*.vercel.app'];
-  assert.equal(isOriginAllowed('https://jb-laundry-preview.vercel.app', previewAllowed), true);
-  assert.equal(isOriginAllowed('https://evil-vercel.app', previewAllowed), false);
-  assert.equal(isOriginAllowed('https://foo.vercel.app.evil.com', previewAllowed), false);
+  const subdomainAllowed = ['http://localhost:5173', 'https://*.domain-umkm.com'];
+  assert.equal(isOriginAllowed('https://kasir.domain-umkm.com', subdomainAllowed), true);
+  assert.equal(isOriginAllowed('https://evil-domain-umkm.com', subdomainAllowed), false);
+  assert.equal(isOriginAllowed('https://foo.domain-umkm.com.evil.com', subdomainAllowed), false);
 });
 
 test('isOriginAllowed limits * to a single hostname label', () => {
-  const previewAllowed = ['https://*.vercel.app'];
-  assert.equal(isOriginAllowed('https://jb-laundry-git-feature-x-a26.vercel.app', previewAllowed), true);
-  assert.equal(isOriginAllowed('https://evil.com?.vercel.app', previewAllowed), false);
-  assert.equal(isOriginAllowed('https://a@evil.vercel.app', previewAllowed), false);
-  assert.equal(isOriginAllowed('https://evil.com/.vercel.app', previewAllowed), false);
-  assert.equal(isOriginAllowed('https://a.b.vercel.app', previewAllowed), false);
+  const subdomainAllowed = ['https://*.domain-umkm.com'];
+  assert.equal(isOriginAllowed('https://kasir-pos.domain-umkm.com', subdomainAllowed), true);
+  assert.equal(isOriginAllowed('https://evil.com?.domain-umkm.com', subdomainAllowed), false);
+  assert.equal(isOriginAllowed('https://a@evil.domain-umkm.com', subdomainAllowed), false);
+  assert.equal(isOriginAllowed('https://evil.com/.domain-umkm.com', subdomainAllowed), false);
+  assert.equal(isOriginAllowed('https://a.b.domain-umkm.com', subdomainAllowed), false);
 });
 
 test('resolveDefaultPublicWebUrl prefers a public https origin over localhost and skips wildcards', () => {
   assert.equal(
-    resolveDefaultPublicWebUrl(['http://localhost:5173', 'https://*.vercel.app', 'https://jb-laundry.vercel.app']),
-    'https://jb-laundry.vercel.app'
+    resolveDefaultPublicWebUrl(['http://localhost:5173', 'https://*.domain-umkm.com', 'https://domain-umkm.com']),
+    'https://domain-umkm.com'
   );
   assert.equal(
-    resolveDefaultPublicWebUrl(['https://localhost:5173', 'https://jb-laundry.vercel.app']),
-    'https://jb-laundry.vercel.app'
+    resolveDefaultPublicWebUrl(['https://localhost:5173', 'https://domain-umkm.com']),
+    'https://domain-umkm.com'
   );
 });
 
 test('resolveDefaultPublicWebUrl falls back to the first concrete origin, then localhost:5173', () => {
-  assert.equal(resolveDefaultPublicWebUrl(['http://localhost:5173', 'https://*.vercel.app']), 'http://localhost:5173');
-  assert.equal(resolveDefaultPublicWebUrl(['https://*.vercel.app']), 'http://localhost:5173');
+  assert.equal(resolveDefaultPublicWebUrl(['http://localhost:5173', 'https://*.domain-umkm.com']), 'http://localhost:5173');
+  assert.equal(resolveDefaultPublicWebUrl(['https://*.domain-umkm.com']), 'http://localhost:5173');
 });
 
 test('resolveTrustProxy defaults to 1 hop on Vercel or production and 0 elsewhere', () => {

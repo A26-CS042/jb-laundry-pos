@@ -5,6 +5,7 @@
 
 import { Router, Request, Response } from 'express';
 import validate from '../../middlewares/validate.middleware';
+import { apiRateLimiter, chatRateLimiter } from '../../middlewares/rateLimit.middleware';
 import { websiteChatSchema } from '../../validations/ai.validation';
 import * as aiController from '../../controllers/ai.controller';
 import asyncHandler from '../../utils/asyncHandler';
@@ -38,11 +39,14 @@ router.get('/health', (_req: Request, res: Response): Response => {
   });
 });
 
+// Health check dikecualikan dari rate limiter agar probe ketersediaan selalu merespons.
+router.use(apiRateLimiter);
+
 // Matriks akses: publik = /health, /services, /orders/:id/receipt, /chat, /auth/login, /auth/logout;
 // rute lain dilindungi per router lewat requireCashier (STAFF & OWNER) atau requireOwner.
 router.use('/auth', authRoutes);
 router.use('/ai', aiRoutes);
-router.post('/chat', validate(websiteChatSchema), asyncHandler(aiController.websiteChat));
+router.post('/chat', chatRateLimiter, validate(websiteChatSchema), asyncHandler(aiController.websiteChat));
 router.use('/services', serviceRoutes);
 router.use('/orders', orderRoutes);
 router.use('/transactions', transactionRoutes);

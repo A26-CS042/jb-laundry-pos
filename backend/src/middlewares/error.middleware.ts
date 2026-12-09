@@ -11,9 +11,13 @@ interface CustomError extends Error {
   code?: string;
   statusCode?: number;
   status?: number;
+  type?: string;
   meta?: { target?: string[] };
   isAxiosError?: boolean;
+  response?: { status?: number };
 }
+
+export const GENERIC_SERVER_ERROR_MESSAGE = 'Terjadi kesalahan internal pada server.';
 
 export const errorHandler = (err: CustomError, _req: Request, res: Response, _next: NextFunction): Response => {
   if (err instanceof AppError) {
@@ -27,6 +31,35 @@ export const errorHandler = (err: CustomError, _req: Request, res: Response, _ne
     return error(res, {
       statusCode: 409,
       message: 'Data sedang diperbarui oleh kasir lain. Silakan muat ulang lalu coba kembali.',
+    });
+  }
+
+  if (err.type === 'entity.too.large' || err.status === 413 || err.statusCode === 413) {
+    console.warn('[WARN] [Global Error Handler]: Ukuran payload request melebihi batas maksimum.');
+    return error(res, {
+      statusCode: 413,
+      message: 'Ukuran payload request melebihi batas maksimum yang diizinkan.',
+    });
+  }
+
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    console.warn('[WARN] [Global Error Handler]: Format payload JSON pada request body tidak valid.');
+    return error(res, {
+      statusCode: 400,
+      message: 'Format payload JSON pada request body tidak valid.',
+    });
+  }
+
+  if (err.isAxiosError) {
+    // Catat ringkasan aman saja agar err.config.headers (mis. FASTAPI_CUSTOM_HEADERS) tidak masuk log.
+    console.error('[ERROR] [Global Error Handler] [Axios]:', {
+      code: err.code,
+      status: err.response?.status,
+      message: err.message,
+    });
+    return error(res, {
+      statusCode: 503,
+      message: 'Layanan AI/Data Science sedang tidak dapat dijangkau. Silakan coba kembali atau gunakan estimasi standar.',
     });
   }
 
@@ -62,28 +95,17 @@ export const errorHandler = (err: CustomError, _req: Request, res: Response, _ne
     });
   }
 
-  if (err.isAxiosError) {
-    return error(res, {
-      statusCode: 503,
-      message: 'Layanan AI/Data Science sedang tidak dapat dijangkau. Silakan coba kembali atau gunakan estimasi standar.',
-      errors: [{ message: err.message }],
-    });
-  }
-
-  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
-    return error(res, {
-      statusCode: 400,
-      message: 'Format payload JSON pada request body tidak valid.',
-    });
-  }
-
-  const statusCode = err.statusCode || 500;
-  const message = err.message || 'Terjadi kesalahan internal pada server.';
+  const rawStatus = err.statusCode ?? err.status ?? 500;
+  const statusCode = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus <= 599 ? rawStatus : 500;
+  const isProduction = process.env.NODE_ENV === 'production';
+  const isDevelopment = process.env.NODE_ENV === 'development';
+  const message =
+    statusCode >= 500 && isProduction ? GENERIC_SERVER_ERROR_MESSAGE : err.message || GENERIC_SERVER_ERROR_MESSAGE;
 
   return error(res, {
     statusCode,
     message,
-    errors: process.env.NODE_ENV === 'development' ? err.stack : undefined,
+    errors: isDevelopment ? err.stack : undefined,
   });
 };
 

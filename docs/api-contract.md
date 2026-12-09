@@ -25,7 +25,9 @@ Gagal:
 | `403` | Peran tidak berhak (misal `STAFF` membuka dasbor), login ke akun nonaktif, atau `Origin` request bercookie tidak terdaftar |
 | `404` | Pesanan tidak ditemukan |
 | `409` | Pesanan sudah lunas / dibatalkan, atau bentrok dengan kasir lain (coba lagi) |
+| `413` | Ukuran payload request melebihi batas maksimum (`256kb`) |
 | `422` | Lolos Joi tetapi melanggar aturan bisnis (tarif tidak aktif, nominal melebihi sisa tagihan, biaya kiloan Rp0) |
+| `429` | Terlalu banyak permintaan (rate limit terlampaui; lihat header `Retry-After`) |
 | `500` | Konfigurasi server belum lengkap (misal tabel `settings` kosong atau `JWT_SECRET` belum diisi) |
 | `503` | Basis data atau layanan AI/DS tidak dapat dijangkau |
 

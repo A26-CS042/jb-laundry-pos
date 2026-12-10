@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, Loader2, ReceiptText, RefreshCw, RotateCcw } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation } from 'react-router-dom';
+import { AlertCircle, Loader2, ReceiptText, RefreshCw, RotateCcw, Sparkles } from 'lucide-react';
 import { AppShell } from '../components/pos/AppShell';
 import { CustomerCard } from '../components/pos/CustomerCard';
 import { ServiceSelectionCard } from '../components/pos/ServiceSelectionCard';
@@ -12,6 +13,7 @@ import { Button } from '../components/ui/button';
 import { useApp } from '../context/AppContext';
 import {
   AdditionalService,
+  AiParsedDraft,
   ClothingType,
   CreatedOrderData,
   CreateOrderPayload,
@@ -67,8 +69,25 @@ function mapIroningAdditionalService(pkg: SpeedPackage): AdditionalService {
   return 'SETRIKA';
 }
 
+interface CashierLocationState {
+  prefillDraft?: AiParsedDraft;
+  rawWhatsappText?: string;
+}
+
 export function CashierPosPage(): JSX.Element {
+  const location = useLocation();
+  const routeState = (location.state as CashierLocationState | null) ?? null;
+  const appliedPrefillRef = useRef<boolean>(false);
   const { user, orders, addOrder, pushToast } = useApp();
+
+  // State asal autofill AI Parser WA (CS042-79)
+  const [autofillMeta, setAutofillMeta] = useState<{
+    isFallback: boolean;
+    needsManualReview: boolean;
+    intent: string;
+    rawWhatsappText?: string;
+    pickupAddress?: string;
+  } | null>(null);
 
   // Data Pelanggan
   const [customerName, setCustomerName] = useState<string>('');
@@ -127,6 +146,49 @@ export function CashierPosPage(): JSX.Element {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (appliedPrefillRef.current || !routeState?.prefillDraft) return;
+    appliedPrefillRef.current = true;
+    const draft = routeState.prefillDraft;
+    if (draft.customerName && draft.customerName !== 'Pelanggan WA') {
+      setCustomerName(draft.customerName);
+    }
+    if (draft.customerPhone) {
+      setCustomerPhone(draft.customerPhone);
+    }
+    setServiceTab(draft.clothingType === 'SATUAN' ? 'SATUAN' : 'KILOAN');
+    setWashMode(draft.washMode);
+    setSpeedPackage(draft.speedPackage);
+    setHasTreatment(draft.hasTreatment);
+    if (draft.estimatedWeightKg > 0) {
+      setWeightInput(String(draft.estimatedWeightKg).replace('.', ','));
+    }
+    if (draft.satuanItems.length > 0) {
+      const qtyMap: Record<string, number> = {};
+      for (const s of draft.satuanItems) {
+        qtyMap[s.itemId] = s.quantity;
+      }
+      setSatuanQuantities(qtyMap);
+    }
+    if (draft.notes) {
+      setNotes(draft.notes);
+    }
+    setAutofillMeta({
+      isFallback: draft.isFallback,
+      needsManualReview: draft.needsManualReview,
+      intent: draft.intent,
+      rawWhatsappText: routeState.rawWhatsappText,
+      pickupAddress: draft.pickupAddress,
+    });
+    pushToast(
+      'info',
+      'Form terisi otomatis dari Parser WA',
+      draft.needsManualReview
+        ? 'Periksa kembali berat & rincian layanan sebelum menerbitkan nota.'
+        : 'Siap diverifikasi kasir sebelum menerbitkan nota.'
+    );
+  }, [routeState, pushToast]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 60000);
@@ -248,6 +310,7 @@ export function CashierPosPage(): JSX.Element {
       setSubmitError(null);
       setPendingPaymentOrder(null);
       setCopiedReceipt(false);
+      setAutofillMeta(null);
       if (showFeedbackToast) {
         pushToast('info', 'Form dikosongkan', 'Siap menerima transaksi pelanggan berikutnya.');
       }
@@ -450,14 +513,16 @@ export function CashierPosPage(): JSX.Element {
     return {
       customer_name: customerName.trim(),
       customer_phone: normalizePhone(customerPhone),
-      pickup_address: null,
-      order_source: 'WALK_IN',
+      pickup_address: autofillMeta?.pickupAddress || null,
+      order_source: autofillMeta ? 'WHATSAPP' : 'WALK_IN',
       clothing_type: clothingType,
       laundry_type: laundryType,
       additional_service: additionalService,
       weight_kg: clothingType === 'SATUAN' ? 0 : validWeightKg,
       satuan_price: pricing.combinedSatuanPrice,
       notes: combinedNotes || null,
+      raw_whatsapp_text: autofillMeta?.rawWhatsappText || null,
+      ai_intent_result: autofillMeta?.intent || null,
     };
   };
 
@@ -677,6 +742,30 @@ export function CashierPosPage(): JSX.Element {
           </button>
         }
       >
+        {autofillMeta && (
+          <div className="mb-5 rounded-xl border border-brand-200 bg-brand-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 flex-wrap">
+              <Sparkles className="w-4 h-4 text-brand-600 shrink-0" />
+              <span className="font-semibold text-brand-900">
+                Autofill dari Parser WhatsApp ({autofillMeta.intent})
+              </span>
+              <Badge variant={autofillMeta.isFallback ? 'warning' : 'success'}>
+                {autofillMeta.isFallback ? 'Fallback Lokal' : 'AI Live'}
+              </Badge>
+              {autofillMeta.needsManualReview && (
+                <Badge variant="danger">Perlu Tinjauan Manual</Badge>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setAutofillMeta(null)}
+              className="text-brand-700 font-semibold hover:underline"
+            >
+              Tutup info
+            </button>
+          </div>
+        )}
+
         {submitError && (
           <div
             role="alert"

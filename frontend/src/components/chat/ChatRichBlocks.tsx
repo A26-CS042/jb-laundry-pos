@@ -202,10 +202,11 @@ export function ChatStatusComplaintBlock({
       <div className="bg-amber-50 border border-amber-700 rounded-xl p-3 flex flex-col gap-2 w-full">
         <div className="flex items-center gap-2">
           <AlertTriangle className="w-[18px] h-[18px] text-amber-700 shrink-0" />
-          <span className="text-[13.5px] font-bold text-amber-800">Nota Tidak Ditemukan</span>
+          <span className="text-[13.5px] font-bold text-amber-800">Kode Nota Tidak Ditemukan</span>
         </div>
         <p className="text-xs text-slate-600 leading-[17.5px]">
-          Pastikan nomor nota (contoh: JBL-241126-014) atau nama sesuai data kasir.
+          {block.noteText ||
+            'Pastikan kode nota sesuai format (contoh: JBL-20261210-001). Demi keamanan privasi, pencarian status publik hanya menggunakan kode nota.'}
         </p>
         <a
           href={block.waUrl || '#'}
@@ -221,6 +222,7 @@ export function ChatStatusComplaintBlock({
   }
 
   const isReady = block.variant === 'ready';
+  const isCancelled = block.variant === 'cancelled';
 
   return (
     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col gap-2 w-full">
@@ -231,7 +233,11 @@ export function ChatStatusComplaintBlock({
         <span
           className={cn(
             'text-[11px] font-semibold px-2 py-0.5 rounded-full',
-            isReady ? 'bg-green-100 text-green-700' : 'bg-sky-100 text-sky-700'
+            isCancelled
+              ? 'bg-rose-100 text-rose-700'
+              : isReady
+              ? 'bg-green-100 text-green-700'
+              : 'bg-sky-100 text-sky-700'
           )}
         >
           {block.statusLabel}
@@ -241,23 +247,33 @@ export function ChatStatusComplaintBlock({
       <div className="h-px bg-slate-200 w-full" />
 
       <div className="flex flex-col gap-1 text-xs leading-[17.5px]">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-slate-500">Layanan</span>
-          <span className="font-semibold text-slate-900 text-right">{block.serviceText}</span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-slate-500">{block.timeLabelKey || 'Estimasi'}</span>
-          <span className="font-semibold text-slate-900 tabular-nums text-right">
-            {block.timeText}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-slate-500">{block.paymentLabelKey || 'Tagihan'}</span>
-          <span className="font-semibold text-slate-900 tabular-nums text-right">
-            {block.paymentText}
-          </span>
-        </div>
+        {block.serviceText && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-500">Info</span>
+            <span className="font-semibold text-slate-900 text-right">{block.serviceText}</span>
+          </div>
+        )}
+        {block.timeText && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-500">{block.timeLabelKey || 'Estimasi'}</span>
+            <span className="font-semibold text-slate-900 tabular-nums text-right">
+              {block.timeText}
+            </span>
+          </div>
+        )}
+        {block.paymentText && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-500">{block.paymentLabelKey || 'Pembayaran'}</span>
+            <span className="font-semibold text-slate-900 tabular-nums text-right">
+              {block.paymentText}
+            </span>
+          </div>
+        )}
       </div>
+
+      {block.noteText && (
+        <p className="text-[11px] text-slate-500 leading-[16px] pt-0.5">{block.noteText}</p>
+      )}
 
       {block.orderId && (
         <button

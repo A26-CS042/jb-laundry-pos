@@ -2,12 +2,14 @@ import {
   ChatPrefillData,
   ChatPriceRow,
   ChatQuickChipItem,
+  ChatRichBlock,
   ChatWidgetMessage,
   OrderRecord,
   TariffCatalog,
   UiOrderStatus,
 } from '../types/pos';
-import { formatRupiah, formatWeightId, toWhatsAppLink } from './format';
+import { BackendChatUiResponse } from '../services/posApi';
+import { formatIndonesianDateInfo, formatRupiah, formatWeightId, toWhatsAppLink } from './format';
 import { DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from './pricing';
 
 export const OUTLET_WA_PHONE = '081200000000';
@@ -29,8 +31,8 @@ export const DEFAULT_QUICK_CHIPS: ChatQuickChipItem[] = [
   },
   {
     id: 'chip-lacak-cucian',
-    label: 'Lacak Cucian',
-    prompt: 'Cek status nota #JBL-241126-014 dong kak',
+    label: 'Lacak Status (Kode Nota)',
+    prompt: 'Saya mau cek status cucian, bagaimana format kode notanya?',
     variant: 'default',
     action: 'SEND_PROMPT',
   },
@@ -54,7 +56,7 @@ export function createWelcomeMessage(date: Date = new Date()): ChatWidgetMessage
     id: `bot-welcome-${date.getTime()}`,
     role: 'bot',
     state: 'text',
-    text: 'Halo Kak! Saya Asisten JB Laundry. Mau cek harga, jadwalkan pick-up, atau lacak cucian?',
+    text: 'Halo Kak! Saya Asisten JB Laundry. Mau cek harga, jadwalkan pick-up, atau lacak cucian? Untuk cek status, cukup ketik kode nota Anda (contoh: JBL-20261210-001).',
     timeLabel: formatChatClock(date),
   };
 }
@@ -65,7 +67,107 @@ function getReadableOrderStatus(status: UiOrderStatus): string {
   if (status === 'IRONING') return 'Sedang Disetrika';
   if (status === 'READY_PICKUP') return 'Siap Diambil';
   if (status === 'READY_DELIVERY') return 'Siap Diantar';
+  if (status === 'CANCELLED') return 'Dibatalkan';
   return 'Selesai';
+}
+
+function getReadableBackendOrderStatus(rawStatus: string): string {
+  const upper = (rawStatus || '').toUpperCase();
+  if (upper === 'RECEIVED') return 'Diterima';
+  if (upper === 'PROCESSING') return 'Sedang Diproses';
+  if (upper === 'READY') return 'Siap Diambil / Diantar';
+  if (upper === 'COMPLETED') return 'Selesai';
+  if (upper === 'CANCELLED') return 'Dibatalkan';
+  return rawStatus || 'Diterima';
+}
+
+export function buildRichBlockFromServerAction(
+  apiResponse: BackendChatUiResponse,
+  rawUserText: string
+): { richBlock?: ChatRichBlock; fallbackReply?: string } {
+  const action = apiResponse.server_action_result;
+  if (!action) return {};
+
+  const waUrl = toWhatsAppLink(
+    OUTLET_WA_PHONE,
+    `Halo Admin JB Laundry, saya ingin menanyakan pesanan terkait: "${rawUserText}"`
+  );
+
+  if (action.type === 'LOOKUP_ORDER') {
+    if (!action.found || action.orders.length === 0) {
+      if (action.reason === 'ORDER_REFERENCE_REQUIRED') {
+        return {
+          fallbackReply:
+            'Demi keamanan privasi pelanggan, cek status publik memerlukan kode nota (contoh: JBL-20261210-001). Silakan ketik kode nota Anda ya Kak.',
+        };
+      }
+      return {
+        richBlock: {
+          kind: 'order_status',
+          variant: 'not_found',
+          noteText:
+            action.reason === 'INVALID_ORDER_REFERENCE'
+              ? 'Format kode nota tidak dikenali. Ketik kode nota lengkap seperti JBL-20261210-001.'
+              : 'Pastikan kode nota sesuai format (contoh: JBL-20261210-001). Demi keamanan, cek status publik hanya melayani pencarian dengan kode nota.',
+          waUrl,
+        },
+      };
+    }
+
+    const item = action.orders[0];
+    const upperStatus = (item.order_status || '').toUpperCase();
+    const variant: Extract<ChatRichBlock, { kind: 'order_status' }>['variant'] =
+      upperStatus === 'CANCELLED'
+        ? 'cancelled'
+        : upperStatus === 'READY' || upperStatus === 'COMPLETED'
+        ? 'ready'
+        : 'in_progress';
+    const createdInfo = item.created_at ? formatIndonesianDateInfo(new Date(item.created_at)) : null;
+    const payLabel = item.payment_status === 'PAID' ? 'Lunas' : 'Belum Lunas';
+
+    return {
+      richBlock: {
+        kind: 'order_status',
+        variant,
+        orderId: item.id,
+        orderCode: `#${item.order_code}`,
+        statusLabel: getReadableBackendOrderStatus(item.order_status),
+        serviceText: item.customer_name ? `Atas nama ${item.customer_name}` : undefined,
+        timeLabelKey: 'Masuk',
+        timeText: createdInfo
+          ? `${createdInfo.shortDate} · ${createdInfo.timeWib}`
+          : undefined,
+        paymentLabelKey: 'Pembayaran',
+        paymentText:
+          typeof item.total_price === 'number'
+            ? `${formatRupiah(item.total_price)} · ${payLabel}`
+            : payLabel,
+        noteText: !item.id
+          ? 'Informasi pribadi disamarkan demi keamanan. Gunakan tautan nota resmi dari WhatsApp untuk rincian lengkap.'
+          : undefined,
+      },
+    };
+  }
+
+  if (action.type === 'CREATE_COMPLAINT') {
+    const ticketCode = action.log_id
+      ? `#KLP-${action.log_id.slice(0, 6).toUpperCase()}`
+      : '#KLP-BARU';
+    const summary = action.complaint_summary || rawUserText;
+    return {
+      richBlock: {
+        kind: 'complaint_ticket',
+        ticketCode,
+        summary,
+        waUrl: toWhatsAppLink(
+          OUTLET_WA_PHONE,
+          `Halo Admin JB Laundry, saya ingin menindaklanjuti tiket keluhan ${ticketCode}: ${summary}`
+        ),
+      },
+    };
+  }
+
+  return {};
 }
 
 function extractPickupPrefill(rawText: string): ChatPrefillData {
@@ -131,29 +233,28 @@ function extractPickupPrefill(rawText: string): ChatPrefillData {
   };
 }
 
-function findOrderFromQuery(rawText: string, orders: OrderRecord[]): OrderRecord | undefined {
-  const codeMatch = rawText.match(/#?((?:JBL|ORD)-[A-Z0-9-]+)/i);
+function extractOrderCodeReference(rawText: string): string | null {
+  const codeMatch = rawText.match(/#?((?:JBL|ORD)[\s-]?\d{6,8}[\s-]?\d{3,4})/i);
   if (codeMatch) {
-    const queryCode = codeMatch[1].toUpperCase();
-    const byExact = orders.find((o) => o.orderCode.toUpperCase() === queryCode);
-    if (byExact) return byExact;
-
-    const tail = queryCode.split('-').pop();
-    if (tail) {
-      const byTail = orders.find((o) => o.orderCode.toUpperCase().endsWith(tail));
-      if (byTail) return byTail;
-    }
+    return codeMatch[1].replace(/\s+/g, '-').toUpperCase();
   }
+  const uuidMatch = rawText.match(
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i
+  );
+  if (uuidMatch) return uuidMatch[0];
+  return null;
+}
 
-  const shortNumMatch = rawText.match(/(?:nota|ord|order)\s*#?(\d{3})\b/i);
-  if (shortNumMatch) {
-    const digits = shortNumMatch[1];
-    const byDigits = orders.find((o) => o.orderCode.endsWith(digits));
-    if (byDigits) return byDigits;
-  }
-
-  const lower = rawText.toLowerCase();
-  return orders.find((o) => o.customerName && lower.includes(o.customerName.toLowerCase()));
+/**
+ * Mitigasi IDOR (CS042-120): pencarian status publik HANYA mengizinkan kode nota
+ * (`JBL-YYYYMMDD-NNN`) atau UUID order — dilarang mencocokkan berdasarkan nama pelanggan.
+ */
+function findOrderFromQuery(rawText: string, orders: OrderRecord[]): OrderRecord | undefined {
+  const ref = extractOrderCodeReference(rawText);
+  if (!ref) return undefined;
+  return orders.find(
+    (o) => o.orderCode.toUpperCase() === ref.toUpperCase() || o.id.toLowerCase() === ref.toLowerCase()
+  );
 }
 
 export interface LocalChatReplyResult {
@@ -269,20 +370,35 @@ export function buildLocalChatReply(
     };
   }
 
-  // 3. Lacak Status Nota
+  // 3. Lacak Status Nota (wajib kode nota JBL-YYYYMMDD-NNN demi keamanan IDOR CS042-120)
   if (isTrackingIntent) {
+    const orderRef = extractOrderCodeReference(trimmed);
+    if (!orderRef) {
+      return {
+        botMessage: {
+          id: msgId,
+          role: 'bot',
+          state: 'text',
+          text: 'Untuk melacak status cucian secara aman, silakan ketik kode nota Anda dengan format JBL-YYYYMMDD-NNN (contoh: JBL-20261210-001). Pencarian menggunakan nama tidak diaktifkan demi privasi pelanggan.',
+          timeLabel,
+          sourceMeta: 'LACAK_STATUS',
+        },
+        quickChips: DEFAULT_QUICK_CHIPS,
+      };
+    }
+
     const matchedOrder = findOrderFromQuery(trimmed, orders);
     if (!matchedOrder) {
       const waUrl = toWhatsAppLink(
         OUTLET_WA_PHONE,
-        `Halo Admin JB Laundry, saya ingin mengecek status cucian saya: "${trimmed}"`
+        `Halo Admin JB Laundry, saya ingin mengecek status cucian dengan kode nota: ${orderRef}`
       );
       return {
         botMessage: {
           id: msgId,
           role: 'bot',
           state: 'text',
-          text: 'Maaf Kak, saya belum menemukan nomor nota yang cocok di sistem. Silakan cek nomor nota atau hubungi admin.',
+          text: `Maaf Kak, kode nota ${orderRef} belum ditemukan. Pastikan kode nota sesuai format JBL-YYYYMMDD-NNN atau hubungi admin via WhatsApp.`,
           timeLabel,
           sourceMeta: 'LACAK_STATUS',
           richBlock: {
@@ -299,10 +415,7 @@ export function buildLocalChatReply(
       matchedOrder.status === 'READY_PICKUP' ||
       matchedOrder.status === 'READY_DELIVERY' ||
       matchedOrder.status === 'COMPLETED';
-    const serviceText =
-      matchedOrder.weightKg > 0
-        ? `${matchedOrder.packageLabel.split(' ')[0]} · ${formatWeightId(matchedOrder.weightKg)} kg`
-        : matchedOrder.serviceSummary;
+    const isCancelled = matchedOrder.status === 'CANCELLED';
     const payLabel = matchedOrder.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas';
 
     return {
@@ -310,24 +423,24 @@ export function buildLocalChatReply(
         id: msgId,
         role: 'bot',
         state: 'text',
-        text: isReadyOrDone
-          ? `Kabar baik Kak! Pesanan #${matchedOrder.orderCode} atas nama ${matchedOrder.customerName} sudah ${getReadableOrderStatus(
+        text: isCancelled
+          ? `Pesanan #${matchedOrder.orderCode} berstatus dibatalkan.`
+          : isReadyOrDone
+          ? `Kabar baik Kak! Pesanan #${matchedOrder.orderCode} sudah ${getReadableOrderStatus(
               matchedOrder.status
             ).toLowerCase()}.`
-          : `Berikut status terbaru pesanan #${matchedOrder.orderCode} atas nama ${matchedOrder.customerName}:`,
+          : `Berikut status terbaru pesanan #${matchedOrder.orderCode}:`,
         timeLabel,
         sourceMeta: 'LACAK_STATUS',
         richBlock: {
           kind: 'order_status',
-          variant: isReadyOrDone ? 'ready' : 'in_progress',
-          orderId: matchedOrder.id,
+          variant: isCancelled ? 'cancelled' : isReadyOrDone ? 'ready' : 'in_progress',
           orderCode: `#${matchedOrder.orderCode}`,
           statusLabel: getReadableOrderStatus(matchedOrder.status),
-          serviceText,
           timeLabelKey: isReadyOrDone ? 'Selesai' : 'Estimasi',
           timeText: `${matchedOrder.estimateShortLabel} WIB`,
-          paymentLabelKey: isReadyOrDone ? 'Pembayaran' : 'Tagihan',
-          paymentText: `${formatRupiah(matchedOrder.totalPrice)} · ${payLabel}`,
+          paymentLabelKey: 'Pembayaran',
+          paymentText: payLabel,
         },
       },
       quickChips: [

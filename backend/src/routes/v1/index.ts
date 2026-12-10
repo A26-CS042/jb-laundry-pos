@@ -17,6 +17,7 @@ import orderRoutes from './order.routes';
 import transactionRoutes from './transaction.routes';
 import dashboardRoutes from './dashboard.routes';
 import reportRoutes from './report.routes';
+import customerRoutes from './customer.routes';
 
 export const router: Router = Router();
 
@@ -52,5 +53,6 @@ router.use('/orders', orderRoutes);
 router.use('/transactions', transactionRoutes);
 router.use('/dashboard', dashboardRoutes);
 router.use('/reports', reportRoutes);
+router.use('/customers', customerRoutes);
 
 export default router;

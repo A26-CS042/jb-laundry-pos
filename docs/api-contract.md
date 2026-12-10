@@ -68,8 +68,8 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 | Akses | Endpoint |
 | --- | --- |
 | Publik | `GET /health`, `GET /services`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
-| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp` |
-| Pemilik (`OWNER`) | `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn` |
+| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp`, `GET /customers`, `GET /customers/:phone/churn-risk` |
+| Pemilik (`OWNER`) | `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
 
 Tanpa token `401`, peran tidak sesuai `403`. Autentikasi dicek sebelum validasi Joi, jadi request anonim tidak menerima detail validasi.
 
@@ -484,13 +484,161 @@ Default: hari ini. Aturan tanggal sama dengan dasbor (WIB, maksimal 366 hari). D
 
 Periode tanpa kas masuk tetap `200` dengan `is_empty: true`, total 0, dan `empty_message` seperti "Nihil transaksi: tidak ada kas masuk pada periode 1 September 2026." untuk ditampilkan di PDF.
 
+### Pelanggan & risiko churn (`/customers/...`)
+
+Pelanggan diidentifikasi dari `customer_phone` kanonik `08…`; satu nomor = satu pelanggan walau namanya diketik berbeda di tiap nota (nama yang ditampilkan diambil dari order terbaru). Hanya order non-`CANCELLED` yang dihitung. Semua respons memakai `Cache-Control: no-store` karena memuat nomor HP lengkap. Tiap pelanggan membawa `customer_phone` (`08…`), `customer_phone_masked` (`0812****0001`), dan `wa_number` (`62…`, siap untuk `https://wa.me/<wa_number>`; `null` bila nomor tidak valid).
+
+#### 11 fitur RFM (`rfm`)
+
+Dihitung otomatis dari PostgreSQL dengan rumus yang identik dengan data latih model churn DS (`ChurnFeaturePreprocessor` di `ai-service`). Tanggal kunjungan = tanggal `created_at` menurut kalender WIB (`BUSINESS_TIMEZONE`); `as_of` = tanggal hari ini (WIB). Pembulatan mengikuti pandas `round()` (nilai tepat di tengah dibulatkan ke genap).
+
+| Fitur | Rumus |
+| --- | --- |
+| `frequency` | Jumlah order |
+| `total_belanja_rp` | Jumlah `total_price` |
+| `rata_belanja_rp` | `total_belanja_rp / frequency`, dibulatkan ke rupiah |
+| `total_berat_kg` | Jumlah `weight_kg` (2 desimal) |
+| `rata_berat_kg` | `total_berat_kg / frequency` (2 desimal); order `SATUAN` (0 kg) ikut dihitung |
+| `rasio_express_kilat` | Proporsi order `laundry_type` `EXPRESS`/`KILAT` (3 desimal); `KHUSUS` + `SETRIKA_EXPRESS`/`SETRIKA_KILAT` tidak termasuk |
+| `rasio_satuan` | Proporsi order `clothing_type` `SATUAN`/`BIASA_SATUAN` (3 desimal) |
+| `freq_layanan_tambahan` | Jumlah order dengan `additional_service` selain `TIDAK_ADA` |
+| `rata_jeda_hari` | `-1.0` bila baru datang di 1 tanggal (termasuk 2 order di hari yang sama); selain itu `tenure_hari / (jumlah tanggal kunjungan unik − 1)` (1 desimal) |
+| `recency_hari` | Hari dari kunjungan terakhir sampai `as_of` |
+| `tenure_hari` | Hari dari kunjungan pertama sampai kunjungan terakhir |
+
+`prediction` = `{ is_churn, churn_probability, risk_level, recommended_action, is_fallback }` dari `POST /api/v1/predict-churn` FastAPI. Bila FastAPI gagal/timeout, `is_fallback: true` dan nilainya dari heuristik lokal (`recency_hari ≥ 30`, atau `≥ 21` dengan `frequency ≤ 2` → `HIGH`; `≥ 14` → `MEDIUM`; selain itu `LOW`).
+
+#### `GET /customers` (kasir)
+
+Direktori pelanggan, murni SQL (tanpa panggilan model).
+
+| Query | Aturan |
+| --- | --- |
+| `page` | default 1 |
+| `limit` | default 20, maks 100 |
+| `search` | opsional, maks 100 karakter. Dicocokkan ke semua ejaan nama yang pernah tercatat untuk nomor tersebut (sebagian, tidak peka huruf besar/kecil) dan ke `customer_phone` (minimal 4 digit; ketikan `62…`/`+62…` ikut dicocokkan ke format `08…`). `%` dan `_` dicari sebagai karakter biasa |
+| `sort_by` | `last_order_at` (default), `total_spent`, `order_count` |
+| `sort_order` | `desc` (default) atau `asc` |
+
+```json
+{
+  "status": "success",
+  "message": "Direktori pelanggan berhasil dimuat.",
+  "data": [
+    {
+      "customer_phone": "081200000001",
+      "customer_phone_masked": "0812****0001",
+      "wa_number": "6281200000001",
+      "customer_name": "Pelanggan Demo 1",
+      "order_count": 2,
+      "total_spent": 51000,
+      "first_order_at": "2026-11-30T03:00:00.000Z",
+      "last_order_at": "2026-12-08T03:00:00.000Z"
+    }
+  ],
+  "meta": { "page": 1, "limit": 20, "total": 1, "total_pages": 1 }
+}
+```
+
+Saat kosong: `data: []`, `meta.total: 0`.
+
+#### `GET /customers/:phone/churn-risk` (kasir)
+
+Untuk indikator risiko churn di layar Kasir POS. `:phone` boleh `08…`, `62…`, atau `+62…` (encode `+` menjadi `%2B`; `encodeURIComponent` melakukannya otomatis) dan dinormalkan ke `08…`. Satu query SQL + satu panggilan FastAPI (timeout `FASTAPI_TIMEOUT_MS`). Format nomor tidak valid → `400`.
+
+```json
+{
+  "status": "success",
+  "message": "Prediksi risiko churn pelanggan berhasil dihitung.",
+  "data": {
+    "customer_phone": "081200000001",
+    "customer_phone_masked": "0812****0001",
+    "wa_number": "6281200000001",
+    "customer_name": "Pelanggan Demo 1",
+    "order_count": 4,
+    "first_order_at": "2026-11-19T02:00:00.000Z",
+    "last_order_at": "2026-12-05T03:00:00.000Z",
+    "is_new_customer": false,
+    "rfm": {
+      "frequency": 4, "total_belanja_rp": 133500, "rata_belanja_rp": 33375,
+      "total_berat_kg": 10, "rata_berat_kg": 2.5, "rasio_express_kilat": 0.25, "rasio_satuan": 0.25,
+      "freq_layanan_tambahan": 2, "rata_jeda_hari": 8, "recency_hari": 4, "tenure_hari": 16
+    },
+    "prediction": {
+      "is_churn": false, "churn_probability": 0.2, "risk_level": "LOW",
+      "recommended_action": "…",
+      "is_fallback": false
+    }
+  },
+  "meta": { "as_of": "2026-12-09", "is_fallback": false }
+}
+```
+
+Pelanggan baru (belum punya order non-`CANCELLED`) tetap `200` tanpa memanggil FastAPI: `is_new_customer: true`, `customer_name`, `first_order_at`, `last_order_at`, `rfm`, dan `prediction` bernilai `null`, `order_count: 0`.
+
+#### `GET /customers/churn-risk` (pemilik)
+
+Daftar prioritas retensi untuk Dasbor Pemilik.
+
+| Query | Aturan |
+| --- | --- |
+| `limit` | default 10, maks 20 |
+| `min_recency_days` | default 0, maks 3650. Hanya pelanggan yang tidak datang minimal sekian hari |
+| `risk_level` | opsional, `HIGH` / `MEDIUM` / `LOW` |
+
+Alur: ambil maksimal 20 kandidat dari PostgreSQL (urut `recency_hari` terbesar, lalu `total_belanja_rp` terbesar), evaluasi ke FastAPI 5 sekaligus dengan anggaran waktu total 4500 ms, saring `risk_level`, lalu potong ke `limit`. Begitu satu panggilan FastAPI gagal/timeout, kandidat yang belum selesai langsung memakai heuristik fallback (tidak menunggu), sehingga respons tetap cepat saat FastAPI offline. Urutan `data` mengikuti urutan prioritas kandidat.
+
+```json
+{
+  "status": "success",
+  "message": "Daftar prioritas retensi pelanggan berhasil dimuat.",
+  "data": [
+    {
+      "customer_phone": "081200000025",
+      "customer_phone_masked": "0812****0025",
+      "wa_number": "6281200000025",
+      "customer_name": "Pelanggan Demo 25",
+      "order_count": 1,
+      "first_order_at": "2026-11-14T03:00:00.000Z",
+      "last_order_at": "2026-11-14T03:00:00.000Z",
+      "rfm": { "frequency": 1, "…": "11 fitur" },
+      "prediction": { "is_churn": true, "churn_probability": 0.82, "risk_level": "HIGH", "recommended_action": "…", "is_fallback": false }
+    }
+  ],
+  "meta": {
+    "as_of": "2026-12-09",
+    "timezone": "Asia/Jakarta",
+    "limit": 10,
+    "min_recency_days": 0,
+    "risk_level": null,
+    "total_candidates": 25,
+    "evaluated_candidates": 20,
+    "fallback_count": 0,
+    "deadline_exceeded": false,
+    "circuit_open": false,
+    "is_fallback": false
+  }
+}
+```
+
+| `meta` | Arti |
+| --- | --- |
+| `total_candidates` | Jumlah pelanggan di database yang memenuhi `min_recency_days` |
+| `evaluated_candidates` | Jumlah kandidat yang dievaluasi (maks 20) |
+| `fallback_count` | Kandidat yang memakai heuristik fallback |
+| `circuit_open` | `true` bila FastAPI gagal/timeout sehingga sisa kandidat langsung memakai fallback |
+| `deadline_exceeded` | `true` bila anggaran 4500 ms habis sebelum semua kandidat selesai |
+| `is_fallback` | `true` bila `fallback_count > 0` |
+
+Tanpa pelanggan yang cocok: `200`, `data: []`, `total_candidates: 0`. `STAFF` → `403`.
+
 ### `POST /ai/parse-whatsapp`
 
 Menerima `{ "raw_chat_text": "…" }`, memvalidasi dengan Joi (minimal 3 karakter), lalu meneruskan ke `POST /api/v1/parse-chat` FastAPI dan mencatat hasilnya ke `ai_parsing_logs`. Format entitas sudah selaras dengan model 3-dimensi DS (`clothing_type`, `laundry_type`, `additional_service`, `service_name`, `estimated_weight_kg`, `pickup_address`, `notes`, `needs_manual_review`) serta 5 intent (`PEMESANAN`, `TANYA_STATUS`, `TANYA_TARIF`, `KELUHAN`, `OUT_OF_DOMAIN`).
 
 ### `POST /ai/predict-churn`
 
-Menerima 11 fitur perilaku pelanggan DS (`frequency`, `total_belanja_rp`, `rata_belanja_rp`, `total_berat_kg`, `rata_berat_kg`, `rasio_express_kilat`, `rasio_satuan`, `freq_layanan_tambahan`, `rata_jeda_hari`, `recency_hari`, `tenure_hari`) dan meneruskannya ke `POST /api/v1/predict-churn` FastAPI. Bila FastAPI offline/timeout, memakai heuristik fallback deterministik berdasarkan `recency_hari` dan `frequency`.
+Menerima 11 fitur perilaku pelanggan DS (`frequency`, `total_belanja_rp`, `rata_belanja_rp`, `total_berat_kg`, `rata_berat_kg`, `rasio_express_kilat`, `rasio_satuan`, `freq_layanan_tambahan`, `rata_jeda_hari`, `recency_hari`, `tenure_hari`) dan meneruskannya ke `POST /api/v1/predict-churn` FastAPI. Bila FastAPI offline/timeout, memakai heuristik fallback deterministik berdasarkan `recency_hari` dan `frequency`. Untuk pelanggan yang sudah tercatat, frontend cukup memakai `GET /customers/:phone/churn-risk` atau `GET /customers/churn-risk`, yang menghitung 11 fitur ini otomatis dari riwayat order.
 
 ### `POST /chat` (proxy chatbot website, publik)
 

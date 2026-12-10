@@ -14,6 +14,7 @@ import {
 import { formatIndonesianDateInfo, toWhatsAppLink } from '../../utils/format';
 import {
   buildLocalChatReply,
+  buildRichBlockFromServerAction,
   createWelcomeMessage,
   DEFAULT_QUICK_CHIPS,
   formatChatClock,
@@ -21,7 +22,11 @@ import {
 } from '../../utils/chatbotEngine';
 import { buildIntentAutoReply } from '../../utils/pickupAi';
 import { DEFAULT_TARIFF_CATALOG } from '../../utils/pricing';
-import { fetchTariffCatalog, sendChatbotMessage } from '../../services/posApi';
+import {
+  ChatMessageTurnInput,
+  fetchTariffCatalog,
+  sendChatbotMessage,
+} from '../../services/posApi';
 import { ChatHeaderWidget } from './ChatHeaderWidget';
 import { ChatMessageBubble, ChatTypingBubble } from './ChatMessageBubble';
 import { ChatComposerBar } from './ChatComposerBar';
@@ -311,16 +316,30 @@ export function AsistenChatWidget(): JSX.Element | null {
     setInputValue('');
     setIsSending(true);
 
-    const apiResponse = await sendChatbotMessage(trimmed, sessionId);
+    // Susun riwayat multi-turn untuk POST /api/v1/chat (CS042-57)
+    const historyTurns: ChatMessageTurnInput[] = (activeThread?.messages ?? [])
+      .filter((m) => m.sender === 'customer' || m.sender === 'bot')
+      .slice(-12)
+      .map((m) => ({
+        role: m.sender === 'customer' ? 'user' : 'assistant',
+        content: m.text,
+      }));
 
-    // Simulasi jeda singkat agar state Sending / Typing terlihat alami
+    const apiResponse = await sendChatbotMessage(trimmed, sessionId, historyTurns);
+
+    // Simulasi jeda singkat agar state Sending / Typing terlihat alami saat offline fallback
     if (!apiResponse) {
       await new Promise((resolve) => window.setTimeout(resolve, 420));
     }
 
     const localResult = buildLocalChatReply(trimmed, orders, tariffCatalog, new Date());
+    const serverActionDisplay = apiResponse
+      ? buildRichBlockFromServerAction(apiResponse, trimmed)
+      : {};
+
     const replyText =
       apiResponse?.reply ||
+      serverActionDisplay.fallbackReply ||
       (localResult.botMessage.state === 'guardrail'
         ? 'Terima kasih Kak, pesan Anda sudah diteruskan ke Admin JB Laundry. Mohon tunggu balasan admin langsung di chat ini ya Kak.'
         : localResult.botMessage.text);
@@ -329,6 +348,11 @@ export function AsistenChatWidget(): JSX.Element | null {
       localResult.botMessage.state === 'guardrail' && !apiResponse?.reply
         ? 'text'
         : localResult.botMessage.state;
+
+    // Prioritaskan blok dari server_action_result (LOOKUP_ORDER / CREATE_COMPLAINT) saat online
+    const resolvedRichBlock =
+      serverActionDisplay.richBlock ??
+      (apiResponse?.server_action_result ? undefined : localResult.botMessage.richBlock);
 
     const mappedIntent = mapSourceMetaToIntent(localResult.botMessage.sourceMeta);
     const dateInfo = formatIndonesianDateInfo(now);
@@ -344,16 +368,25 @@ export function AsistenChatWidget(): JSX.Element | null {
       text: replyText,
       timeLabel: formatChatClock(new Date()),
       state: botState,
-      richBlock: localResult.botMessage.richBlock,
+      richBlock: resolvedRichBlock,
       sourceMeta: apiResponse?.is_fallback ? 'FALLBACK' : localResult.botMessage.sourceMeta,
     };
 
-    if (apiResponse?.is_fallback) {
-      setIsOnline(true);
-    }
+    setIsOnline(Boolean(apiResponse));
+
+    const apiQuickChips: ChatQuickChipItem[] | null =
+      apiResponse?.quick_replies && apiResponse.quick_replies.length > 0
+        ? apiResponse.quick_replies.slice(0, 4).map((qr, idx) => ({
+            id: `api-qr-${now.getTime()}-${idx}`,
+            label: qr.label,
+            prompt: qr.prompt || qr.label,
+            variant: 'default',
+            action: 'SEND_PROMPT',
+          }))
+        : null;
 
     setPendingUserMsg(null);
-    setQuickChips(localResult.quickChips);
+    setQuickChips(apiQuickChips ?? localResult.quickChips);
     setIsSending(false);
 
     sendCustomerChatMessage({

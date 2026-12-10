@@ -4,6 +4,7 @@ import {
   AiInboxStatus,
   AiIntentType,
   AuthUser,
+  BackendOrderStatus,
   ChatParserHistoryItem,
   CreatedOrderData,
   LiveChatThreadMessage,
@@ -13,9 +14,15 @@ import {
   ToastItem,
   ToastType,
   UiOrderStatus,
-  UserRole,
 } from '../types/pos';
-import { fetchOrdersList } from '../services/posApi';
+import {
+  BackendAuthUser,
+  fetchCurrentUser,
+  fetchOrdersWithMeta,
+  loginAccount,
+  logoutAccount,
+} from '../services/posApi';
+import { ApiErrorShape, UNAUTHORIZED_EVENT } from '../lib/axios';
 import { formatCompletionEstimate, formatIndonesianDateInfo, formatWeightId } from '../utils/format';
 import { buildIntentAutoReply } from '../utils/pickupAi';
 
@@ -24,19 +31,12 @@ const LIVE_CHAT_STORAGE_KEY = 'jb_laundry_live_chats_v1';
 const PICKUP_QUEUE_STORAGE_KEY = 'jb_laundry_pickup_queue_v1';
 
 const DEFAULT_STAFF_USER: AuthUser = {
-  name: 'Dewi Lestari',
-  initials: 'DL',
-  username: 'dewi.kasir',
+  name: 'Staf Kasir',
+  initials: 'SK',
+  email: 'kasir.demo@example.com',
+  username: 'kasir.demo@example.com',
   role: 'STAFF',
-  shiftLabel: 'Shift Siang',
-};
-
-const DEFAULT_OWNER_USER: AuthUser = {
-  name: 'Hadi Saputra',
-  initials: 'HS',
-  username: 'hadi.pemilik',
-  role: 'OWNER',
-  shiftLabel: 'Pemilik',
+  shiftLabel: 'Shift Aktif',
 };
 
 const INITIAL_ORDERS: OrderRecord[] = [
@@ -327,21 +327,30 @@ const INITIAL_CHAT_HISTORY: ChatParserHistoryItem[] = [
   },
 ];
 
-function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
+export function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
   const created = new Date(o.created_at);
   const dateInfo = formatIndonesianDateInfo(created);
-  const estDate = o.estimated_completion_at ? new Date(o.estimated_completion_at) : new Date(created.getTime() + 24 * 3600 * 1000);
+  const estDate = o.estimated_completion_at
+    ? new Date(o.estimated_completion_at)
+    : new Date(created.getTime() + 24 * 3600 * 1000);
   const est = formatCompletionEstimate(estDate, 0);
 
+  const backendStatus = (o.order_status || 'RECEIVED').toUpperCase() as BackendOrderStatus;
   let status: UiOrderStatus = 'RECEIVED';
-  if (o.order_status === 'PROCESSING') status = 'WASHING';
-  else if (o.order_status === 'READY') status = o.order_source === 'WHATSAPP' ? 'READY_DELIVERY' : 'READY_PICKUP';
-  else if (o.order_status === 'COMPLETED') status = 'COMPLETED';
+  if (backendStatus === 'PROCESSING') status = 'WASHING';
+  else if (backendStatus === 'READY')
+    status = o.order_source === 'WHATSAPP' ? 'READY_DELIVERY' : 'READY_PICKUP';
+  else if (backendStatus === 'COMPLETED') status = 'COMPLETED';
+  else if (backendStatus === 'CANCELLED') status = 'CANCELLED';
 
   const serviceSummary =
     o.clothing_type === 'SATUAN'
       ? 'Satuan · Sesuai rincian nota'
-      : `${o.laundry_type === 'KHUSUS' ? 'Setrika Saja' : o.laundry_type} · ${formatWeightId(Number(o.weight_kg))} kg`;
+      : `${o.laundry_type === 'KHUSUS' ? 'Setrika Saja' : o.laundry_type} · ${formatWeightId(
+          Number(o.weight_kg)
+        )} kg${o.clothing_type === 'BIASA_SATUAN' ? ' + Satuan' : ''}${
+          o.additional_service === 'TREATMENT' ? ' + Treatment' : ''
+        }`;
 
   return {
     id: o.id,
@@ -352,26 +361,38 @@ function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
     orderSource: o.order_source || 'WALK_IN',
     serviceSummary,
     serviceTab: o.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
-    washModeLabel: o.laundry_type === 'KHUSUS' ? 'Setrika Saja' : 'Cuci Laundry',
+    washModeLabel:
+      o.laundry_type === 'KHUSUS'
+        ? 'Setrika Saja'
+        : o.additional_service === 'LAINNYA'
+        ? 'Cuci Saja'
+        : 'Cuci + Setrika Lengkap',
     packageLabel: o.laundry_type,
     weightKg: Number(o.weight_kg) || 0,
     pricePerKg: o.price_per_kg || 0,
     rawKiloanPrice: o.kiloan_subtotal || 0,
+    additionalFee: o.additional_fee || 0,
+    customSatuanPrice: o.satuan_price || 0,
     selectedSatuan: [],
     subtotalRaw: o.total_price,
     roundingDelta: 0,
     totalPrice: o.total_price,
     paymentStatus: o.payment_status,
     paymentMethod: o.payment_status === 'PAID' ? 'CASH' : null,
+    amountPaid: o.amount_paid ?? 0,
+    amountDue: o.amount_due ?? Math.max(0, o.total_price - (o.amount_paid ?? 0)),
     cashReceived: o.amount_paid || 0,
     changeAmount: 0,
     status,
+    backendStatus,
+    statusReason: o.status_reason ?? null,
+    estimateSource: o.estimate_source ?? null,
     createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
     estimateDateLabel: est.dateLabel,
     estimateTimeLabel: est.timeLabel,
     estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
-    cashierName: 'Dewi Lestari',
-    notes: '',
+    cashierName: 'Kasir Outlet',
+    notes: o.notes || '',
   };
 }
 
@@ -541,10 +562,14 @@ export interface SendCustomerChatParams {
 interface AppContextValue {
   user: AuthUser;
   isAuthenticated: boolean;
-  login: (role: UserRole, username: string, remember: boolean) => void;
-  logout: () => void;
+  isAuthChecking: boolean;
+  login: (email: string, password: string, remember: boolean) => Promise<AuthUser>;
+  logout: () => Promise<void>;
   orders: OrderRecord[];
+  ordersTotalCount: number;
+  refreshOrders: () => Promise<void>;
   addOrder: (order: OrderRecord) => void;
+  syncOrderRecord: (order: OrderRecord) => void;
   updateOrderStatus: (orderId: string, status: UiOrderStatus) => void;
   markOrderPaid: (orderId: string, method: PaymentMethod) => void;
   pickupQueue: PickupQueueItem[];
@@ -577,16 +602,26 @@ function getInitials(name: string): string {
   return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
 }
 
-function readStoredAuthUser(): AuthUser | null {
+function mapBackendUserToAuthUser(u: BackendAuthUser): AuthUser {
+  return {
+    id: u.id,
+    name: u.name,
+    initials: getInitials(u.name),
+    email: u.email,
+    username: u.email,
+    role: u.role,
+    shiftLabel: u.role === 'OWNER' ? 'Pemilik' : 'Shift Aktif',
+  };
+}
+
+function clearLegacyStoredAuth(): void {
   try {
-    const fromLocal = localStorage.getItem(USER_STORAGE_KEY);
-    if (fromLocal) return JSON.parse(fromLocal) as AuthUser;
-    const fromSession = sessionStorage.getItem(USER_STORAGE_KEY);
-    if (fromSession) return JSON.parse(fromSession) as AuthUser;
+    localStorage.removeItem(USER_STORAGE_KEY);
+    sessionStorage.removeItem(USER_STORAGE_KEY);
+    localStorage.removeItem('token');
   } catch {
     // Abaikan error storage
   }
-  return null;
 }
 
 function readStoredArray<T>(key: string, fallback: T[]): T[] {
@@ -613,11 +648,13 @@ function writeStoredArray<T>(key: string, value: T[]): void {
 }
 
 export function AppProvider({ children }: { children: React.ReactNode }): JSX.Element {
-  const [user, setUser] = useState<AuthUser>(() => readStoredAuthUser() ?? DEFAULT_STAFF_USER);
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => readStoredAuthUser() !== null);
+  const [user, setUser] = useState<AuthUser>(DEFAULT_STAFF_USER);
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
+  const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
 
-  const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
+  const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [ordersTotalCount, setOrdersTotalCount] = useState<number>(0);
   const [pickupQueue, setPickupQueue] = useState<PickupQueueItem[]>(() =>
     readStoredArray(PICKUP_QUEUE_STORAGE_KEY, INITIAL_PICKUP_QUEUE)
   );
@@ -647,6 +684,55 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     setIsChatOpen(false);
   }, []);
 
+  // Cek sesi awal ke backend (GET /api/v1/auth/me) memakai cookie HttpOnly jbl_session
+  useEffect(() => {
+    let active = true;
+    clearLegacyStoredAuth();
+
+    fetchCurrentUser()
+      .then((profile) => {
+        if (!active) return;
+        if (profile) {
+          setUser(mapBackendUserToAuthUser(profile));
+          setIsAuthenticated(true);
+        } else {
+          setUser(DEFAULT_STAFF_USER);
+          setIsAuthenticated(false);
+        }
+      })
+      .finally(() => {
+        if (active) setIsAuthChecking(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Tangani 401 global dari interceptor Axios: bersihkan sesi & arahkan ke /login melalui guard
+  useEffect(() => {
+    const handleUnauthorized = (event: Event): void => {
+      const detail = (event as CustomEvent<ApiErrorShape>).detail;
+      clearLegacyStoredAuth();
+      setIsAuthenticated((wasAuthenticated) => {
+        if (wasAuthenticated) {
+          pushToast(
+            'error',
+            'Sesi login berakhir',
+            detail?.message || 'Silakan masuk kembali untuk melanjutkan.'
+          );
+        }
+        return false;
+      });
+      setUser(DEFAULT_STAFF_USER);
+      setOrders([]);
+      setOrdersTotalCount(0);
+    };
+
+    window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
+  }, [pushToast]);
+
   // Sinkronisasi real-time antar tab browser untuk chat pelanggan <-> admin & antrean pick-up
   useEffect(() => {
     const handleStorageChange = (event: StorageEvent): void => {
@@ -668,10 +754,6 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         } catch {
           // Abaikan JSON invalid
         }
-      } else if (event.key === USER_STORAGE_KEY) {
-        const storedUser = readStoredAuthUser();
-        setUser(storedUser ?? DEFAULT_STAFF_USER);
-        setIsAuthenticated(storedUser !== null);
       }
     };
 
@@ -679,71 +761,72 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     return () => window.removeEventListener('storage', handleStorageChange);
   }, []);
 
+  const refreshOrders = useCallback(async () => {
+    try {
+      const { items, meta } = await fetchOrdersWithMeta({ page: 1, limit: 50 });
+      const mapped = items.map(mapBackendOrderToRecord);
+      setOrders(mapped);
+      setOrdersTotalCount(meta.total);
+    } catch {
+      // Biarkan daftar saat ini tetap tampil bila backend sedang offline
+    }
+  }, []);
+
+  // Muat daftar pesanan HANYA setelah sesi login terverifikasi (mencegah 401 saat mount publik)
   useEffect(() => {
+    if (!isAuthenticated) {
+      setOrders([]);
+      setOrdersTotalCount(0);
+      return;
+    }
+
     let active = true;
-    fetchOrdersList(50).then((backendOrders) => {
-      if (!active || !backendOrders || backendOrders.length === 0) return;
-      const mapped = backendOrders.map(mapBackendOrderToRecord);
-      setOrders((prev) => {
-        const seen = new Set(mapped.map((m) => m.orderCode));
-        const remaining = prev.filter((p) => !seen.has(p.orderCode));
-        return [...mapped, ...remaining];
+    fetchOrdersWithMeta({ page: 1, limit: 50 })
+      .then(({ items, meta }) => {
+        if (!active) return;
+        setOrders(items.map(mapBackendOrderToRecord));
+        setOrdersTotalCount(meta.total);
+      })
+      .catch(() => {
+        if (!active) return;
+        setOrders((prev) => (prev.length > 0 ? prev : INITIAL_ORDERS));
       });
-    });
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [isAuthenticated]);
 
-  const login = useCallback((role: UserRole, username: string, remember: boolean) => {
-    const trimmed = username.trim();
-    const base = role === 'OWNER' ? DEFAULT_OWNER_USER : DEFAULT_STAFF_USER;
-    const isDefault =
-      !trimmed ||
-      trimmed.toLowerCase() === base.username ||
-      trimmed.toLowerCase().includes(role === 'OWNER' ? 'hadi' : 'dewi');
-
-    const nextUser: AuthUser = isDefault
-      ? base
-      : {
-          name: trimmed
-            .split(/[@._\s]+/)[0]
-            .replace(/^\w/, (c) => c.toUpperCase()),
-          initials: getInitials(trimmed),
-          username: trimmed,
-          role,
-          shiftLabel: role === 'OWNER' ? 'Pemilik' : 'Kasir · Shift Siang',
-        };
-
-    setUser(nextUser);
+  const login = useCallback(async (email: string, password: string, remember: boolean): Promise<AuthUser> => {
+    const { user: backendUser } = await loginAccount(email, password, remember);
+    const mapped = mapBackendUserToAuthUser(backendUser);
+    setUser(mapped);
     setIsAuthenticated(true);
-    try {
-      const serialized = JSON.stringify(nextUser);
-      if (remember) {
-        localStorage.setItem(USER_STORAGE_KEY, serialized);
-        sessionStorage.removeItem(USER_STORAGE_KEY);
-      } else {
-        sessionStorage.setItem(USER_STORAGE_KEY, serialized);
-        localStorage.removeItem(USER_STORAGE_KEY);
-      }
-    } catch {
-      // Abaikan error storage
-    }
+    return mapped;
   }, []);
 
-  const logout = useCallback(() => {
-    try {
-      localStorage.removeItem(USER_STORAGE_KEY);
-      sessionStorage.removeItem(USER_STORAGE_KEY);
-    } catch {
-      // Abaikan error storage
-    }
+  const logout = useCallback(async (): Promise<void> => {
+    await logoutAccount();
+    clearLegacyStoredAuth();
     setUser(DEFAULT_STAFF_USER);
     setIsAuthenticated(false);
+    setOrders([]);
+    setOrdersTotalCount(0);
   }, []);
 
   const addOrder = useCallback((order: OrderRecord) => {
-    setOrders((prev) => [order, ...prev]);
+    setOrders((prev) => [order, ...prev.filter((o) => o.id !== order.id)]);
+    setOrdersTotalCount((prev) => prev + 1);
+  }, []);
+
+  const syncOrderRecord = useCallback((updated: OrderRecord) => {
+    setOrders((prev) => {
+      const exists = prev.some((o) => o.id === updated.id || o.orderCode === updated.orderCode);
+      if (!exists) return [updated, ...prev];
+      return prev.map((o) =>
+        o.id === updated.id || o.orderCode === updated.orderCode ? updated : o
+      );
+    });
   }, []);
 
   const updateOrderStatus = useCallback((orderId: string, status: UiOrderStatus) => {
@@ -762,6 +845,8 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
               ...order,
               paymentStatus: 'PAID',
               paymentMethod: method,
+              amountPaid: order.totalPrice,
+              amountDue: 0,
               cashReceived: order.totalPrice,
               changeAmount: 0,
             }
@@ -966,10 +1051,14 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
       value={{
         user,
         isAuthenticated,
+        isAuthChecking,
         login,
         logout,
         orders,
+        ordersTotalCount,
+        refreshOrders,
         addOrder,
+        syncOrderRecord,
         updateOrderStatus,
         markOrderPaid,
         pickupQueue,

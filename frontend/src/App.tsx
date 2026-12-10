@@ -19,14 +19,28 @@ function GlobalToasts(): JSX.Element {
   return <FeedbackToast toasts={toasts} onDismiss={dismissToast} />;
 }
 
+function AuthCheckingScreen(): JSX.Element {
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 px-4 text-center">
+      <div className="w-10 h-10 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-sm animate-pulse">
+        JB
+      </div>
+      <p className="text-sm font-semibold text-slate-700">Memeriksa sesi login...</p>
+    </div>
+  );
+}
+
 /**
  * Halaman operasional (Kasir, Antrean Pick-Up, AI Intent, Pesanan)
  * hanya bisa diakses setelah Kasir / Pemilik login.
  * Pelanggan tetap dapat mengakses /, /pickup, /nota, dan chat bubble tanpa login.
  */
 function RequireAdmin({ children }: { children: JSX.Element }): JSX.Element {
-  const { isAuthenticated } = useApp();
+  const { isAuthenticated, isAuthChecking } = useApp();
   const location = useLocation();
+  if (isAuthChecking) {
+    return <AuthCheckingScreen />;
+  }
   if (!isAuthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
@@ -55,8 +69,11 @@ function OwnerOnlyRedirect(): JSX.Element {
  * Karyawan / Kasir (STAFF) yang mencoba mengakses langsung akan diarahkan ke /kasir.
  */
 function RequireOwner({ children }: { children: JSX.Element }): JSX.Element {
-  const { isAuthenticated, user } = useApp();
+  const { isAuthenticated, isAuthChecking, user } = useApp();
   const location = useLocation();
+  if (isAuthChecking) {
+    return <AuthCheckingScreen />;
+  }
   if (!isAuthenticated) {
     return (
       <Navigate

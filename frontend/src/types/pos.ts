@@ -95,6 +95,15 @@ export interface CreateOrderPayload {
   ai_extracted_metadata?: Record<string, unknown> | null;
 }
 
+export type BackendOrderStatus =
+  | 'RECEIVED'
+  | 'PROCESSING'
+  | 'READY'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export type EstimateSource = 'SLA' | 'MODEL' | null;
+
 export interface CreatedOrderData {
   id: string;
   order_code: string;
@@ -111,12 +120,53 @@ export interface CreatedOrderData {
   additional_fee: number;
   satuan_price: number;
   total_price: number;
-  order_status: string;
+  order_status: BackendOrderStatus | string;
+  status_reason?: string | null;
   payment_status: 'UNPAID' | 'PAID';
   amount_paid: number;
   amount_due: number;
   estimated_completion_at?: string | null;
+  estimate_source?: EstimateSource;
+  notes?: string | null;
   created_at: string;
+}
+
+export interface FetchOrdersParams {
+  page?: number;
+  limit?: number;
+  order_status?: BackendOrderStatus;
+  payment_status?: 'PAID' | 'UNPAID';
+  order_source?: 'WALK_IN' | 'WHATSAPP';
+  q?: string;
+  from?: string;
+  to?: string;
+  sort_by?: 'created_at' | 'estimated_completion_at' | 'total_price';
+  sort_order?: 'asc' | 'desc';
+}
+
+export interface OrdersListMeta {
+  page: number;
+  limit: number;
+  total: number;
+  total_pages: number;
+}
+
+export interface OrdersListResult {
+  items: CreatedOrderData[];
+  meta: OrdersListMeta;
+}
+
+export interface UpdateOrderStatusPayload {
+  order_status: BackendOrderStatus;
+  allow_unpaid_completion?: boolean;
+  reason?: string | null;
+}
+
+export interface UpdateOrderStatusResult {
+  data: CreatedOrderData;
+  message: string;
+  changed: boolean;
+  previous_status?: BackendOrderStatus;
 }
 
 export interface CreateTransactionPayload {
@@ -189,8 +239,10 @@ export interface ToastItem {
 export type UserRole = 'STAFF' | 'OWNER';
 
 export interface AuthUser {
+  id?: string;
   name: string;
   initials: string;
+  email: string;
   username: string;
   role: UserRole;
   shiftLabel: string;
@@ -202,7 +254,8 @@ export type UiOrderStatus =
   | 'IRONING'
   | 'READY_PICKUP'
   | 'READY_DELIVERY'
-  | 'COMPLETED';
+  | 'COMPLETED'
+  | 'CANCELLED';
 
 export interface OrderRecord {
   id: string;
@@ -228,9 +281,14 @@ export interface OrderRecord {
   totalPrice: number;
   paymentStatus: 'PAID' | 'UNPAID';
   paymentMethod: PaymentMethod | null;
+  amountPaid?: number;
+  amountDue?: number;
   cashReceived: number;
   changeAmount: number;
   status: UiOrderStatus;
+  backendStatus?: BackendOrderStatus;
+  statusReason?: string | null;
+  estimateSource?: EstimateSource;
   createdAtLabel: string;
   estimateDateLabel: string;
   estimateTimeLabel: string;
@@ -286,8 +344,12 @@ export type DashboardPeriod = 'TODAY' | '7D' | 'MONTH' | 'CUSTOM';
 
 export interface RevenueTrendPoint {
   label: string;
+  dateIso?: string;
   current: number;
   previous: number;
+  billed?: number;
+  orders?: number;
+  weightKg?: number;
   cash: number;
   qris: number;
   bcaTransfer: number;
@@ -299,13 +361,40 @@ export interface ServiceDistRow {
   name: string;
   orders: number;
   percentage: number;
+  weightKg?: number;
+  billed?: number;
 }
 
 export interface LoadProjectionDay {
   dayLabel: string;
+  dateIso?: string;
   predictedOrders: number;
   predictedWeightKg: number;
+  predictedRevenueRp?: number | null;
   isPeak: boolean;
+}
+
+export interface PredictChurnRequest {
+  frequency: number;
+  total_belanja_rp: number;
+  rata_belanja_rp: number;
+  total_berat_kg: number;
+  rata_berat_kg: number;
+  rasio_express_kilat?: number;
+  rasio_satuan?: number;
+  freq_layanan_tambahan?: number;
+  rata_jeda_hari?: number;
+  recency_hari: number;
+  tenure_hari: number;
+}
+
+export interface PredictChurnResponse {
+  status: string;
+  is_churn: boolean;
+  churn_probability: number;
+  risk_level: 'LOW' | 'MEDIUM' | 'HIGH' | string;
+  recommended_action: string;
+  is_fallback: boolean;
 }
 
 export interface ChurnRiskCustomer {
@@ -318,6 +407,8 @@ export interface ChurnRiskCustomer {
   churnProbability: number;
   riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
   recommendedAction: string;
+  isFallback?: boolean;
+  rfmFeatures?: PredictChurnRequest;
 }
 
 export interface DailyCashRow {
@@ -329,10 +420,81 @@ export interface DailyCashRow {
   total: number;
 }
 
+export interface CashReportPeriod {
+  from: string;
+  to: string;
+  timezone: string;
+  days: number;
+  label: string;
+}
+
+export interface CashReportMethodRow {
+  method: PaymentMethod;
+  label: string;
+  amount: number;
+  amount_label: string;
+  transactions: number;
+}
+
+export interface CashReportDailyRow {
+  date: string;
+  label: string;
+  cash: number;
+  qris: number;
+  bca_transfer: number;
+  total: number;
+  total_label: string;
+  transactions: number;
+}
+
+export interface CashReportTransactionRow {
+  no: number;
+  paid_at: string;
+  paid_at_label: string;
+  order_code: string;
+  customer_name: string;
+  service_label: string;
+  payment_method: PaymentMethod;
+  payment_method_label: string;
+  amount: number;
+  amount_label: string;
+}
+
+export interface CashReportData {
+  report: {
+    title: string;
+    business_name: string;
+    period: CashReportPeriod;
+    generated_at: string;
+    generated_at_label: string;
+  };
+  summary: {
+    cash_in_total: number;
+    cash_in_total_label: string;
+    transactions: number;
+  };
+  by_method: CashReportMethodRow[];
+  operational: {
+    orders: number;
+    total_weight_kg: number;
+    total_billed: number;
+    total_billed_label: string;
+    outstanding: number;
+    outstanding_label: string;
+  };
+  daily: CashReportDailyRow[];
+  transactions: CashReportTransactionRow[];
+  is_empty: boolean;
+  empty_message: string | null;
+}
+
 export interface DashboardData {
   periodLabel: string;
   previousPeriodLabel: string;
   totalCashIn: number;
+  totalBilled: number;
+  totalOrdersCount: number;
+  totalWeightKg: number;
   cashInDeltaLabel: string;
   transactionCount: number;
   avgOrdersPerDay: number;
@@ -340,6 +502,7 @@ export interface DashboardData {
   avgPerOrderNote: string;
   unpaidTotal: number;
   unpaidCount: number;
+  methodBreakdown: Record<PaymentMethod, { amount: number; transactions: number }>;
   trendSeries: RevenueTrendPoint[];
   peakDayLabel: string;
   serviceDistribution: ServiceDistRow[];
@@ -485,15 +648,16 @@ export type ChatRichBlock =
     }
   | {
       kind: 'order_status';
-      variant: 'in_progress' | 'ready' | 'not_found';
+      variant: 'in_progress' | 'ready' | 'not_found' | 'cancelled';
       orderId?: string;
       orderCode?: string;
       statusLabel?: string;
       serviceText?: string;
-      timeLabelKey?: 'Estimasi' | 'Selesai';
+      timeLabelKey?: 'Estimasi' | 'Selesai' | 'Masuk';
       timeText?: string;
       paymentLabelKey?: 'Tagihan' | 'Pembayaran';
       paymentText?: string;
+      noteText?: string;
       waUrl?: string;
     }
   | {

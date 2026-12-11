@@ -533,13 +533,29 @@ export function AiIntentChatPage(): JSX.Element {
                     {selectedMsg.customerName}
                   </h2>
                 </div>
-                <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                <div className="flex items-center gap-2.5 flex-wrap justify-end">
                   <Badge variant={INTENT_BADGES[selectedMsg.intent].variant}>
                     {INTENT_BADGES[selectedMsg.intent].label} · {selectedMsg.confidence}%
                   </Badge>
-                  <Badge variant={selectedMsg.isFallback ? 'warning' : 'success'}>
-                    {selectedMsg.isFallback ? 'Fallback Lokal' : 'AI Live'}
-                  </Badge>
+                  <span
+                    role="status"
+                    title={
+                      selectedMsg.isFallback
+                        ? 'AI tidak terhubung (Fallback lokal)'
+                        : 'AI terhubung (Live)'
+                    }
+                    aria-label={
+                      selectedMsg.isFallback
+                        ? 'AI tidak terhubung (Fallback lokal)'
+                        : 'AI terhubung (Live)'
+                    }
+                    className={cn(
+                      'inline-block w-2.5 h-2.5 rounded-full ring-4',
+                      selectedMsg.isFallback
+                        ? 'bg-rose-500 ring-rose-500/20'
+                        : 'bg-emerald-500 ring-emerald-500/20'
+                    )}
+                  />
                   {selectedMsg.extractedDraft?.needsManualReview && (
                     <Badge variant="danger">Perlu Tinjauan Manual</Badge>
                   )}

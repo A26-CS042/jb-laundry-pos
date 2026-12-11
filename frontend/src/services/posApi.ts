@@ -3,13 +3,18 @@ import {
   AdditionalService,
   AiIntentType,
   AiParsedDraft,
+  BackendCustomerChurnItem,
   BackendOrderStatus,
   CashReportData,
+  ChurnRiskListMeta,
+  ChurnRiskListResult,
   ClothingType,
   CreatedOrderData,
   CreatedTransactionData,
   CreateOrderPayload,
   CreateTransactionPayload,
+  CustomerPhoneChurnRiskData,
+  FetchChurnRiskListParams,
   FetchOrdersParams,
   KiloanWashMode,
   LaundryType,
@@ -25,7 +30,7 @@ import {
 } from '../types/pos';
 import { DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from '../utils/pricing';
 
-interface ApiEnvelope<T> {
+interface ApiEnvelope<T, M = Record<string, unknown>> {
   status: string;
   message?: string;
   data: T;
@@ -38,7 +43,7 @@ interface ApiEnvelope<T> {
     changed?: boolean;
     previous_status?: BackendOrderStatus;
     log_id?: string | null;
-  };
+  } & M;
 }
 
 // ---------------------------------------------------------------------------
@@ -643,6 +648,78 @@ export async function predictCustomerChurn(
   return {
     ...res.data,
     is_fallback: Boolean(res.data?.is_fallback ?? res.meta?.is_fallback),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Customer Directory & Churn Risk Evaluation (CS042-123)
+// ---------------------------------------------------------------------------
+
+/**
+ * Mengambil daftar prioritas pelanggan berisiko churn dari riwayat transaksi backend (khusus OWNER).
+ */
+export async function fetchChurnRiskList(
+  params: FetchChurnRiskListParams = {}
+): Promise<ChurnRiskListResult> {
+  const query: Record<string, string | number> = {};
+  if (typeof params.limit === 'number' && Number.isFinite(params.limit)) {
+    query.limit = Math.min(20, Math.max(1, Math.trunc(params.limit)));
+  } else {
+    query.limit = 12;
+  }
+  if (typeof params.min_recency_days === 'number' && Number.isFinite(params.min_recency_days)) {
+    query.min_recency_days = Math.min(3650, Math.max(0, Math.trunc(params.min_recency_days)));
+  }
+  if (params.risk_level) {
+    query.risk_level = params.risk_level;
+  }
+
+  const res = (await apiClient.get('/customers/churn-risk', {
+    params: query,
+    timeout: 8000,
+  })) as unknown as ApiEnvelope<BackendCustomerChurnItem[], Partial<ChurnRiskListMeta>>;
+
+  const items = Array.isArray(res?.data) ? res.data : [];
+  const rawMeta = res?.meta;
+  const meta: ChurnRiskListMeta = {
+    as_of: typeof rawMeta?.as_of === 'string' ? rawMeta.as_of : new Date().toISOString(),
+    timezone: typeof rawMeta?.timezone === 'string' ? rawMeta.timezone : 'Asia/Jakarta',
+    limit: typeof rawMeta?.limit === 'number' ? rawMeta.limit : (query.limit as number),
+    min_recency_days:
+      typeof rawMeta?.min_recency_days === 'number'
+        ? rawMeta.min_recency_days
+        : ((query.min_recency_days as number | undefined) ?? 0),
+    risk_level: rawMeta?.risk_level ?? params.risk_level ?? null,
+    total_candidates:
+      typeof rawMeta?.total_candidates === 'number' ? rawMeta.total_candidates : items.length,
+    evaluated_candidates:
+      typeof rawMeta?.evaluated_candidates === 'number'
+        ? rawMeta.evaluated_candidates
+        : items.length,
+    fallback_count: typeof rawMeta?.fallback_count === 'number' ? rawMeta.fallback_count : 0,
+    deadline_exceeded: Boolean(rawMeta?.deadline_exceeded),
+    circuit_open: Boolean(rawMeta?.circuit_open),
+    is_fallback: Boolean(rawMeta?.is_fallback),
+  };
+
+  return { items, meta };
+}
+
+/**
+ * Mengambil profil RFM & prediksi risiko churn satu pelanggan berdasarkan nomor WhatsApp (STAFF & OWNER).
+ */
+export async function fetchCustomerChurnRiskByPhone(
+  phone: string
+): Promise<{ data: CustomerPhoneChurnRiskData; isFallback: boolean; asOf?: string }> {
+  const res = (await apiClient.get(
+    `/customers/${encodeURIComponent(phone.trim())}/churn-risk`,
+    { timeout: 5000 }
+  )) as unknown as ApiEnvelope<CustomerPhoneChurnRiskData, { as_of?: string; is_fallback?: boolean }>;
+
+  return {
+    data: res.data,
+    isFallback: Boolean(res?.meta?.is_fallback ?? res?.data?.prediction?.is_fallback),
+    asOf: typeof res?.meta?.as_of === 'string' ? res.meta.as_of : undefined,
   };
 }
 

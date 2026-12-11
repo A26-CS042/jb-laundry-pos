@@ -17,6 +17,7 @@ import {
   ClothingType,
   CreatedOrderData,
   CreateOrderPayload,
+  CustomerPhoneChurnRiskData,
   KiloanWashMode,
   LaundryType,
   PaymentMethod,
@@ -52,6 +53,7 @@ import {
 import {
   createOrder,
   createTransaction,
+  fetchCustomerChurnRiskByPhone,
   fetchOrderCount,
   fetchTariffCatalog,
 } from '../services/posApi';
@@ -89,9 +91,12 @@ export function CashierPosPage(): JSX.Element {
     pickupAddress?: string;
   } | null>(null);
 
-  // Data Pelanggan
+  // Data Pelanggan & Lookup Risiko Churn (CS042-123)
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
+  const [customerChurnProfile, setCustomerChurnProfile] =
+    useState<CustomerPhoneChurnRiskData | null>(null);
+  const [isCheckingCustomerChurn, setIsCheckingCustomerChurn] = useState<boolean>(false);
 
   // Layanan & Item Satuan
   const [serviceTab, setServiceTab] = useState<ServiceTab>('KILOAN');
@@ -277,6 +282,36 @@ export function CashierPosPage(): JSX.Element {
       orders.filter((o) => normalizePhone(o.customerPhone) === normalizedPhone).length
     : 0;
 
+  useEffect(() => {
+    if (!isValidIndonesianPhone(normalizedPhone)) {
+      setCustomerChurnProfile(null);
+      setIsCheckingCustomerChurn(false);
+      return;
+    }
+
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setIsCheckingCustomerChurn(true);
+      fetchCustomerChurnRiskByPhone(normalizedPhone)
+        .then((res) => {
+          if (!active) return;
+          setCustomerChurnProfile(res.data);
+        })
+        .catch(() => {
+          if (!active) return;
+          setCustomerChurnProfile(null);
+        })
+        .finally(() => {
+          if (active) setIsCheckingCustomerChurn(false);
+        });
+    }, 450);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [normalizedPhone]);
+
   const clearFieldError = (key: PosFieldErrorKey): void => {
     setFieldErrors((prev) => {
       if (!prev[key]) return prev;
@@ -290,6 +325,8 @@ export function CashierPosPage(): JSX.Element {
     (showFeedbackToast = false) => {
       setCustomerName('');
       setCustomerPhone('');
+      setCustomerChurnProfile(null);
+      setIsCheckingCustomerChurn(false);
       setServiceTab('KILOAN');
       setWashMode('COMPLETE');
       setSpeedPackage('REGULER');
@@ -797,6 +834,8 @@ export function CashierPosPage(): JSX.Element {
               customerName={customerName}
               customerPhone={customerPhone}
               repeatOrderCount={repeatOrderCount}
+              customerChurnProfile={customerChurnProfile}
+              isCheckingCustomer={isCheckingCustomerChurn}
               nameError={fieldErrors.customer_name}
               phoneError={fieldErrors.customer_phone}
               onNameChange={(val) => {
@@ -806,6 +845,10 @@ export function CashierPosPage(): JSX.Element {
               onPhoneChange={(val) => {
                 clearFieldError('customer_phone');
                 setCustomerPhone(val);
+              }}
+              onApplySuggestedName={(name) => {
+                clearFieldError('customer_name');
+                setCustomerName(name);
               }}
             />
 

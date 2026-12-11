@@ -397,17 +397,82 @@ export interface PredictChurnResponse {
   is_fallback: boolean;
 }
 
+export type ChurnRiskLevel = 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface BackendChurnPrediction {
+  is_churn: boolean;
+  churn_probability: number;
+  risk_level: ChurnRiskLevel | string;
+  recommended_action: string;
+  is_fallback: boolean;
+}
+
+export interface BackendCustomerChurnItem {
+  customer_phone: string;
+  customer_phone_masked: string;
+  wa_number: string;
+  customer_name: string;
+  order_count: number;
+  first_order_at: string;
+  last_order_at: string;
+  rfm: PredictChurnRequest;
+  prediction: BackendChurnPrediction;
+}
+
+export interface ChurnRiskListMeta {
+  as_of: string;
+  timezone: string;
+  limit: number;
+  min_recency_days: number;
+  risk_level: ChurnRiskLevel | null;
+  total_candidates: number;
+  evaluated_candidates: number;
+  fallback_count: number;
+  deadline_exceeded: boolean;
+  circuit_open: boolean;
+  is_fallback: boolean;
+}
+
+export interface FetchChurnRiskListParams {
+  limit?: number;
+  min_recency_days?: number;
+  risk_level?: ChurnRiskLevel;
+}
+
+export interface ChurnRiskListResult {
+  items: BackendCustomerChurnItem[];
+  meta: ChurnRiskListMeta;
+}
+
+export interface CustomerPhoneChurnRiskData {
+  customer_phone: string;
+  customer_phone_masked: string;
+  wa_number: string;
+  customer_name: string | null;
+  is_new_customer: boolean;
+  order_count: number;
+  first_order_at: string | null;
+  last_order_at: string | null;
+  rfm: PredictChurnRequest | null;
+  prediction: BackendChurnPrediction | null;
+}
+
 export interface ChurnRiskCustomer {
   id: string;
   customerName: string;
   customerPhone: string;
+  customerPhoneMasked?: string;
+  waNumber?: string;
   frequency: number;
   recencyHari: number;
   totalBelanjaRp: number;
+  totalWeightKg?: number;
   churnProbability: number;
-  riskLevel: 'HIGH' | 'MEDIUM' | 'LOW';
+  riskLevel: ChurnRiskLevel;
   recommendedAction: string;
   isFallback?: boolean;
+  isChurn?: boolean;
+  lastOrderAt?: string;
   rfmFeatures?: PredictChurnRequest;
 }
 

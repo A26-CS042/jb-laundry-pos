@@ -9,7 +9,6 @@ import {
   QrCode,
   ReceiptText,
 } from 'lucide-react';
-import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { cn } from '../../lib/utils';
@@ -262,12 +261,9 @@ export function OrderSummaryPayment({
 
         {/* Estimasi Waktu Selesai */}
         <div className="bg-brand-50 border border-brand-100 rounded-xl p-4 flex flex-col gap-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-semibold text-brand-600 leading-[19.5px]">
-              Estimasi Waktu Selesai
-            </span>
-            <Badge variant="info">Prediksi AI/ML</Badge>
-          </div>
+          <span className="text-[13px] font-semibold text-brand-600 leading-[19.5px]">
+            Estimasi Waktu Selesai
+          </span>
 
           <div className="flex items-center gap-3">
             <Clock className="w-7 h-7 text-brand-600 shrink-0" />

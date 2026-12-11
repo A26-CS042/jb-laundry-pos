@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -22,131 +22,62 @@ import { AppShell } from '../components/pos/AppShell';
 import { CashReportPrintTemplate } from '../components/pos/CashReportPrintTemplate';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { OUTLET_NAME } from '../config/outlet';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
 import {
+  BackendCustomerChurnItem,
   CashReportData,
   ChurnRiskCustomer,
+  ChurnRiskLevel,
+  ChurnRiskListMeta,
   DashboardData,
   DashboardPeriod,
   OrderRecord,
   PaymentMethod,
-  PredictChurnRequest,
 } from '../types/pos';
 import {
   formatRupiah,
   formatWeightId,
   getPaymentMethodLabel,
-  normalizePhone,
   toWhatsAppLink,
 } from '../utils/format';
 import {
   fetchCashReport,
+  fetchChurnRiskList,
   fetchDashboardLoadProjection,
   fetchDashboardRevenueTrend,
   fetchDashboardServiceDistribution,
   fetchDashboardSummary,
-  predictCustomerChurn,
 } from '../services/posApi';
 
-const SAMPLE_CHURN_PROFILES: ChurnRiskCustomer[] = [
-  {
-    id: 'churn-1',
-    customerName: 'Ibu Ratna Dewi',
-    customerPhone: '081288881001',
-    frequency: 8,
-    recencyHari: 38,
-    totalBelanjaRp: 420000,
-    churnProbability: 0.84,
-    riskLevel: 'HIGH',
-    recommendedAction: 'Kirim promo diskon Rp5.000 atau gratis antar-jemput.',
-    rfmFeatures: {
-      frequency: 8,
-      total_belanja_rp: 420000,
-      rata_belanja_rp: 52500,
-      total_berat_kg: 48,
-      rata_berat_kg: 6,
-      rasio_express_kilat: 0.25,
-      rasio_satuan: 0.12,
-      freq_layanan_tambahan: 2,
-      rata_jeda_hari: 11,
-      recency_hari: 38,
-      tenure_hari: 120,
-    },
-  },
-  {
-    id: 'churn-2',
-    customerName: 'Fajar Nugroho',
-    customerPhone: '081388881002',
-    frequency: 5,
-    recencyHari: 29,
-    totalBelanjaRp: 275000,
-    churnProbability: 0.71,
-    riskLevel: 'HIGH',
-    recommendedAction: 'Tanyakan kepuasan cucian terakhir & tawarkan paket Express.',
-    rfmFeatures: {
-      frequency: 5,
-      total_belanja_rp: 275000,
-      rata_belanja_rp: 55000,
-      total_berat_kg: 27.5,
-      rata_berat_kg: 5.5,
-      rasio_express_kilat: 0.4,
-      rasio_satuan: 0.2,
-      freq_layanan_tambahan: 1,
-      rata_jeda_hari: 14,
-      recency_hari: 29,
-      tenure_hari: 90,
-    },
-  },
-  {
-    id: 'churn-3',
-    customerName: 'Siti Aminah',
-    customerPhone: '081588881003',
-    frequency: 4,
-    recencyHari: 21,
-    totalBelanjaRp: 196000,
-    churnProbability: 0.56,
-    riskLevel: 'MEDIUM',
-    recommendedAction: 'Ingatkan jadwal antar-jemput rutin akhir pekan via WhatsApp.',
-    rfmFeatures: {
-      frequency: 4,
-      total_belanja_rp: 196000,
-      rata_belanja_rp: 49000,
-      total_berat_kg: 24,
-      rata_berat_kg: 6,
-      rasio_express_kilat: 0.25,
-      rasio_satuan: 0,
-      freq_layanan_tambahan: 1,
-      rata_jeda_hari: 16,
-      recency_hari: 21,
-      tenure_hari: 75,
-    },
-  },
-  {
-    id: 'churn-4',
-    customerName: 'Bambang Hartono',
-    customerPhone: '081288881004',
-    frequency: 6,
-    recencyHari: 16,
-    totalBelanjaRp: 312000,
-    churnProbability: 0.34,
-    riskLevel: 'LOW',
-    recommendedAction: 'Pertahankan layanan & kirim link form pick-up praktis.',
-    rfmFeatures: {
-      frequency: 6,
-      total_belanja_rp: 312000,
-      rata_belanja_rp: 52000,
-      total_berat_kg: 36,
-      rata_berat_kg: 6,
-      rasio_express_kilat: 0.5,
-      rasio_satuan: 0.16,
-      freq_layanan_tambahan: 2,
-      rata_jeda_hari: 10,
-      recency_hari: 16,
-      tenure_hari: 80,
-    },
-  },
-];
+function normalizeChurnRiskLevel(raw?: string | null): ChurnRiskLevel {
+  const upper = (raw || 'LOW').toUpperCase();
+  if (upper === 'HIGH') return 'HIGH';
+  if (upper === 'MEDIUM') return 'MEDIUM';
+  return 'LOW';
+}
+
+function mapBackendChurnItem(item: BackendCustomerChurnItem): ChurnRiskCustomer {
+  return {
+    id: item.customer_phone,
+    customerName: item.customer_name,
+    customerPhone: item.customer_phone,
+    customerPhoneMasked: item.customer_phone_masked,
+    waNumber: item.wa_number,
+    frequency: item.order_count,
+    recencyHari: item.rfm.recency_hari,
+    totalBelanjaRp: item.rfm.total_belanja_rp,
+    totalWeightKg: item.rfm.total_berat_kg,
+    churnProbability: Number(item.prediction.churn_probability ?? 0),
+    riskLevel: normalizeChurnRiskLevel(item.prediction.risk_level),
+    recommendedAction: item.prediction.recommended_action,
+    isFallback: Boolean(item.prediction.is_fallback),
+    isChurn: Boolean(item.prediction.is_churn),
+    lastOrderAt: item.last_order_at,
+    rfmFeatures: item.rfm,
+  };
+}
 
 function createEmptyDashboardData(periodLabel: string): DashboardData {
   return {
@@ -177,7 +108,7 @@ function createEmptyDashboardData(periodLabel: string): DashboardData {
     loadInsightTitle: 'Proyeksi beban cucian 7 hari ke depan',
     loadInsightDesc:
       'Data riwayat order belum cukup atau layanan prediksi belum tersedia untuk proyeksi 7 hari ke depan.',
-    churnRisks: SAMPLE_CHURN_PROFILES,
+    churnRisks: [],
     dailyRows: [],
     isFromBackend: false,
   };
@@ -359,62 +290,6 @@ function buildFallbackCashReport(
   };
 }
 
-function buildCustomerRfmCandidates(orders: OrderRecord[]): ChurnRiskCustomer[] {
-  const validOrders = orders.filter((o) => o.status !== 'CANCELLED');
-  if (validOrders.length === 0) return SAMPLE_CHURN_PROFILES;
-
-  const grouped = new Map<string, OrderRecord[]>();
-  for (const order of validOrders) {
-    const key = normalizePhone(order.customerPhone) || order.customerName.toLowerCase();
-    const list = grouped.get(key) ?? [];
-    list.push(order);
-    grouped.set(key, list);
-  }
-
-  const derived: ChurnRiskCustomer[] = [];
-  grouped.forEach((custOrders, key) => {
-    const first = custOrders[0];
-    const frequency = custOrders.length;
-    const totalBelanja = custOrders.reduce((sum, o) => sum + o.totalPrice, 0);
-    const totalBerat = custOrders.reduce((sum, o) => sum + (o.weightKg || 0), 0);
-    const expressKilatCount = custOrders.filter(
-      (o) => /express|kilat/i.test(o.packageLabel)
-    ).length;
-    const satuanCount = custOrders.filter((o) => o.serviceTab === 'SATUAN').length;
-    const extraCount = custOrders.filter((o) => (o.additionalFee ?? 0) > 0).length;
-
-    const rfmFeatures: PredictChurnRequest = {
-      frequency,
-      total_belanja_rp: totalBelanja,
-      rata_belanja_rp: Math.round(totalBelanja / frequency),
-      total_berat_kg: Number(totalBerat.toFixed(2)),
-      rata_berat_kg: Number((totalBerat / frequency).toFixed(2)),
-      rasio_express_kilat: Number((expressKilatCount / frequency).toFixed(2)),
-      rasio_satuan: Number((satuanCount / frequency).toFixed(2)),
-      freq_layanan_tambahan: extraCount,
-      rata_jeda_hari: frequency > 1 ? 7 : -1,
-      recency_hari: 1,
-      tenure_hari: Math.max(1, frequency * 7),
-    };
-
-    derived.push({
-      id: `live-${key}`,
-      customerName: first.customerName,
-      customerPhone: first.customerPhone,
-      frequency,
-      recencyHari: rfmFeatures.recency_hari,
-      totalBelanjaRp: totalBelanja,
-      churnProbability: 0,
-      riskLevel: 'LOW',
-      recommendedAction: 'Menghitung rekomendasi dari model churn...',
-      rfmFeatures,
-    });
-  });
-
-  // Gabungkan pelanggan live + sampel bila pelanggan unik masih sedikit (<3) agar pemilik tetap bisa uji model churn
-  return derived.length >= 3 ? derived.slice(0, 6) : [...derived, ...SAMPLE_CHURN_PROFILES.slice(0, 4 - derived.length)];
-}
-
 export function CashRecapPage(): JSX.Element {
   const { orders, pushToast } = useApp();
 
@@ -428,11 +303,10 @@ export function CashRecapPage(): JSX.Element {
   const [methodFilter, setMethodFilter] = useState<'ALL' | PaymentMethod>('ALL');
   const [granularity, setGranularity] = useState<'day' | 'week'>('day');
   const [trendSeriesMode, setTrendSeriesMode] = useState<'BOTH' | 'CASH_IN' | 'BILLED'>('BOTH');
-  const [loadMetric, setLoadMetric] = useState<'ORDERS' | 'WEIGHT'>('WEIGHT');
   const [tablePage, setTablePage] = useState<number>(1);
   const [visibleChurnCount, setVisibleChurnCount] = useState<number>(3);
 
-  // Interactive hover/focus state untuk tooltip grafik (review Devano - CS042-47)
+  // Interactive click state untuk detail grafik (mencegah flicker saat hover)
   const [hoveredTrendIdx, setHoveredTrendIdx] = useState<number | null>(null);
   const [hoveredLoadIdx, setHoveredLoadIdx] = useState<number | null>(null);
   const [hoveredServiceCode, setHoveredServiceCode] = useState<string | null>(null);
@@ -447,10 +321,14 @@ export function CashRecapPage(): JSX.Element {
   const [pendingPrint, setPendingPrint] = useState<boolean>(false);
   const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
 
-  // Live Churn Prediction state (POST /api/v1/ai/predict-churn - CS042-79)
-  const [churnRisks, setChurnRisks] = useState<ChurnRiskCustomer[]>(SAMPLE_CHURN_PROFILES);
-  const [churnSource, setChurnSource] = useState<'MODEL' | 'FALLBACK' | 'LOCAL'>('LOCAL');
-  const [isScoringChurn, setIsScoringChurn] = useState<boolean>(false);
+  // Live Churn Prediction state (GET /api/v1/customers/churn-risk - CS042-123)
+  const [churnRisks, setChurnRisks] = useState<ChurnRiskCustomer[]>([]);
+  const [churnMeta, setChurnMeta] = useState<ChurnRiskListMeta | null>(null);
+  const [churnError, setChurnError] = useState<string | null>(null);
+  const [isScoringChurn, setIsScoringChurn] = useState<boolean>(true);
+  const [churnRiskFilter, setChurnRiskFilter] = useState<'ALL' | ChurnRiskLevel>('ALL');
+  const [churnMinRecency, setChurnMinRecency] = useState<number>(0);
+  const churnReqSeqRef = useRef<number>(0);
 
   const activeRange = useMemo(() => {
     const today = isoDateOffset(0);
@@ -650,7 +528,7 @@ export function CashRecapPage(): JSX.Element {
           loadInsightDesc:
             proj?.warning ||
             'Prediksi permintaan 7 hari ke depan dari FastAPI AI/DS Service melalui Express Gateway.',
-          churnRisks,
+          churnRisks: [],
           dailyRows: mappedDailyRows,
           isFromBackend: true,
         });
@@ -672,72 +550,65 @@ export function CashRecapPage(): JSX.Element {
     reloadNonce,
   ]);
 
-  // Hitung skor risiko churn melalui POST /api/v1/ai/predict-churn (CS042-79)
-  const runChurnPredictions = useCallback(async (showToastOnDone = false) => {
-    setIsScoringChurn(true);
-    const candidates = buildCustomerRfmCandidates(orders);
+  // Ambil daftar prioritas risiko churn pelanggan dari backend (GET /api/v1/customers/churn-risk - CS042-123)
+  const loadChurnRisks = useCallback(
+    async (showToastOnDone = false) => {
+      const reqId = ++churnReqSeqRef.current;
+      setIsScoringChurn(true);
+      setChurnError(null);
 
-    try {
-      const results = await Promise.all(
-        candidates.map(async (cust) => {
-          if (!cust.rfmFeatures) return { cust, usedFallback: true, ok: false };
-          try {
-            const pred = await predictCustomerChurn(cust.rfmFeatures);
-            const normalizedRisk = (pred.risk_level || 'LOW').toUpperCase();
-            const riskLevel: ChurnRiskCustomer['riskLevel'] =
-              normalizedRisk === 'HIGH'
-                ? 'HIGH'
-                : normalizedRisk === 'MEDIUM'
-                ? 'MEDIUM'
-                : 'LOW';
+      try {
+        const result = await fetchChurnRiskList({
+          limit: 12,
+          min_recency_days: churnMinRecency,
+          risk_level: churnRiskFilter === 'ALL' ? undefined : churnRiskFilter,
+        });
 
-            return {
-              ok: true,
-              usedFallback: Boolean(pred.is_fallback),
-              cust: {
-                ...cust,
-                churnProbability: Number(pred.churn_probability ?? cust.churnProbability),
-                riskLevel,
-                recommendedAction: pred.recommended_action || cust.recommendedAction,
-                isFallback: Boolean(pred.is_fallback),
-              },
-            };
-          } catch {
-            return { cust, usedFallback: true, ok: false };
-          }
-        })
-      );
+        if (reqId !== churnReqSeqRef.current) return;
 
-      const anySuccess = results.some((r) => r.ok);
-      const anyFallback = results.some((r) => r.usedFallback);
-      const sorted = results
-        .map((r) => r.cust)
-        .sort((a, b) => b.churnProbability - a.churnProbability);
+        const mapped = result.items.map(mapBackendChurnItem);
+        setChurnRisks(mapped);
+        setChurnMeta(result.meta);
+        setVisibleChurnCount(3);
 
-      setChurnRisks(sorted);
-      setChurnSource(!anySuccess ? 'LOCAL' : anyFallback ? 'FALLBACK' : 'MODEL');
-
-      if (showToastOnDone) {
-        pushToast(
-          anySuccess ? 'success' : 'info',
-          anySuccess
-            ? 'Prediksi churn diperbarui'
-            : 'Gagal menghubungi endpoint prediksi churn',
-          anySuccess
-            ? anyFallback
+        if (showToastOnDone) {
+          pushToast(
+            mapped.length === 0 || !result.meta.is_fallback ? 'success' : 'info',
+            'Prediksi churn diperbarui',
+            mapped.length === 0
+              ? 'Belum ada profil pelanggan yang memenuhi kriteria saat ini.'
+              : result.meta.is_fallback || result.meta.deadline_exceeded || result.meta.circuit_open
               ? 'Sebagian/seluruh prediksi menggunakan fallback aturan lokal backend.'
-              : 'Dihitung langsung melalui POST /api/v1/ai/predict-churn.'
-            : 'Menampilkan estimasi profil lokal.'
-        );
+              : 'Dihitung dari riwayat transaksi melalui GET /api/v1/customers/churn-risk.'
+          );
+        }
+      } catch (err) {
+        if (reqId !== churnReqSeqRef.current) return;
+
+        const message =
+          err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
+            ? err.message
+            : 'Gagal memuat daftar risiko churn pelanggan dari server.';
+
+        setChurnRisks([]);
+        setChurnMeta(null);
+        setChurnError(message);
+
+        if (showToastOnDone) {
+          pushToast('error', 'Gagal memuat prediksi churn', message);
+        }
+      } finally {
+        if (reqId === churnReqSeqRef.current) {
+          setIsScoringChurn(false);
+        }
       }
-    } finally {
-      setIsScoringChurn(false);
-    }
-  }, [orders, pushToast]);
+    },
+    [churnRiskFilter, churnMinRecency, pushToast]
+  );
 
   useEffect(() => {
-    void runChurnPredictions(false);
-  }, [runChurnPredictions]);
+    void loadChurnRisks(false);
+  }, [loadChurnRisks]);
 
   const visibleChurnRisks = useMemo(
     () => churnRisks.slice(0, visibleChurnCount),
@@ -940,12 +811,7 @@ export function CashRecapPage(): JSX.Element {
       ? chartPoints.series[hoveredTrendIdx]
       : null;
 
-  const maxLoadValue = Math.max(
-    ...data.loadProjection.map((d) =>
-      loadMetric === 'WEIGHT' ? d.predictedWeightKg : d.predictedOrders
-    ),
-    1
-  );
+  const maxLoadValue = Math.max(...data.loadProjection.map((d) => d.predictedWeightKg), 1);
 
   const totalDailyPages = Math.max(1, Math.ceil(data.dailyRows.length / DAILY_PAGE_SIZE));
   const safeTablePage = Math.min(tablePage, totalDailyPages);
@@ -1349,11 +1215,18 @@ export function CashRecapPage(): JSX.Element {
                     <span>QRIS {formatRupiah(activeTrendPoint.qris)}</span>
                     <span>·</span>
                     <span>BCA {formatRupiah(activeTrendPoint.bcaTransfer)}</span>
+                    <button
+                      type="button"
+                      onClick={() => setHoveredTrendIdx(null)}
+                      className="ml-1 font-semibold text-slate-500 hover:text-slate-900"
+                    >
+                      Tutup
+                    </button>
                   </div>
                 </>
               ) : (
                 <span className="text-slate-500">
-                  Hover atau klik titik pada grafik di bawah untuk memeriksa detail Kas Masuk (Tunai/QRIS/BCA) dan Total Tagihan Order.
+                  Klik titik pada grafik di bawah untuk memeriksa detail Kas Masuk (Tunai/QRIS/BCA) dan Total Tagihan Order.
                 </span>
               )}
             </div>
@@ -1367,7 +1240,6 @@ export function CashRecapPage(): JSX.Element {
                 <svg
                   viewBox={`0 0 ${chartPoints.w} ${chartPoints.h + 26}`}
                   className="w-full min-w-[480px] h-[220px] select-none"
-                  onMouseLeave={() => setHoveredTrendIdx(null)}
                 >
                   {[0.25, 0.5, 0.75, 1].map((ratio) => {
                     const y = chartPoints.h - 18 - ratio * (chartPoints.h - 36);
@@ -1384,7 +1256,7 @@ export function CashRecapPage(): JSX.Element {
                     );
                   })}
 
-                  {/* Crosshair vertikal saat hover */}
+                  {/* Crosshair vertikal saat titik dipilih */}
                   {hoveredTrendIdx !== null && chartPoints.cashInCoords[hoveredTrendIdx] && (
                     <line
                       x1={chartPoints.cashInCoords[hoveredTrendIdx].x}
@@ -1426,8 +1298,9 @@ export function CashRecapPage(): JSX.Element {
                       <g
                         key={idx}
                         className="cursor-pointer"
-                        onMouseEnter={() => setHoveredTrendIdx(idx)}
-                        onClick={() => setHoveredTrendIdx(idx)}
+                        onClick={() =>
+                          setHoveredTrendIdx((prev) => (prev === idx ? null : idx))
+                        }
                       >
                         {/* Hit target transparan lebar agar mudah di-hover/klik */}
                         <rect
@@ -1499,7 +1372,7 @@ export function CashRecapPage(): JSX.Element {
             <div>
               <h2 className="text-base font-semibold text-slate-900">Layanan Terlaris</h2>
               <p className="text-xs text-slate-500">
-                Distribusi order aktif (non-batal) · {data.periodLabel}
+                Distribusi order aktif (non-batal) · {data.periodLabel} · klik baris untuk detail
               </p>
             </div>
 
@@ -1510,18 +1383,16 @@ export function CashRecapPage(): JSX.Element {
             ) : (
               <div className="flex flex-col gap-3">
                 {data.serviceDistribution.map((item) => {
-                  const isHovered = hoveredServiceCode === item.code;
+                  const isSelected = hoveredServiceCode === item.code;
                   return (
                     <div
                       key={item.code}
-                      onMouseEnter={() => setHoveredServiceCode(item.code)}
-                      onMouseLeave={() => setHoveredServiceCode(null)}
                       onClick={() =>
                         setHoveredServiceCode((prev) => (prev === item.code ? null : item.code))
                       }
                       className={cn(
                         'space-y-1.5 rounded-lg p-2 -mx-2 transition-colors cursor-pointer',
-                        isHovered ? 'bg-brand-50/70' : 'hover:bg-slate-50'
+                        isSelected ? 'bg-brand-50/70' : 'hover:bg-slate-50'
                       )}
                     >
                       <div className="flex items-center justify-between text-[13px]">
@@ -1535,12 +1406,12 @@ export function CashRecapPage(): JSX.Element {
                         <div
                           className={cn(
                             'h-full rounded-full transition-all',
-                            isHovered ? 'bg-brand-800' : 'bg-brand-600'
+                            isSelected ? 'bg-brand-800' : 'bg-brand-600'
                           )}
                           style={{ width: `${Math.min(100, Math.max(4, item.percentage))}%` }}
                         />
                       </div>
-                      {isHovered && (
+                      {isSelected && (
                         <div className="flex items-center justify-between text-[11px] text-brand-800 font-medium tabular-nums pt-0.5">
                           <span>Berat: {formatWeightId(item.weightKg ?? 0)} kg</span>
                           <span>Tagihan: {formatRupiah(item.billed ?? 0)}</span>
@@ -1567,43 +1438,17 @@ export function CashRecapPage(): JSX.Element {
                   Prediksi Permintaan 7 Hari ke Depan
                 </h2>
                 <p className="text-xs text-slate-500">
-                  Target beban cucian harian · arahkan kursor ke batang untuk detail prediksi
+                  Target beban cucian harian (kg) · klik batang untuk melihat detail
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <div className="bg-slate-100 p-1 rounded-lg inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setLoadMetric('WEIGHT')}
-                    className={cn(
-                      'h-7 px-2.5 rounded-[6px] text-xs transition-all',
-                      loadMetric === 'WEIGHT'
-                        ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                        : 'text-slate-600 font-medium'
-                    )}
-                  >
-                    Berat (kg)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLoadMetric('ORDERS')}
-                    className={cn(
-                      'h-7 px-2.5 rounded-[6px] text-xs transition-all',
-                      loadMetric === 'ORDERS'
-                        ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                        : 'text-slate-600 font-medium'
-                    )}
-                  >
-                    Order
-                  </button>
-                </div>
-                <Badge variant={data.loadSource === 'MODEL' ? 'info' : 'warning'}>
-                  {data.loadSource === 'MODEL' ? 'Prediksi ML' : 'Baseline 4 Minggu'}
-                </Badge>
+                <span className="inline-flex items-center h-7 px-2.5 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700">
+                  Berat (kg)
+                </span>
               </div>
             </div>
 
-            {/* Interactive Tooltip untuk Prediksi Permintaan */}
+            {/* Interactive Detail saat batang diklik */}
             {hoveredLoadIdx !== null && data.loadProjection[hoveredLoadIdx] && (
               <div className="rounded-lg border border-brand-200 bg-brand-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-brand-900 tabular-nums">
                 <span className="font-bold">
@@ -1614,9 +1459,6 @@ export function CashRecapPage(): JSX.Element {
                   <span>
                     Berat: <strong>{formatWeightId(data.loadProjection[hoveredLoadIdx].predictedWeightKg)} kg</strong>
                   </span>
-                  <span>
-                    Order: <strong>{data.loadProjection[hoveredLoadIdx].predictedOrders} nota</strong>
-                  </span>
                   {data.loadProjection[hoveredLoadIdx].predictedRevenueRp && (
                     <span>
                       Est. Omzet:{' '}
@@ -1625,6 +1467,13 @@ export function CashRecapPage(): JSX.Element {
                       </strong>
                     </span>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setHoveredLoadIdx(null)}
+                    className="font-semibold text-brand-700 hover:text-brand-900"
+                  >
+                    Tutup
+                  </button>
                 </div>
               </div>
             )}
@@ -1640,18 +1489,17 @@ export function CashRecapPage(): JSX.Element {
                 style={{
                   gridTemplateColumns: `repeat(${Math.max(1, data.loadProjection.length)}, minmax(0, 1fr))`,
                 }}
-                onMouseLeave={() => setHoveredLoadIdx(null)}
               >
                 {data.loadProjection.map((day, idx) => {
-                  const metricVal =
-                    loadMetric === 'WEIGHT' ? day.predictedWeightKg : day.predictedOrders;
+                  const metricVal = day.predictedWeightKg;
                   const heightPct = Math.round((metricVal / maxLoadValue) * 100);
                   const isActive = hoveredLoadIdx === idx;
                   return (
                     <div
                       key={day.dayLabel}
-                      onMouseEnter={() => setHoveredLoadIdx(idx)}
-                      onClick={() => setHoveredLoadIdx(idx)}
+                      onClick={() =>
+                        setHoveredLoadIdx((prev) => (prev === idx ? null : idx))
+                      }
                       className="flex flex-col items-center gap-1 h-full justify-end cursor-pointer"
                     >
                       <span
@@ -1660,9 +1508,7 @@ export function CashRecapPage(): JSX.Element {
                           isActive ? 'text-brand-700' : 'text-slate-700'
                         )}
                       >
-                        {loadMetric === 'WEIGHT'
-                          ? `${Math.round(day.predictedWeightKg)}kg`
-                          : day.predictedOrders}
+                        {Math.round(day.predictedWeightKg)}kg
                       </span>
                       <div
                         className={cn(
@@ -1683,21 +1529,11 @@ export function CashRecapPage(): JSX.Element {
                       >
                         {day.dayLabel}
                       </span>
-                      <span className="text-[10px] text-slate-400 tabular-nums">
-                        {loadMetric === 'WEIGHT'
-                          ? `${day.predictedOrders} nota`
-                          : `${Math.round(day.predictedWeightKg)} kg`}
-                      </span>
                     </div>
                   );
                 })}
               </div>
             )}
-
-            <div className="rounded-xl bg-brand-50 border border-brand-100 px-4 py-3 text-xs leading-[18px]">
-              <p className="font-bold text-slate-900">{data.loadInsightTitle}</p>
-              <p className="text-slate-600 mt-0.5">{data.loadInsightDesc}</p>
-            </div>
           </section>
 
           <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-3">
@@ -1740,39 +1576,56 @@ export function CashRecapPage(): JSX.Element {
           </section>
         </div>
 
-        {/* Row 4: Pelanggan Berisiko Churn (POST /api/v1/ai/predict-churn — CS042-79) */}
+        {/* Row 4: Pelanggan Berisiko Churn (GET /api/v1/customers/churn-risk — CS042-123) */}
         <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">
-          <div className="flex items-start justify-between gap-2 flex-wrap">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-                <UserX className="w-4 h-4 text-rose-600" />
-                <span>Indikator Risiko Churn Pelanggan (Prioritas Retensi)</span>
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Dihitung melalui Express Gateway (`POST /api/v1/ai/predict-churn`) dengan 11 fitur RFM
-              </p>
-            </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Badge
-                variant={
-                  churnSource === 'MODEL'
-                    ? 'success'
-                    : churnSource === 'FALLBACK'
-                    ? 'warning'
-                    : 'neutral'
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <UserX className="w-4 h-4 text-rose-600" />
+              <span>Indikator Risiko Churn Pelanggan (Prioritas Retensi)</span>
+            </h2>
+            <div className="flex items-center gap-3">
+              {(() => {
+                let dotClass = 'bg-emerald-500 ring-emerald-500/20';
+                let dotLabel = 'Model churn terhubung (Live)';
+
+                if (isScoringChurn && !churnMeta) {
+                  dotClass = 'bg-slate-400 animate-pulse ring-slate-400/20';
+                  dotLabel = 'Memeriksa koneksi model churn...';
+                } else if (churnError) {
+                  dotClass = 'bg-rose-500 ring-rose-500/20';
+                  dotLabel = 'Model churn tidak terhubung';
+                } else if (!churnMeta || churnMeta.evaluated_candidates === 0) {
+                  dotClass = 'bg-slate-300 ring-slate-300/25';
+                  dotLabel = 'Belum ada data pelanggan untuk dievaluasi';
+                } else if (
+                  churnMeta.fallback_count > 0 &&
+                  churnMeta.fallback_count < churnMeta.evaluated_candidates
+                ) {
+                  dotClass = 'bg-amber-500 ring-amber-500/20';
+                  dotLabel = 'Sebagian prediksi menggunakan fallback lokal';
+                } else if (
+                  churnMeta.is_fallback ||
+                  churnMeta.deadline_exceeded ||
+                  churnMeta.circuit_open
+                ) {
+                  dotClass = 'bg-rose-500 ring-rose-500/20';
+                  dotLabel = 'Model churn tidak terhubung (fallback lokal)';
                 }
-              >
-                {churnSource === 'MODEL'
-                  ? 'Model Churn ML (Live)'
-                  : churnSource === 'FALLBACK'
-                  ? 'Fallback Aturan Lokal'
-                  : 'Profil Lokal'}
-              </Badge>
+
+                return (
+                  <span
+                    role="status"
+                    title={dotLabel}
+                    aria-label={dotLabel}
+                    className={cn('inline-block w-2.5 h-2.5 rounded-full ring-4', dotClass)}
+                  />
+                );
+              })()}
               <Button
                 variant="secondary"
                 size="sm"
                 disabled={isScoringChurn}
-                onClick={() => void runChurnPredictions(true)}
+                onClick={() => void loadChurnRisks(true)}
               >
                 <RefreshCw className={cn('w-3.5 h-3.5', isScoringChurn && 'animate-spin')} />
                 <span>{isScoringChurn ? 'Menghitung...' : 'Hitung Ulang'}</span>
@@ -1780,86 +1633,228 @@ export function CashRecapPage(): JSX.Element {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            {visibleChurnRisks.map((cust) => {
-              const waRetentionMsg =
-                `Halo Kak ${cust.customerName}, apa kabar? Kami dari JB Laundry ingin menyapa Kakak. ` +
-                `Jika sedang ada tumpukan cucian, kami siap bantu jemput area Duren Sawit hari ini. Balas pesan ini ya Kak!`;
-              return (
-                <div
-                  key={cust.id}
-                  className="rounded-xl border border-slate-200 p-4 flex flex-col gap-2.5 bg-slate-50/50"
+          {/* Filter risiko & minimum recency */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter level risiko churn">
+              {(
+                [
+                  { value: 'ALL', label: 'Semua' },
+                  { value: 'HIGH', label: 'Tinggi (HIGH)' },
+                  { value: 'MEDIUM', label: 'Sedang (MEDIUM)' },
+                  { value: 'LOW', label: 'Rendah (LOW)' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setChurnRiskFilter(opt.value)}
+                  className={cn(
+                    'h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors border',
+                    churnRiskFilter === opt.value
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  )}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-slate-900 truncate">
-                        {cust.customerName}
-                      </p>
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {cust.frequency}x transaksi · {cust.recencyHari} hari lalu
-                      </p>
-                    </div>
-                    <Badge
-                      variant={
-                        cust.riskLevel === 'HIGH'
-                          ? 'danger'
-                          : cust.riskLevel === 'MEDIUM'
-                          ? 'warning'
-                          : 'success'
-                      }
-                    >
-                      {cust.riskLevel} · {Math.round(cust.churnProbability * 100)}%
-                    </Badge>
-                  </div>
+                  {opt.label}
+                </button>
+              ))}
+            </div>
 
-                  <p className="text-xs text-slate-600 leading-[18px]">
-                    {cust.recommendedAction}
-                  </p>
-
-                  <div className="mt-auto pt-1 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-700 tabular-nums">
-                      Total: {formatRupiah(cust.totalBelanjaRp)}
-                    </span>
-                    <a
-                      href={toWhatsAppLink(cust.customerPhone, waRetentionMsg)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-green-600 bg-white text-green-700 hover:bg-green-50 text-xs font-semibold transition-colors"
-                    >
-                      <Send className="w-3 h-3" />
-                      <span>Sapa via WA</span>
-                    </a>
-                  </div>
-                </div>
-              );
-            })}
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter minimum recency pelanggan">
+              {(
+                [
+                  { value: 0, label: 'Semua recency' },
+                  { value: 14, label: '≥ 14 hari' },
+                  { value: 30, label: '≥ 30 hari' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setChurnMinRecency(opt.value)}
+                  className={cn(
+                    'h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors border',
+                    churnMinRecency === opt.value
+                      ? 'bg-brand-600 text-white border-brand-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <span className="text-xs text-slate-500 tabular-nums">
-              Menampilkan {visibleChurnRisks.length} dari {churnRisks.length} profil pelanggan
-            </span>
-            {churnRisks.length > 3 &&
-              (remainingChurnCount > 0 ? (
+          {!churnError && churnMeta && (churnMeta.deadline_exceeded || churnMeta.circuit_open) && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Layanan ML sedang padat atau melewati batas waktu evaluasi; sebagian profil menggunakan aturan fallback lokal backend agar ringkasan tetap responsif.
+              </span>
+            </div>
+          )}
+
+          {isScoringChurn && churnRisks.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 py-10 px-4 flex flex-col items-center justify-center gap-2 text-center">
+              <Loader2 className="w-5 h-5 animate-spin text-brand-600" />
+              <p className="text-xs font-medium text-slate-600">
+                Menghitung profil RFM &amp; risiko churn pelanggan dari riwayat transaksi...
+              </p>
+            </div>
+          ) : churnError ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                <div className="text-xs">
+                  <p className="font-semibold text-rose-900">Gagal memuat analisis risiko churn</p>
+                  <p className="text-rose-700 mt-0.5">{churnError}</p>
+                </div>
+              </div>
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={isScoringChurn}
+                onClick={() => void loadChurnRisks(true)}
+              >
+                <RefreshCw className={cn('w-3.5 h-3.5', isScoringChurn && 'animate-spin')} />
+                <span>Coba Lagi</span>
+              </Button>
+            </div>
+          ) : churnRisks.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 flex flex-col items-center justify-center gap-2.5 text-center">
+              <div className="w-10 h-10 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-400">
+                <UserX className="w-5 h-5" />
+              </div>
+              <div className="max-w-md space-y-1">
+                <p className="text-sm font-semibold text-slate-800">
+                  {churnRiskFilter !== 'ALL' || churnMinRecency > 0
+                    ? 'Tidak ada pelanggan sesuai filter'
+                    : 'Belum ada data risiko churn pelanggan'}
+                </p>
+                <p className="text-xs text-slate-500 leading-[18px]">
+                  {churnRiskFilter !== 'ALL' || churnMinRecency > 0
+                    ? 'Coba ubah atau reset filter level risiko dan rentang recency untuk melihat kandidat pelanggan lainnya.'
+                    : 'Profil retensi pelanggan akan muncul otomatis setelah ada riwayat pesanan aktif atau selesai yang tercatat di database.'}
+                </p>
+              </div>
+              {churnRiskFilter !== 'ALL' || churnMinRecency > 0 ? (
                 <Button
                   variant="secondary"
                   size="sm"
-                  onClick={() => setVisibleChurnCount((c) => c + 3)}
+                  onClick={() => {
+                    setChurnRiskFilter('ALL');
+                    setChurnMinRecency(0);
+                  }}
                 >
-                  <span>Lihat lainnya ({remainingChurnCount})</span>
-                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                  Reset Filter
                 </Button>
               ) : (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setVisibleChurnCount(3)}
+                <Link
+                  to="/kasir"
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-brand-700 hover:bg-brand-50 transition-colors"
                 >
-                  <span>Tampilkan lebih sedikit</span>
-                  <ChevronUp className="w-4 h-4 text-slate-500" />
-                </Button>
-              ))}
-          </div>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                  <span>Catat Pesanan di Kasir</span>
+                </Link>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {visibleChurnRisks.map((cust) => {
+                  const waRetentionMsg =
+                    `Halo Kak ${cust.customerName}, apa kabar? Kami dari ${OUTLET_NAME} ingin menyapa Kakak. ` +
+                    `Jika sedang ada tumpukan cucian, kami siap bantu jemput hari ini. Balas pesan ini ya Kak!`;
+                  return (
+                    <div
+                      key={cust.id}
+                      className="rounded-xl border border-slate-200 p-4 flex flex-col gap-2.5 bg-slate-50/50"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-slate-900 truncate">
+                            {cust.customerName}
+                          </p>
+                          <p className="text-xs text-slate-500 tabular-nums">
+                            {cust.frequency}x transaksi · {cust.recencyHari} hari lalu
+                          </p>
+                        </div>
+                        <div className="flex flex-col items-end gap-1 shrink-0">
+                          <Badge
+                            variant={
+                              cust.riskLevel === 'HIGH'
+                                ? 'danger'
+                                : cust.riskLevel === 'MEDIUM'
+                                ? 'warning'
+                                : 'success'
+                            }
+                          >
+                            {cust.riskLevel} · {Math.round(cust.churnProbability * 100)}%
+                          </Badge>
+                          {cust.isFallback && (
+                            <span className="text-[10px] font-medium text-amber-700">
+                              Fallback lokal
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-slate-600 leading-[18px]">
+                        {cust.recommendedAction}
+                      </p>
+
+                      <div className="mt-auto pt-1 flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-700 tabular-nums">
+                          Total: {formatRupiah(cust.totalBelanjaRp)}
+                        </span>
+                        <a
+                          href={toWhatsAppLink(cust.waNumber || cust.customerPhone, waRetentionMsg)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-green-600 bg-white text-green-700 hover:bg-green-50 text-xs font-semibold transition-colors"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>Sapa via WA</span>
+                        </a>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <span className="text-xs text-slate-500 tabular-nums">
+                  Menampilkan {visibleChurnRisks.length} dari {churnRisks.length} profil pelanggan
+                  {churnMeta && churnMeta.total_candidates > churnRisks.length
+                    ? ` (total ${churnMeta.total_candidates} kandidat di database)`
+                    : ''}
+                </span>
+                {churnRisks.length > 3 &&
+                  (remainingChurnCount > 0 ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setVisibleChurnCount((c) => c + 3)}
+                    >
+                      <span>Lihat lainnya ({remainingChurnCount})</span>
+                      <ChevronDown className="w-4 h-4 text-slate-500" />
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setVisibleChurnCount(3)}
+                    >
+                      <span>Tampilkan lebih sedikit</span>
+                      <ChevronUp className="w-4 h-4 text-slate-500" />
+                    </Button>
+                  ))}
+              </div>
+            </>
+          )}
         </section>
 
         {/* Row 5: Rekap Kas Harian per Metode Pembayaran */}

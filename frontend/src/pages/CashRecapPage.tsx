@@ -148,73 +148,40 @@ const SAMPLE_CHURN_PROFILES: ChurnRiskCustomer[] = [
   },
 ];
 
-const FALLBACK_DASHBOARD: DashboardData = {
-  periodLabel: '30 Hari Terakhir (Offline)',
-  previousPeriodLabel: 'Periode sebelumnya',
-  totalCashIn: 18465000,
-  totalBilled: 19700000,
-  totalOrdersCount: 429,
-  totalWeightKg: 1945.5,
-  cashInDeltaLabel: 'Pratinjau offline (server tidak terjangkau)',
-  transactionCount: 412,
-  avgOrdersPerDay: 17,
-  avgPerOrder: 44800,
-  avgPerOrderNote: 'rata-rata kas masuk per transaksi',
-  unpaidTotal: 1235000,
-  unpaidCount: 17,
-  methodBreakdown: {
-    CASH: { amount: 9840000, transactions: 226 },
-    QRIS: { amount: 5910000, transactions: 128 },
-    BCA_TRANSFER: { amount: 2715000, transactions: 58 },
-  },
-  trendSeries: [
-    { label: '1 Nov', current: 910000, previous: 860000, billed: 980000, orders: 19, weightKg: 88, cash: 490000, qris: 290000, bcaTransfer: 130000, transactions: 18 },
-    { label: '3 Nov', current: 610000, previous: 580000, billed: 650000, orders: 15, weightKg: 64, cash: 320000, qris: 200000, bcaTransfer: 90000, transactions: 14 },
-    { label: '5 Nov', current: 660000, previous: 610000, billed: 710000, orders: 16, weightKg: 70, cash: 350000, qris: 210000, bcaTransfer: 100000, transactions: 15 },
-    { label: '7 Nov', current: 760000, previous: 710000, billed: 805000, orders: 17, weightKg: 76, cash: 410000, qris: 240000, bcaTransfer: 110000, transactions: 16 },
-    { label: '9 Nov', current: 730000, previous: 640000, billed: 760000, orders: 16, weightKg: 72, cash: 380000, qris: 230000, bcaTransfer: 120000, transactions: 15 },
-    { label: '11 Nov', current: 960000, previous: 890000, billed: 1020000, orders: 21, weightKg: 94, cash: 510000, qris: 310000, bcaTransfer: 140000, transactions: 20 },
-    { label: '13 Nov', current: 980000, previous: 930000, billed: 1040000, orders: 22, weightKg: 98, cash: 520000, qris: 310000, bcaTransfer: 150000, transactions: 21 },
-    { label: '15 Nov', current: 640000, previous: 600000, billed: 690000, orders: 15, weightKg: 66, cash: 340000, qris: 200000, bcaTransfer: 100000, transactions: 14 },
-    { label: '17 Nov', current: 740000, previous: 690000, billed: 790000, orders: 17, weightKg: 75, cash: 390000, qris: 230000, bcaTransfer: 120000, transactions: 16 },
-    { label: '19 Nov', current: 790000, previous: 720000, billed: 840000, orders: 18, weightKg: 81, cash: 420000, qris: 250000, bcaTransfer: 120000, transactions: 17 },
-    { label: '21 Nov', current: 1285000, previous: 960000, billed: 1360000, orders: 26, weightKg: 124, cash: 655000, qris: 420000, bcaTransfer: 210000, transactions: 25 },
-    { label: '23 Nov', current: 925000, previous: 710000, billed: 980000, orders: 20, weightKg: 90, cash: 520000, qris: 310000, bcaTransfer: 95000, transactions: 19 },
-    { label: '24 Nov', current: 745000, previous: 590000, billed: 800000, orders: 15, weightKg: 74, cash: 410000, qris: 215000, bcaTransfer: 120000, transactions: 14 },
-  ],
-  peakDayLabel: 'Puncak Kas Masuk: 21 Nov · Rp1.285.000',
-  serviceDistribution: [
-    { code: 'REGULER', name: 'Reguler (3 hari)', orders: 190, percentage: 46, weightKg: 910, billed: 7200000 },
-    { code: 'EXPRESS', name: 'Express (24 jam)', orders: 99, percentage: 24, weightKg: 480, billed: 5100000 },
-    { code: 'SATUAN', name: 'Satuan / Khusus', orders: 86, percentage: 21, weightKg: 340, billed: 4500000 },
-    { code: 'KILAT', name: 'Kilat (12 jam)', orders: 37, percentage: 9, weightKg: 215, billed: 2900000 },
-  ],
-  serviceInsight: 'Reguler masih jadi andalan utama outlet.',
-  loadProjection: [
-    { dayLabel: 'Hari +1', predictedOrders: 18, predictedWeightKg: 112.5, isPeak: false },
-    { dayLabel: 'Hari +2', predictedOrders: 17, predictedWeightKg: 105.0, isPeak: false },
-    { dayLabel: 'Hari +3', predictedOrders: 24, predictedWeightKg: 151.2, isPeak: true },
-    { dayLabel: 'Hari +4', predictedOrders: 27, predictedWeightKg: 172.8, isPeak: true },
-    { dayLabel: 'Hari +5', predictedOrders: 21, predictedWeightKg: 132.0, isPeak: false },
-    { dayLabel: 'Hari +6', predictedOrders: 15, predictedWeightKg: 94.5, isPeak: false },
-    { dayLabel: 'Hari +7', predictedOrders: 17, predictedWeightKg: 107.0, isPeak: false },
-  ],
-  loadSource: 'BASELINE',
-  loadInsightTitle: 'Proyeksi beban cucian 7 hari ke depan',
-  loadInsightDesc:
-    'Gunakan proyeksi ini untuk menyiapkan staf shift siang dan stok deterjen sebelum hari puncak.',
-  churnRisks: SAMPLE_CHURN_PROFILES,
-  dailyRows: [
-    { dateLabel: 'Sel, 24 Nov', ordersCount: 14, cash: 410000, qris: 215000, bcaTransfer: 120000, total: 745000 },
-    { dateLabel: 'Sen, 23 Nov', ordersCount: 19, cash: 520000, qris: 310000, bcaTransfer: 95000, total: 925000 },
-    { dateLabel: 'Min, 22 Nov', ordersCount: 23, cash: 610000, qris: 395000, bcaTransfer: 180000, total: 1185000 },
-    { dateLabel: 'Sab, 21 Nov', ordersCount: 25, cash: 655000, qris: 420000, bcaTransfer: 210000, total: 1285000 },
-    { dateLabel: 'Jum, 20 Nov', ordersCount: 21, cash: 540000, qris: 330000, bcaTransfer: 150000, total: 1020000 },
-    { dateLabel: 'Kam, 19 Nov', ordersCount: 16, cash: 430000, qris: 250000, bcaTransfer: 85000, total: 765000 },
-    { dateLabel: 'Rab, 18 Nov', ordersCount: 15, cash: 395000, qris: 240000, bcaTransfer: 110000, total: 745000 },
-  ],
-  isFromBackend: false,
-};
+function createEmptyDashboardData(periodLabel: string): DashboardData {
+  return {
+    periodLabel,
+    previousPeriodLabel: 'Tagihan Order (Omzet)',
+    totalCashIn: 0,
+    totalBilled: 0,
+    totalOrdersCount: 0,
+    totalWeightKg: 0,
+    cashInDeltaLabel: `Nihil transaksi: tidak ada kas masuk pada periode ${periodLabel}.`,
+    transactionCount: 0,
+    avgOrdersPerDay: 0,
+    avgPerOrder: 0,
+    avgPerOrderNote: 'Belum ada data transaksi pada periode ini',
+    unpaidTotal: 0,
+    unpaidCount: 0,
+    methodBreakdown: {
+      CASH: { amount: 0, transactions: 0 },
+      QRIS: { amount: 0, transactions: 0 },
+      BCA_TRANSFER: { amount: 0, transactions: 0 },
+    },
+    trendSeries: [],
+    peakDayLabel: 'Belum ada kas masuk pada periode ini',
+    serviceDistribution: [],
+    serviceInsight: 'Belum ada order aktif pada rentang tanggal yang dipilih.',
+    loadProjection: [],
+    loadSource: 'BASELINE',
+    loadInsightTitle: 'Proyeksi beban cucian 7 hari ke depan',
+    loadInsightDesc:
+      'Data riwayat order belum cukup atau layanan prediksi belum tersedia untuk proyeksi 7 hari ke depan.',
+    churnRisks: SAMPLE_CHURN_PROFILES,
+    dailyRows: [],
+    isFromBackend: false,
+  };
+}
 
 const ID_SHORT_MONTHS = [
   'Jan',
@@ -470,8 +437,10 @@ export function CashRecapPage(): JSX.Element {
   const [hoveredLoadIdx, setHoveredLoadIdx] = useState<number | null>(null);
   const [hoveredServiceCode, setHoveredServiceCode] = useState<string | null>(null);
 
-  const [data, setData] = useState<DashboardData>(FALLBACK_DASHBOARD);
+  const [data, setData] = useState<DashboardData>(() => createEmptyDashboardData('30 Hari Terakhir'));
   const [isLoadingDashboard, setIsLoadingDashboard] = useState<boolean>(true);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [cashReport, setCashReport] = useState<CashReportData | null>(null);
   const [reportSource, setReportSource] = useState<'backend' | 'fallback'>('fallback');
   const [isPreparingPrint, setIsPreparingPrint] = useState<boolean>(false);
@@ -519,6 +488,7 @@ export function CashRecapPage(): JSX.Element {
   useEffect(() => {
     let active = true;
     setIsLoadingDashboard(true);
+    setDashboardError(null);
     setHoveredTrendIdx(null);
     setHoveredLoadIdx(null);
 
@@ -541,7 +511,7 @@ export function CashRecapPage(): JSX.Element {
         }
 
         // Petakan proyeksi 7 hari dari forecasts[] FastAPI/Express bila tersedia
-        let mappedLoad = FALLBACK_DASHBOARD.loadProjection;
+        let mappedLoad: DashboardData['loadProjection'] = [];
         if (proj?.forecasts && proj.forecasts.length > 0) {
           const maxW = Math.max(...proj.forecasts.map((f) => f.Total_Berat_kg), 1);
           mappedLoad = proj.forecasts.slice(0, 7).map((f) => ({
@@ -565,20 +535,23 @@ export function CashRecapPage(): JSX.Element {
           ];
         }
 
-        // Bila backend tidak terjangkau sama sekali, gunakan fallback pratinjau offline
+        // Bila backend tidak terjangkau, tampilkan state kosong + banner error (tanpa angka dummy palsu)
         if (!summary) {
+          const empty = createEmptyDashboardData(activeRange.periodLabel);
           setData({
-            ...FALLBACK_DASHBOARD,
-            periodLabel: activeRange.periodLabel,
+            ...empty,
             loadProjection: mappedLoad,
             loadSource: proj?.source === 'MODEL' ? 'MODEL' : 'BASELINE',
-            loadInsightDesc: proj?.warning || FALLBACK_DASHBOARD.loadInsightDesc,
-            isFromBackend: false,
+            loadInsightDesc: proj?.warning || empty.loadInsightDesc,
           });
+          setDashboardError(
+            'Gagal memuat data dasbor dari server backend. Pastikan server aktif dan sesi login valid.'
+          );
           setLastSyncedLabel(null);
           return;
         }
 
+        setDashboardError(null);
         setLastSyncedLabel(formatClockWib(new Date()));
 
         const mappedTrend =
@@ -690,7 +663,14 @@ export function CashRecapPage(): JSX.Element {
     return () => {
       active = false;
     };
-  }, [activeRange.from, activeRange.to, activeRange.days, activeRange.periodLabel, granularity]);
+  }, [
+    activeRange.from,
+    activeRange.to,
+    activeRange.days,
+    activeRange.periodLabel,
+    granularity,
+    reloadNonce,
+  ]);
 
   // Hitung skor risiko churn melalui POST /api/v1/ai/predict-churn (CS042-79)
   const runChurnPredictions = useCallback(async (showToastOnDone = false) => {
@@ -766,24 +746,14 @@ export function CashRecapPage(): JSX.Element {
   const remainingChurnCount = Math.max(0, churnRisks.length - visibleChurnCount);
 
   const filteredTotals = useMemo(() => {
-    const scale = data.isFromBackend
-      ? 1
-      : period === 'TODAY'
-      ? 0.045
-      : period === '7D'
-      ? 0.36
-      : period === 'CUSTOM'
-      ? Math.min(2.5, Math.max(1 / 24, activeRange.days / 24))
-      : 1;
-
-    const cashSum = Math.round(data.methodBreakdown.CASH.amount * scale);
-    const qrisSum = Math.round(data.methodBreakdown.QRIS.amount * scale);
-    const bcaSum = Math.round(data.methodBreakdown.BCA_TRANSFER.amount * scale);
+    const cashSum = data.methodBreakdown.CASH.amount;
+    const qrisSum = data.methodBreakdown.QRIS.amount;
+    const bcaSum = data.methodBreakdown.BCA_TRANSFER.amount;
 
     if (methodFilter === 'CASH') {
       return {
         total: cashSum,
-        tx: Math.round(data.methodBreakdown.CASH.transactions * scale),
+        tx: data.methodBreakdown.CASH.transactions,
         cashSum,
         qrisSum,
         bcaSum,
@@ -792,7 +762,7 @@ export function CashRecapPage(): JSX.Element {
     if (methodFilter === 'QRIS') {
       return {
         total: qrisSum,
-        tx: Math.round(data.methodBreakdown.QRIS.transactions * scale),
+        tx: data.methodBreakdown.QRIS.transactions,
         cashSum,
         qrisSum,
         bcaSum,
@@ -801,7 +771,7 @@ export function CashRecapPage(): JSX.Element {
     if (methodFilter === 'BCA_TRANSFER') {
       return {
         total: bcaSum,
-        tx: Math.round(data.methodBreakdown.BCA_TRANSFER.transactions * scale),
+        tx: data.methodBreakdown.BCA_TRANSFER.transactions,
         cashSum,
         qrisSum,
         bcaSum,
@@ -809,13 +779,13 @@ export function CashRecapPage(): JSX.Element {
     }
 
     return {
-      total: Math.round(data.totalCashIn * scale),
-      tx: Math.round(data.transactionCount * scale),
+      total: data.totalCashIn,
+      tx: data.transactionCount,
       cashSum,
       qrisSum,
       bcaSum,
     };
-  }, [data, period, activeRange.days, methodFilter]);
+  }, [data, methodFilter]);
 
   const fallbackPrintReport = useMemo(
     () => buildFallbackCashReport(activeRange, data, orders),
@@ -922,14 +892,12 @@ export function CashRecapPage(): JSX.Element {
         return;
       }
 
-      setCashReport(fallbackPrintReport);
-      setReportSource('fallback');
       pushToast(
-        'info',
-        'Mode pratinjau offline',
-        'Server backend tidak terjangkau. Laporan dicetak memakai data lokal yang tersedia.'
+        'error',
+        'Gagal memuat laporan kas dari server',
+        apiErr?.message || 'Pastikan backend aktif lalu coba lagi.'
       );
-      setPendingPrint(true);
+      setIsPreparingPrint(false);
     }
   };
 
@@ -991,21 +959,47 @@ export function CashRecapPage(): JSX.Element {
       pageTitle="Rekap Kas & Analitik"
       pageSubtitle="Memisahkan Kas Masuk (basis uang diterima) dan Total Tagihan (omzet order aktif)"
       headerRight={
-        <Badge variant={data.isFromBackend ? 'success' : 'warning'}>
+        <Badge variant={data.isFromBackend ? 'success' : dashboardError ? 'danger' : 'warning'}>
           {isLoadingDashboard
             ? 'Memuat data...'
             : data.isFromBackend
             ? `Tersinkron ${lastSyncedLabel ?? 'Live'}`
-            : 'Pratinjau Offline'}
+            : dashboardError
+            ? 'Gagal terhubung'
+            : 'Menunggu sinkronisasi'}
         </Badge>
       }
       mobileHeaderRight={
-        <Badge variant={data.isFromBackend ? 'success' : 'warning'}>
-          {data.isFromBackend ? 'Live' : 'Offline'}
+        <Badge variant={data.isFromBackend ? 'success' : dashboardError ? 'danger' : 'warning'}>
+          {isLoadingDashboard ? '...' : data.isFromBackend ? 'Live' : 'Error'}
         </Badge>
       }
     >
       <div className="no-print flex flex-col gap-5">
+        {dashboardError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="text-sm">
+                <p className="font-semibold text-rose-900">Dasbor belum terhubung ke backend</p>
+                <p className="text-xs text-rose-700 mt-0.5">{dashboardError}</p>
+              </div>
+            </div>
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={isLoadingDashboard}
+              onClick={() => setReloadNonce((n) => n + 1)}
+            >
+              <RefreshCw className={cn('w-3.5 h-3.5', isLoadingDashboard && 'animate-spin')} />
+              <span>Coba Lagi</span>
+            </Button>
+          </div>
+        )}
+
         {/* Controls Bar */}
         <div className="no-print flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap">
@@ -1635,63 +1629,70 @@ export function CashRecapPage(): JSX.Element {
               </div>
             )}
 
-            <div
-              className="grid gap-2.5 items-end h-[170px] pt-6"
-              style={{
-                gridTemplateColumns: `repeat(${Math.max(1, data.loadProjection.length)}, minmax(0, 1fr))`,
-              }}
-              onMouseLeave={() => setHoveredLoadIdx(null)}
-            >
-              {data.loadProjection.map((day, idx) => {
-                const metricVal =
-                  loadMetric === 'WEIGHT' ? day.predictedWeightKg : day.predictedOrders;
-                const heightPct = Math.round((metricVal / maxLoadValue) * 100);
-                const isActive = hoveredLoadIdx === idx;
-                return (
-                  <div
-                    key={day.dayLabel}
-                    onMouseEnter={() => setHoveredLoadIdx(idx)}
-                    onClick={() => setHoveredLoadIdx(idx)}
-                    className="flex flex-col items-center gap-1 h-full justify-end cursor-pointer"
-                  >
-                    <span
-                      className={cn(
-                        'text-xs font-bold tabular-nums',
-                        isActive ? 'text-brand-700' : 'text-slate-700'
-                      )}
-                    >
-                      {loadMetric === 'WEIGHT'
-                        ? `${Math.round(day.predictedWeightKg)}kg`
-                        : day.predictedOrders}
-                    </span>
+            {data.loadProjection.length === 0 ? (
+              <div className="h-[170px] rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center text-xs text-slate-500 px-4 text-center">
+                Data riwayat order belum cukup atau layanan prediksi belum tersedia untuk proyeksi 7
+                hari ke depan.
+              </div>
+            ) : (
+              <div
+                className="grid gap-2.5 items-end h-[170px] pt-6"
+                style={{
+                  gridTemplateColumns: `repeat(${Math.max(1, data.loadProjection.length)}, minmax(0, 1fr))`,
+                }}
+                onMouseLeave={() => setHoveredLoadIdx(null)}
+              >
+                {data.loadProjection.map((day, idx) => {
+                  const metricVal =
+                    loadMetric === 'WEIGHT' ? day.predictedWeightKg : day.predictedOrders;
+                  const heightPct = Math.round((metricVal / maxLoadValue) * 100);
+                  const isActive = hoveredLoadIdx === idx;
+                  return (
                     <div
-                      className={cn(
-                        'w-full rounded-t-lg transition-all',
-                        isActive
-                          ? 'bg-brand-800 ring-2 ring-brand-300'
-                          : day.isPeak
-                          ? 'bg-brand-600'
-                          : 'bg-brand-100 hover:bg-brand-200'
-                      )}
-                      style={{ height: `${Math.max(24, heightPct * 0.65)}%` }}
-                    />
-                    <span
-                      className={cn(
-                        'text-[11px] whitespace-nowrap truncate max-w-full',
-                        day.isPeak || isActive ? 'font-bold text-slate-900' : 'text-slate-500'
-                      )}
+                      key={day.dayLabel}
+                      onMouseEnter={() => setHoveredLoadIdx(idx)}
+                      onClick={() => setHoveredLoadIdx(idx)}
+                      className="flex flex-col items-center gap-1 h-full justify-end cursor-pointer"
                     >
-                      {day.dayLabel}
-                    </span>
-                    <span className="text-[10px] text-slate-400 tabular-nums">
-                      {loadMetric === 'WEIGHT'
-                        ? `${day.predictedOrders} nota`
-                        : `${Math.round(day.predictedWeightKg)} kg`}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+                      <span
+                        className={cn(
+                          'text-xs font-bold tabular-nums',
+                          isActive ? 'text-brand-700' : 'text-slate-700'
+                        )}
+                      >
+                        {loadMetric === 'WEIGHT'
+                          ? `${Math.round(day.predictedWeightKg)}kg`
+                          : day.predictedOrders}
+                      </span>
+                      <div
+                        className={cn(
+                          'w-full rounded-t-lg transition-all',
+                          isActive
+                            ? 'bg-brand-800 ring-2 ring-brand-300'
+                            : day.isPeak
+                            ? 'bg-brand-600'
+                            : 'bg-brand-100 hover:bg-brand-200'
+                        )}
+                        style={{ height: `${Math.max(24, heightPct * 0.65)}%` }}
+                      />
+                      <span
+                        className={cn(
+                          'text-[11px] whitespace-nowrap truncate max-w-full',
+                          day.isPeak || isActive ? 'font-bold text-slate-900' : 'text-slate-500'
+                        )}
+                      >
+                        {day.dayLabel}
+                      </span>
+                      <span className="text-[10px] text-slate-400 tabular-nums">
+                        {loadMetric === 'WEIGHT'
+                          ? `${day.predictedOrders} nota`
+                          : `${Math.round(day.predictedWeightKg)} kg`}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="rounded-xl bg-brand-50 border border-brand-100 px-4 py-3 text-xs leading-[18px]">
               <p className="font-bold text-slate-900">{data.loadInsightTitle}</p>

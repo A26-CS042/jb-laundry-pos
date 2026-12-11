@@ -9,10 +9,11 @@ import {
   UiOrderStatus,
 } from '../types/pos';
 import { BackendChatUiResponse } from '../services/posApi';
+import { OUTLET_OWNER_NAME, OUTLET_WA_PHONE } from '../config/outlet';
 import { formatIndonesianDateInfo, formatRupiah, formatWeightId, toWhatsAppLink } from './format';
 import { DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from './pricing';
 
-export const OUTLET_WA_PHONE = '081200000000';
+export { OUTLET_WA_PHONE };
 
 export const DEFAULT_QUICK_CHIPS: ChatQuickChipItem[] = [
   {
@@ -310,7 +311,7 @@ export function buildLocalChatReply(
       trimmed.length > 8 && !/^saya mau lapor keluhan cucian$/i.test(trimmed)
         ? trimmed
         : 'Keluhan pelanggan menunggu tindak lanjut pemilik outlet.';
-    const waText = `Halo Pak Hadi / Admin JB Laundry, saya ingin menindaklanjuti tiket keluhan ${ticketCode}: ${cleanSummary}`;
+    const waText = `Halo ${OUTLET_OWNER_NAME} / Admin JB Laundry, saya ingin menindaklanjuti tiket keluhan ${ticketCode}: ${cleanSummary}`;
 
     return {
       botMessage: {

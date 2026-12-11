@@ -3,16 +3,25 @@ import {
   AdditionalService,
   AiIntentType,
   AiParsedDraft,
+  BackendOrderStatus,
+  CashReportData,
   ClothingType,
   CreatedOrderData,
   CreatedTransactionData,
   CreateOrderPayload,
   CreateTransactionPayload,
+  FetchOrdersParams,
   KiloanWashMode,
   LaundryType,
+  OrdersListResult,
+  PredictChurnRequest,
+  PredictChurnResponse,
   RoundingMode,
   SpeedPackage,
   TariffCatalog,
+  UpdateOrderStatusPayload,
+  UpdateOrderStatusResult,
+  UserRole,
 } from '../types/pos';
 import { DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from '../utils/pricing';
 
@@ -24,9 +33,78 @@ interface ApiEnvelope<T> {
     total?: number;
     page?: number;
     limit?: number;
+    total_pages?: number;
     is_fallback?: boolean;
+    changed?: boolean;
+    previous_status?: BackendOrderStatus;
+    log_id?: string | null;
   };
 }
+
+// ---------------------------------------------------------------------------
+// Autentikasi JWT + HttpOnly Cookie (CS042-119)
+// ---------------------------------------------------------------------------
+
+export interface BackendAuthUser {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+}
+
+interface BackendLoginData {
+  user: BackendAuthUser;
+  access_token?: string;
+  token_type?: string;
+  expires_at?: string;
+}
+
+export async function loginAccount(
+  email: string,
+  password: string,
+  rememberMe: boolean
+): Promise<{ user: BackendAuthUser; message: string }> {
+  const res = (await apiClient.post('/auth/login', {
+    email: email.trim().toLowerCase(),
+    password,
+    remember_me: rememberMe,
+  })) as unknown as ApiEnvelope<BackendLoginData>;
+
+  if (!res?.data?.user) {
+    throw {
+      message: 'Respons login dari server tidak lengkap.',
+      status: 'error',
+      errors: null,
+      statusCode: 500,
+    };
+  }
+
+  return {
+    user: res.data.user,
+    message: res.message || `Selamat datang, ${res.data.user.name}.`,
+  };
+}
+
+export async function logoutAccount(): Promise<void> {
+  try {
+    await apiClient.post('/auth/logout');
+  } catch {
+    // Tetap bersihkan sesi frontend meskipun jaringan sedang offline.
+  }
+}
+
+export async function fetchCurrentUser(): Promise<BackendAuthUser | null> {
+  try {
+    const res = (await apiClient.get('/auth/me')) as unknown as ApiEnvelope<BackendAuthUser>;
+    return res?.data?.id ? res.data : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Katalog Tarif 3-Dimensi (/services)
+// ---------------------------------------------------------------------------
 
 interface BackendService3DItem {
   code: string;
@@ -82,13 +160,6 @@ function cloneDefaultCatalog(): TariffCatalog {
   };
 }
 
-/**
- * Mengambil katalog tarif aktif dari Backend Express Gateway (/api/v1/services).
- * Selaras 100% dengan Project Hub, backend CS042-13, dan dataset DS:
- * - laundry_types (REGULER/EXPRESS/KILAT) -> Cuci + Setrika Lengkap & Cuci Saja
- * - additional_services (SETRIKA/SETRIKA_EXPRESS/SETRIKA_KILAT) -> Setrika Saja
- * - additional_services (TREATMENT) -> treatmentFee (+Rp10.000/nota)
- */
 export async function fetchTariffCatalog(): Promise<TariffCatalog> {
   try {
     const res = (await apiClient.get('/services')) as unknown as ApiEnvelope<
@@ -140,7 +211,12 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
           };
           catalog.washOnly[pkg] = {
             ...catalog.washOnly[pkg],
-            pricePerKg: pkg === 'REGULER' ? 6000 : item.price > 0 ? item.price : catalog.washOnly[pkg].pricePerKg,
+            pricePerKg:
+              pkg === 'REGULER'
+                ? 6000
+                : item.price > 0
+                ? item.price
+                : catalog.washOnly[pkg].pricePerKg,
             durationHours: hours,
             durationLabel: formatDurationHours(hours),
           };
@@ -183,6 +259,26 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Pesanan, Filter/Search & Lifecycle Status (CS042-13, CS042-122)
+// ---------------------------------------------------------------------------
+
+function buildOrdersQueryParams(params: FetchOrdersParams): Record<string, string | number> {
+  const clean: Record<string, string | number> = {
+    page: params.page ?? 1,
+    limit: params.limit ?? 20,
+  };
+  if (params.order_status) clean.order_status = params.order_status;
+  if (params.payment_status) clean.payment_status = params.payment_status;
+  if (params.order_source) clean.order_source = params.order_source;
+  if (params.q && params.q.trim()) clean.q = params.q.trim();
+  if (params.from) clean.from = params.from;
+  if (params.to) clean.to = params.to;
+  if (params.sort_by) clean.sort_by = params.sort_by;
+  if (params.sort_order) clean.sort_order = params.sort_order;
+  return clean;
+}
+
 export async function fetchOrderCount(): Promise<number | null> {
   try {
     const res = (await apiClient.get('/orders', {
@@ -197,18 +293,39 @@ export async function fetchOrderCount(): Promise<number | null> {
   }
 }
 
-export async function fetchOrdersList(limit = 50): Promise<CreatedOrderData[] | null> {
+export async function fetchOrdersWithMeta(params: FetchOrdersParams = {}): Promise<OrdersListResult> {
+  const res = (await apiClient.get('/orders', {
+    params: buildOrdersQueryParams(params),
+  })) as unknown as ApiEnvelope<CreatedOrderData[]>;
+
+  const items = Array.isArray(res?.data) ? res.data : [];
+  const page = res?.meta?.page ?? params.page ?? 1;
+  const limit = res?.meta?.limit ?? params.limit ?? 20;
+  const total = res?.meta?.total ?? items.length;
+  const total_pages = res?.meta?.total_pages ?? Math.max(1, Math.ceil(total / Math.max(1, limit)));
+
+  return {
+    items,
+    meta: { page, limit, total, total_pages },
+  };
+}
+
+export async function fetchOrdersList(
+  limitOrParams: number | FetchOrdersParams = 50
+): Promise<CreatedOrderData[] | null> {
   try {
-    const res = (await apiClient.get('/orders', {
-      params: { page: 1, limit },
-    })) as unknown as ApiEnvelope<CreatedOrderData[]>;
-    if (Array.isArray(res?.data)) {
-      return res.data;
-    }
-    return null;
+    const params: FetchOrdersParams =
+      typeof limitOrParams === 'number' ? { page: 1, limit: limitOrParams } : limitOrParams;
+    const { items } = await fetchOrdersWithMeta(params);
+    return items;
   } catch {
     return null;
   }
+}
+
+export async function fetchOrderDetail(orderId: string): Promise<CreatedOrderData> {
+  const res = (await apiClient.get(`/orders/${orderId}`)) as unknown as ApiEnvelope<CreatedOrderData>;
+  return res.data;
 }
 
 export async function createOrder(
@@ -221,15 +338,38 @@ export async function createOrder(
   };
 }
 
+export async function updateOrderStatusApi(
+  orderId: string,
+  payload: UpdateOrderStatusPayload
+): Promise<UpdateOrderStatusResult> {
+  const res = (await apiClient.patch(
+    `/orders/${orderId}/status`,
+    payload
+  )) as unknown as ApiEnvelope<CreatedOrderData>;
+  return {
+    data: res.data,
+    message: res.message || `Status pesanan ${res.data.order_code} diperbarui.`,
+    changed: res.meta?.changed ?? true,
+    previous_status: res.meta?.previous_status,
+  };
+}
+
 export async function createTransaction(
   payload: CreateTransactionPayload
 ): Promise<{ data: CreatedTransactionData; message: string }> {
-  const res = (await apiClient.post('/transactions', payload)) as unknown as ApiEnvelope<CreatedTransactionData>;
+  const res = (await apiClient.post(
+    '/transactions',
+    payload
+  )) as unknown as ApiEnvelope<CreatedTransactionData>;
   return {
     data: res.data,
     message: res.message || 'Pembayaran berhasil dicatat.',
   };
 }
+
+// ---------------------------------------------------------------------------
+// Nota Digital Publik (/orders/:id/receipt)
+// ---------------------------------------------------------------------------
 
 export interface BackendPublicReceipt {
   id: string;
@@ -238,7 +378,8 @@ export interface BackendPublicReceipt {
   customer_name: string;
   customer_phone_masked: string;
   order_source: 'WALK_IN' | 'WHATSAPP';
-  order_status: string;
+  order_status: BackendOrderStatus | string;
+  status_reason?: string | null;
   created_at: string;
   service: {
     clothing_type: string;
@@ -271,12 +412,18 @@ export interface BackendPublicReceipt {
 
 export async function fetchPublicReceipt(orderId: string): Promise<BackendPublicReceipt | null> {
   try {
-    const res = (await apiClient.get(`/orders/${orderId}/receipt`)) as unknown as ApiEnvelope<BackendPublicReceipt>;
+    const res = (await apiClient.get(
+      `/orders/${orderId}/receipt`
+    )) as unknown as ApiEnvelope<BackendPublicReceipt>;
     return res?.data || null;
   } catch {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// AI Gateway: Parser WhatsApp 3D & Prediksi Risiko Churn (CS042-45, CS042-79)
+// ---------------------------------------------------------------------------
 
 function normalizeIntent(rawIntent?: string | null): AiIntentType {
   const upper = (rawIntent || '').toUpperCase();
@@ -287,9 +434,6 @@ function normalizeIntent(rawIntent?: string | null): AiIntentType {
   return 'PEMESANAN';
 }
 
-/**
- * Parser lokal selaras model 3-dimensi ai-service (fallback bila FastAPI/Express offline atau >2,5 detik).
- */
 export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6): AiParsedDraft {
   const lower = rawText.toLowerCase();
 
@@ -307,17 +451,15 @@ export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6):
   const nameMatch =
     rawText.match(/(?:saya|nama\s*[:=]?|atas nama|dari)\s+([A-Z][a-zA-Z]+(?:\s+[A-Z][a-zA-Z]+){0,2})/) ||
     rawText.match(/\]\s*([^:\n]+):/);
-  const customerName = nameMatch ? nameMatch[1].trim() : 'Rina Wulandari';
+  const customerName = nameMatch ? nameMatch[1].trim() : '';
 
   const phoneMatch = rawText.match(/(?:\+62|62|0)8[0-9\-\s]{7,13}/);
-  const customerPhone = phoneMatch ? phoneMatch[0].replace(/[\s\-]/g, '') : '0812-0000-0002';
+  const customerPhone = phoneMatch ? phoneMatch[0].replace(/[\s\-]/g, '') : '';
 
   const addrMatch = rawText.match(
-    /(?:alamat|di|jemput di)\s+((?:Jl\.?|Jalan|Gg\.?|Komplek|Perum)[^\n.,;]+(?:[.,]\s*[^\n]+)?)/i
+    /(?:alamat|di|jemput di)\s+((?:Jl\.?|Jalan|Gg\.?|Komplek|Perum|Pos)[^\n.,;]+(?:[.,]\s*[^\n]+)?)/i
   );
-  const pickupAddress = addrMatch
-    ? addrMatch[1].trim()
-    : 'Jl. Swadaya Raya No. 12, Duren Sawit — rumah pagar hijau';
+  const pickupAddress = addrMatch ? addrMatch[1].trim() : '';
 
   let washMode: KiloanWashMode = 'COMPLETE';
   if (/setrika\s*(?:aja|saja)|cuma\s*setrika|gosok\s*(?:aja|saja)/.test(lower)) {
@@ -358,7 +500,7 @@ export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6):
   if (satuanItems.length > 0 && estimatedWeightKg > 0) clothingType = 'BIASA_SATUAN';
   else if (satuanItems.length > 0 && estimatedWeightKg <= 0) clothingType = 'SATUAN';
 
-  const noteMatch = rawText.match(/(?:noda|pisahkan|jangan|tolong\s+dipisah)[^\n]*/i);
+  const noteMatch = rawText.match(/(?:noda|pisahkan|jangan|tolong\s+dipisah|dipisah)[^\n]*/i);
   const notes = noteMatch ? noteMatch[0].trim() : '';
 
   const scheduleMatch = rawText.match(/(?:besok|hari ini)[^.\n]*(?:jam\s*\d{1,2}(?:[.:]\d{2})?)?/i);
@@ -369,27 +511,27 @@ export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6):
 
   return {
     intent,
-    confidence: 96,
+    confidence: 85,
     isFallback: true,
     elapsedSeconds,
-    customerName,
-    customerNameConf: 98,
+    customerName: customerName || 'Pelanggan WA',
+    customerNameConf: customerName ? 94 : 60,
     customerPhone,
     pickupAddress,
-    pickupAddressConf: 91,
+    pickupAddressConf: pickupAddress ? 90 : 50,
     clothingType,
     washMode,
     speedPackage,
     hasTreatment,
     serviceName: null,
-    serviceConf: 94,
-    estimatedWeightKg: estimatedWeightKg > 0 ? estimatedWeightKg : clothingType === 'SATUAN' ? 0 : 6,
+    serviceConf: 90,
+    estimatedWeightKg,
     satuanItems,
-    satuanConf: 93,
-    pickupScheduleLabel: 'Rabu, 25 Nov 2026 · 09.00',
-    pickupScheduleHint: scheduleMatch ? scheduleMatch[0].trim() : 'besok jam 9',
+    satuanConf: satuanItems.length > 0 ? 92 : 70,
+    pickupScheduleLabel: scheduleMatch ? scheduleMatch[0].trim() : 'Sesuai konfirmasi kasir',
+    pickupScheduleHint: scheduleMatch ? scheduleMatch[0].trim() : '',
     notes,
-    notesConf: 88,
+    notesConf: notes ? 88 : 60,
     needsManualReview,
   };
 }
@@ -399,12 +541,10 @@ interface BackendParseWhatsAppResponse {
   confidence?: number;
   entities?: {
     customer_name?: string | null;
-    // Schema baru 3-dimensi ai-service (CS042-16)
     clothing_type?: ClothingType | null;
     laundry_type?: LaundryType | null;
     additional_service?: AdditionalService | null;
     service_name?: string | null;
-    // Schema lama fallback
     service_code?: string | null;
     estimated_weight_kg?: number | null;
     pickup_address?: string | null;
@@ -419,7 +559,7 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
     const res = (await apiClient.post(
       '/ai/parse-whatsapp',
       { raw_chat_text: rawChatText },
-      { timeout: 2500 }
+      { timeout: 3500 }
     )) as unknown as ApiEnvelope<BackendParseWhatsAppResponse>;
 
     const elapsedSeconds = Math.max(0.2, Number(((performance.now() - started) / 1000).toFixed(1)));
@@ -430,7 +570,6 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
     const entities = data.entities;
     const mappedIntent = normalizeIntent(data.intent);
 
-    // Prioritaskan schema 3-dimensi dari ai-service (CS042-16)
     let washMode: KiloanWashMode = fallback.washMode;
     let speedPackage: SpeedPackage = fallback.speedPackage;
     let hasTreatment = fallback.hasTreatment;
@@ -463,11 +602,12 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
         : fallback.estimatedWeightKg;
 
     const clothingType = entities.clothing_type || fallback.clothingType;
+    const isFallback = Boolean(res.meta?.is_fallback || res.status === 'fallback');
 
     return {
       ...fallback,
       intent: mappedIntent,
-      isFallback: Boolean(res.meta?.is_fallback),
+      isFallback,
       confidence:
         typeof data.confidence === 'number'
           ? Math.round(data.confidence <= 1 ? data.confidence * 100 : data.confidence)
@@ -491,6 +631,24 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
     return parseWhatsAppChatLocally(rawChatText, elapsedSeconds);
   }
 }
+
+export async function predictCustomerChurn(
+  payload: PredictChurnRequest
+): Promise<PredictChurnResponse> {
+  const res = (await apiClient.post(
+    '/ai/predict-churn',
+    payload,
+    { timeout: 4000 }
+  )) as unknown as ApiEnvelope<PredictChurnResponse>;
+  return {
+    ...res.data,
+    is_fallback: Boolean(res.data?.is_fallback ?? res.meta?.is_fallback),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Dasbor Rekap Kas & Laporan PDF A4 (Khusus OWNER)
+// ---------------------------------------------------------------------------
 
 export async function fetchDashboardSummary(from: string, to: string) {
   try {
@@ -527,7 +685,14 @@ export async function fetchDashboardRevenueTrend(
         bca_transfer: number;
         transactions: number;
         orders: number;
+        weight_kg?: number;
+        billed?: number;
       }>;
+      totals?: {
+        cash_in_total: number;
+        orders: number;
+        billed: number;
+      };
     }>;
     return res?.data || null;
   } catch {
@@ -540,13 +705,33 @@ export async function fetchDashboardServiceDistribution(from: string, to: string
     const res = (await apiClient.get('/dashboard/service-distribution', {
       params: { from, to },
     })) as unknown as ApiEnvelope<{
-      by_laundry_type: Array<{ code: string; name: string; orders: number }>;
-      by_clothing_type: Array<{ code: string; name: string; orders: number }>;
+      by_laundry_type: Array<{
+        code: string;
+        name: string;
+        orders: number;
+        weight_kg?: number;
+        billed?: number;
+      }>;
+      by_clothing_type: Array<{
+        code: string;
+        name: string;
+        orders: number;
+        weight_kg?: number;
+        billed?: number;
+      }>;
     }>;
     return res?.data || null;
   } catch {
     return null;
   }
+}
+
+export interface BackendLoadForecastItem {
+  Tanggal: string;
+  Hari: string;
+  Total_Berat_kg: number;
+  Total_Transaksi: number;
+  Total_Omzet_Rp?: number;
 }
 
 export async function fetchDashboardLoadProjection(date?: string) {
@@ -557,8 +742,11 @@ export async function fetchDashboardLoadProjection(date?: string) {
       date: string;
       predicted_orders: number | null;
       predicted_weight_kg: number | null;
+      predicted_revenue_rp?: number | null;
+      forecasts?: BackendLoadForecastItem[];
       source: 'MODEL' | 'BASELINE' | null;
-      warning?: string;
+      is_fallback?: boolean;
+      warning?: string | null;
     }>;
     return res?.data || null;
   } catch {
@@ -566,34 +754,88 @@ export async function fetchDashboardLoadProjection(date?: string) {
   }
 }
 
-export async function fetchCashReport(from: string, to: string) {
-  try {
-    const res = (await apiClient.get('/reports/cash', {
-      params: { from, to },
-    })) as unknown as ApiEnvelope<unknown>;
-    return res?.data || null;
-  } catch {
-    return null;
+export async function fetchCashReport(from: string, to: string): Promise<CashReportData> {
+  const res = (await apiClient.get('/reports/cash', {
+    params: { from, to },
+  })) as unknown as ApiEnvelope<CashReportData>;
+  if (!res?.data) {
+    throw {
+      message: 'Respons laporan kas dari backend tidak lengkap.',
+      status: 'error',
+      errors: null,
+      statusCode: 500,
+    };
   }
+  return res.data;
 }
 
+// ---------------------------------------------------------------------------
+// Proxy Chatbot Publik (/api/v1/chat) — CS042-57 & CS042-120
+// ---------------------------------------------------------------------------
+
+export interface ChatOrderLookupItem {
+  order_code: string;
+  order_status: BackendOrderStatus | string;
+  payment_status: 'PAID' | 'UNPAID' | string;
+  created_at: string;
+  // Hanya tersedia saat dicari dengan UUID (pemegang tautan nota)
+  id?: string;
+  customer_name?: string;
+  total_price?: number;
+  receipt_url?: string;
+}
+
+export type ChatServerActionResult =
+  | {
+      type: 'LOOKUP_ORDER';
+      found: boolean;
+      matched_by: 'ORDER_ID' | 'ORDER_CODE' | null;
+      reason:
+        | 'ORDER_REFERENCE_REQUIRED'
+        | 'INVALID_ORDER_REFERENCE'
+        | 'NOT_FOUND'
+        | 'LOOKUP_UNAVAILABLE'
+        | null;
+      orders: ChatOrderLookupItem[];
+    }
+  | {
+      type: 'CREATE_COMPLAINT';
+      recorded: boolean;
+      log_id: string | null;
+      order_id: string | null;
+      complaint_summary: string | null;
+    };
+
 export interface BackendChatUiResponse {
+  session_id?: string | null;
   reply?: string;
   intent?: string;
   is_fallback?: boolean;
   ui_block?: Record<string, unknown> | null;
   quick_replies?: Array<{ label: string; prompt?: string; action?: string }>;
+  server_action_result?: ChatServerActionResult | null;
+}
+
+export interface ChatMessageTurnInput {
+  role: 'user' | 'assistant';
+  content: string;
 }
 
 export async function sendChatbotMessage(
   message: string,
-  sessionId: string
+  sessionId: string,
+  history?: ChatMessageTurnInput[]
 ): Promise<BackendChatUiResponse | null> {
   try {
+    const messages: ChatMessageTurnInput[] =
+      history && history.length > 0
+        ? [...history.slice(-14), { role: 'user', content: message }]
+        : [{ role: 'user', content: message }];
+
     const res = (await apiClient.post(
       '/chat',
-      { message, session_id: sessionId },
-      { timeout: 2500 }
+      { session_id: sessionId, messages },
+      { timeout: 4500 }
     )) as unknown as ApiEnvelope<BackendChatUiResponse>;
     return res?.data || null;
   } catch {

@@ -15,7 +15,7 @@ export function FeedbackToast({ toasts, onDismiss }: FeedbackToastProps): JSX.El
     <div
       aria-live="polite"
       aria-atomic="true"
-      className="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)]"
+      className="no-print fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)]"
     >
       {toasts.map((toast) => {
         const isSuccess = toast.type === 'success';

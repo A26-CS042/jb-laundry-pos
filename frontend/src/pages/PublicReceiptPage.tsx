@@ -15,6 +15,12 @@ import {
   toWhatsAppLink,
 } from '../utils/format';
 import { fetchPublicReceipt } from '../services/posApi';
+import {
+  OUTLET_ADDRESS,
+  OUTLET_HOURS,
+  OUTLET_WA_DISPLAY,
+  OUTLET_WA_PHONE,
+} from '../config/outlet';
 
 const RECEIPT_STEPS = ['Dijemput', 'Ditimbang', 'Dicuci', 'Siap Antar', 'Selesai'] as const;
 
@@ -24,10 +30,12 @@ function getStatusBadgeMeta(status: UiOrderStatus): { label: string; variant: Ba
   if (status === 'IRONING') return { label: 'Sedang Disetrika', variant: 'warning' };
   if (status === 'READY_PICKUP') return { label: 'Siap Diambil', variant: 'info' };
   if (status === 'READY_DELIVERY') return { label: 'Siap Diantar', variant: 'info' };
+  if (status === 'CANCELLED') return { label: 'Dibatalkan', variant: 'danger' };
   return { label: 'Selesai', variant: 'success' };
 }
 
 function getActiveStepIndex(status: UiOrderStatus): number {
+  if (status === 'CANCELLED') return -1;
   if (status === 'RECEIVED') return 1;
   if (status === 'WASHING' || status === 'IRONING') return 2;
   if (status === 'READY_PICKUP' || status === 'READY_DELIVERY') return 3;
@@ -38,54 +46,132 @@ export function PublicReceiptPage(): JSX.Element {
   const { orderId } = useParams<{ orderId?: string }>();
   const { orders, isAuthenticated } = useApp();
 
-  const localMatch =
-    orders.find((o) => o.id === orderId || o.orderCode === orderId) || orders[0];
+  const localMatch = orders.find((o) => o.id === orderId || o.orderCode === orderId) || null;
 
-  const [order, setOrder] = useState<OrderRecord>(localMatch);
+  const [order, setOrder] = useState<OrderRecord | null>(localMatch);
+  const [isLoading, setIsLoading] = useState<boolean>(Boolean(orderId && !localMatch));
+  const [notFound, setNotFound] = useState<boolean>(false);
 
   useEffect(() => {
-    setOrder(localMatch);
+    if (localMatch) {
+      setOrder(localMatch);
+    }
   }, [localMatch]);
 
   useEffect(() => {
-    if (!orderId) return;
+    if (!orderId) {
+      setIsLoading(false);
+      setNotFound(!localMatch);
+      return;
+    }
     let active = true;
-    fetchPublicReceipt(orderId).then((remote) => {
-      if (!active || !remote) return;
-      const created = new Date(remote.created_at);
-      const dateInfo = formatIndonesianDateInfo(created);
-      const est = remote.estimated_completion.at
-        ? formatCompletionEstimate(new Date(remote.estimated_completion.at), 0)
-        : { dateLabel: '-', timeLabel: '-', windowRange: '-' };
+    setIsLoading(!localMatch);
+    setNotFound(false);
+    fetchPublicReceipt(orderId)
+      .then((remote) => {
+        if (!active) return;
+        if (!remote) {
+          if (!localMatch) setNotFound(true);
+          return;
+        }
+        const created = new Date(remote.created_at);
+        const dateInfo = formatIndonesianDateInfo(created);
+        const est = remote.estimated_completion.at
+          ? formatCompletionEstimate(new Date(remote.estimated_completion.at), 0)
+          : { dateLabel: '-', timeLabel: '-', windowRange: '-' };
 
-      let mappedStatus: UiOrderStatus = 'RECEIVED';
-      if (remote.order_status === 'PROCESSING') mappedStatus = 'WASHING';
-      else if (remote.order_status === 'READY') mappedStatus = 'READY_PICKUP';
-      else if (remote.order_status === 'COMPLETED') mappedStatus = 'COMPLETED';
+        let mappedStatus: UiOrderStatus = 'RECEIVED';
+        if (remote.order_status === 'PROCESSING') mappedStatus = 'WASHING';
+        else if (remote.order_status === 'READY')
+          mappedStatus = remote.order_source === 'WHATSAPP' ? 'READY_DELIVERY' : 'READY_PICKUP';
+        else if (remote.order_status === 'COMPLETED') mappedStatus = 'COMPLETED';
+        else if (remote.order_status === 'CANCELLED') mappedStatus = 'CANCELLED';
 
-      setOrder((prev) => ({
-        ...prev,
-        id: remote.id,
-        orderCode: remote.order_code,
-        customerName: remote.customer_name,
-        customerPhone: prev.customerPhone || '081200000001',
-        orderSource: remote.order_source,
-        washModeLabel: remote.service.laundry_type_name,
-        weightKg: remote.service.weight_kg,
-        pricePerKg: remote.pricing.price_per_kg,
-        rawKiloanPrice: remote.pricing.kiloan_subtotal,
-        totalPrice: remote.pricing.total_price,
-        paymentStatus: remote.payment.status,
-        status: mappedStatus,
-        createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
-        estimateDateLabel: est.dateLabel,
-        estimateTimeLabel: est.timeLabel,
-      }));
-    });
+        const serviceSummary =
+          remote.service.clothing_type === 'SATUAN'
+            ? 'Satuan · Sesuai rincian nota'
+            : `${remote.service.laundry_type_name} · ${formatWeightId(remote.service.weight_kg)} kg`;
+
+        setOrder((prev) => ({
+          id: remote.id,
+          orderCode: remote.order_code,
+          customerName: remote.customer_name,
+          customerPhone: prev?.customerPhone || remote.customer_phone_masked || OUTLET_WA_PHONE,
+          orderSource: remote.order_source,
+          serviceSummary,
+          serviceTab: remote.service.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
+          washModeLabel: remote.service.laundry_type_name,
+          packageLabel: remote.service.laundry_type,
+          weightKg: remote.service.weight_kg,
+          pricePerKg: remote.pricing.price_per_kg,
+          rawKiloanPrice: remote.pricing.kiloan_subtotal,
+          additionalFee: remote.pricing.additional_fee,
+          customSatuanPrice: remote.pricing.satuan_price,
+          selectedSatuan: prev?.selectedSatuan ?? [],
+          customDryCleanPrice: prev?.customDryCleanPrice ?? 0,
+          selectedDryClean: prev?.selectedDryClean ?? [],
+          subtotalRaw: remote.pricing.total_price,
+          roundingDelta: 0,
+          totalPrice: remote.pricing.total_price,
+          paymentStatus: remote.payment.status,
+          paymentMethod:
+            (remote.payment.methods?.[0] as OrderRecord['paymentMethod']) ??
+            prev?.paymentMethod ??
+            null,
+          amountPaid: remote.payment.amount_paid,
+          amountDue: remote.payment.amount_due,
+          cashReceived: prev?.cashReceived ?? remote.payment.amount_paid,
+          changeAmount: prev?.changeAmount ?? 0,
+          status: mappedStatus,
+          statusReason: remote.status_reason ?? null,
+          estimateSource: remote.estimated_completion.source ?? null,
+          createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
+          estimateDateLabel: est.dateLabel,
+          estimateTimeLabel: est.timeLabel,
+          estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
+          cashierName: prev?.cashierName || 'Kasir JB Laundry',
+          notes: prev?.notes || '',
+        }));
+      })
+      .finally(() => {
+        if (active) setIsLoading(false);
+      });
     return () => {
       active = false;
     };
-  }, [orderId]);
+  }, [orderId, localMatch]);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 text-center gap-3">
+        <div className="w-11 h-11 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-base animate-pulse">
+          JB
+        </div>
+        <p className="text-sm font-semibold text-slate-700">Memuat nota digital...</p>
+      </div>
+    );
+  }
+
+  if (notFound || !order) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 text-center gap-4">
+        <div className="max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-3 shadow-sm">
+          <h1 className="text-lg font-bold text-slate-900">Nota Digital Tidak Ditemukan</h1>
+          <p className="text-xs text-slate-600 leading-[18px]">
+            Pastikan tautan nota yang Anda buka benar, atau hubungi kasir JB Laundry untuk
+            meminta ulang tautan nota digital Anda.
+          </p>
+          <Link
+            to={isAuthenticated ? '/pesanan' : '/'}
+            className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg bg-brand-600 text-white text-sm font-semibold hover:bg-brand-800"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>{isAuthenticated ? 'Kembali ke Daftar Pesanan' : 'Kembali ke Halaman Utama'}</span>
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   const statusMeta = getStatusBadgeMeta(order.status);
   const activeStepIndex = getActiveStepIndex(order.status);
@@ -126,10 +212,10 @@ export function PublicReceiptPage(): JSX.Element {
           <div>
             <h1 className="text-lg font-bold text-slate-900">JB Laundry — Java Brothers</h1>
             <p className="text-xs text-slate-500 leading-[18px]">
-              Laundry kiloan &amp; satuan · Jl. Raya Duren Sawit No. 21, Jakarta Timur
+              Laundry kiloan &amp; satuan · {OUTLET_ADDRESS}
             </p>
             <p className="text-xs text-slate-500 leading-[18px]">
-              WhatsApp outlet 0812-0000-0000 · Buka 07.00–21.00
+              WhatsApp outlet {OUTLET_WA_DISPLAY} · {OUTLET_HOURS}
             </p>
           </div>
         </header>

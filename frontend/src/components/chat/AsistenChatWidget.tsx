@@ -77,6 +77,7 @@ export function AsistenChatWidget(): JSX.Element | null {
   const location = useLocation();
   const navigate = useNavigate();
   const {
+    isAuthenticated,
     orders,
     aiInbox,
     isChatOpen,
@@ -89,12 +90,11 @@ export function AsistenChatWidget(): JSX.Element | null {
   } = useApp();
 
   const pathname = location.pathname;
+  const isCustomerHome = pathname === '/';
+  const isPublicReceiptRoute =
+    pathname === '/nota' || pathname.startsWith('/nota/');
   const isHiddenRoute =
-    pathname === '/pickup' ||
-    pathname.startsWith('/pickup/') ||
-    pathname === '/portal' ||
-    pathname.startsWith('/portal/') ||
-    pathname === '/login';
+    !isCustomerHome && (!isPublicReceiptRoute || isAuthenticated);
 
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
   const [customerName, setCustomerName] = useState<string>(() => readStoredCustomerName());
@@ -132,6 +132,7 @@ export function AsistenChatWidget(): JSX.Element | null {
 
   // Sinkronkan tarif aktif (termasuk Cuci Saja Reguler Rp6.000/kg)
   useEffect(() => {
+    if (isHiddenRoute) return;
     let active = true;
     fetchTariffCatalog().then((cat) => {
       if (active) setTariffCatalog(cat);
@@ -139,7 +140,7 @@ export function AsistenChatWidget(): JSX.Element | null {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isHiddenRoute]);
 
   // Tampilkan teaser sekali per sesi beberapa detik setelah halaman dimuat
   useEffect(() => {
@@ -171,6 +172,13 @@ export function AsistenChatWidget(): JSX.Element | null {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isChatOpen, closeChatWidget]);
+
+  // Tutup panel chat saat berpindah ke rute operasional kasir/pemilik atau rute tersembunyi
+  useEffect(() => {
+    if (isHiddenRoute && isChatOpen) {
+      closeChatWidget();
+    }
+  }, [isHiddenRoute, isChatOpen, closeChatWidget]);
 
   const activeThread = useMemo(
     () => aiInbox.find((item) => item.sessionId === sessionId),
@@ -230,7 +238,7 @@ export function AsistenChatWidget(): JSX.Element | null {
     }
   }, [messages, isSending, isChatOpen]);
 
-  // Sembunyikan chat head / widget pada halaman form pick-up, portal internal, & login
+  // Sembunyikan chat head / widget pada rute operasional kasir & pemilik, form pick-up, portal internal, & login
   if (isHiddenRoute) {
     return null;
   }
@@ -422,19 +430,6 @@ export function AsistenChatWidget(): JSX.Element | null {
     }
   };
 
-  const hasAppShellBottomNav =
-    pathname.startsWith('/kasir') ||
-    pathname.startsWith('/antrean-pickup') ||
-    pathname.startsWith('/ai-intent') ||
-    pathname.startsWith('/pesanan') ||
-    pathname.startsWith('/rekap-kas');
-
-  const mobileBottomClass = pathname.startsWith('/kasir')
-    ? 'bottom-[180px] md:bottom-6'
-    : hasAppShellBottomNav
-    ? 'bottom-[84px] md:bottom-6'
-    : 'bottom-6';
-
   return (
     <>
       {/* Panel Percakapan Asisten JB Laundry (Web floating 390x640, Mobile full-screen) */}
@@ -561,7 +556,7 @@ export function AsistenChatWidget(): JSX.Element | null {
       <div
         className={cn(
           'no-print fixed right-4 md:right-6 z-40 items-center gap-3',
-          mobileBottomClass,
+          'bottom-6',
           isChatOpen ? 'hidden md:flex' : 'flex'
         )}
       >

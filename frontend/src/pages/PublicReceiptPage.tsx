@@ -15,6 +15,12 @@ import {
   toWhatsAppLink,
 } from '../utils/format';
 import { fetchPublicReceipt } from '../services/posApi';
+import {
+  OUTLET_ADDRESS,
+  OUTLET_HOURS,
+  OUTLET_WA_DISPLAY,
+  OUTLET_WA_PHONE,
+} from '../config/outlet';
 
 const RECEIPT_STEPS = ['Dijemput', 'Ditimbang', 'Dicuci', 'Siap Antar', 'Selesai'] as const;
 
@@ -90,7 +96,7 @@ export function PublicReceiptPage(): JSX.Element {
           id: remote.id,
           orderCode: remote.order_code,
           customerName: remote.customer_name,
-          customerPhone: prev?.customerPhone || remote.customer_phone_masked || '081200000000',
+          customerPhone: prev?.customerPhone || remote.customer_phone_masked || OUTLET_WA_PHONE,
           orderSource: remote.order_source,
           serviceSummary,
           serviceTab: remote.service.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
@@ -206,10 +212,10 @@ export function PublicReceiptPage(): JSX.Element {
           <div>
             <h1 className="text-lg font-bold text-slate-900">JB Laundry — Java Brothers</h1>
             <p className="text-xs text-slate-500 leading-[18px]">
-              Laundry kiloan &amp; satuan · Jl. Raya Duren Sawit No. 21, Jakarta Timur
+              Laundry kiloan &amp; satuan · {OUTLET_ADDRESS}
             </p>
             <p className="text-xs text-slate-500 leading-[18px]">
-              WhatsApp outlet 0812-0000-0000 · Buka 07.00–21.00
+              WhatsApp outlet {OUTLET_WA_DISPLAY} · {OUTLET_HOURS}
             </p>
           </div>
         </header>

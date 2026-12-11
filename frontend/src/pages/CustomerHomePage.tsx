@@ -60,7 +60,7 @@ export function CustomerHomePage(): JSX.Element {
   const bedCoverPrice =
     SATUAN_CATALOG.find((item) => item.id === 'bed-cover')?.price ?? 45000;
 
-  const sampleOrderCode = orders[0]?.orderCode ?? 'JBL-241126-014';
+  const sampleOrderCode = orders[0]?.orderCode ?? 'JBL-20261210-001';
 
   const tariffRows = [
     {

@@ -31,6 +31,7 @@ import {
 } from '../utils/format';
 import { buildIntentAutoReply, parsePickupNoteLocally } from '../utils/pickupAi';
 import { parseWhatsAppChat } from '../services/posApi';
+import { OUTLET_OWNER_NAME } from '../config/outlet';
 
 type IntentFilter = 'ALL' | 'WEB_CHAT' | 'PEMESANAN' | 'TANYA_LAYANAN' | 'KELUHAN' | 'LAINNYA';
 
@@ -56,7 +57,7 @@ const INTENT_BADGES: Record<
   KELUHAN: {
     label: 'Keluhan',
     variant: 'danger',
-    route: 'Eskalasi ke Owner (Hadi Saputra) -> Ditangani Manual',
+    route: `Eskalasi ke Owner (${OUTLET_OWNER_NAME}) -> Ditangani Manual`,
   },
   OUT_OF_DOMAIN: {
     label: 'Di Luar Topik',
@@ -97,7 +98,7 @@ export function AiIntentChatPage(): JSX.Element {
   const [filter, setFilter] = useState<IntentFilter>('ALL');
   const [selectedId, setSelectedId] = useState<string>(() => aiInbox[0]?.id ?? '');
   const [composerOpen, setComposerOpen] = useState<boolean>(false);
-  const [rawInput, setRawInput] = useState<string>(SAMPLE_TEST_CHAT);
+  const [rawInput, setRawInput] = useState<string>('');
   const [isAnalyzing, setIsAnalyzing] = useState<boolean>(false);
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
   const [qrOpen, setQrOpen] = useState<boolean>(false);
@@ -418,9 +419,27 @@ export function AiIntentChatPage(): JSX.Element {
           className="flex flex-col gap-3 min-w-0"
         >
           {filteredMessages.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-              Belum ada percakapan pada kategori ini. Chat pelanggan dari halaman utama (`/`) akan
-              langsung masuk di sini.
+            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center flex flex-col items-center gap-3">
+              <div className="w-11 h-11 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center">
+                <MessageSquare className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 max-w-md">
+                <p className="text-sm font-semibold text-slate-900">
+                  {aiInbox.length === 0
+                    ? 'Kotak masuk AI & Chat Pelanggan masih kosong'
+                    : 'Belum ada percakapan pada kategori ini'}
+                </p>
+                <p className="text-xs text-slate-500 leading-[18px]">
+                  Chat pelanggan dari halaman utama (`/`) akan otomatis masuk ke sini, atau Anda
+                  dapat menempel pesan WhatsApp untuk dianalisis AI.
+                </p>
+              </div>
+              {aiInbox.length === 0 && !composerOpen && (
+                <Button variant="secondary" size="sm" onClick={() => setComposerOpen(true)}>
+                  <ScanText className="w-4 h-4 text-brand-600" />
+                  <span>Uji / Tempel Chat WA</span>
+                </Button>
+              )}
             </div>
           ) : (
             filteredMessages.map((msg) => {
@@ -773,7 +792,7 @@ export function AiIntentChatPage(): JSX.Element {
                       pushToast(
                         'info',
                         'Keluhan dieskalasi ke Pemilik',
-                        'Notifikasi penanganan manual dicatat untuk Pak Hadi.'
+                        `Notifikasi penanganan manual dicatat untuk ${OUTLET_OWNER_NAME}.`
                       );
                     }}
                     className="w-full"

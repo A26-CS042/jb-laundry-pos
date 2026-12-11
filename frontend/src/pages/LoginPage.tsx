@@ -25,6 +25,8 @@ interface LoginLocationState {
   preferredRole?: UserRole;
 }
 
+const IS_DEV = import.meta.env.DEV;
+
 const DEMO_EMAIL_BY_ROLE: Record<UserRole, string> = {
   STAFF: 'kasir.demo@example.com',
   OWNER: 'pemilik.demo@example.com',
@@ -44,8 +46,8 @@ export function LoginPage(): JSX.Element {
       : 'STAFF';
 
   const [rolePreset, setRolePreset] = useState<UserRole>(initialRole);
-  const [email, setEmail] = useState<string>(DEMO_EMAIL_BY_ROLE[initialRole]);
-  const [password, setPassword] = useState<string>('Password123!');
+  const [email, setEmail] = useState<string>(IS_DEV ? DEMO_EMAIL_BY_ROLE[initialRole] : '');
+  const [password, setPassword] = useState<string>(IS_DEV ? 'Password123!' : '');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberDevice, setRememberDevice] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -174,45 +176,47 @@ export function LoginPage(): JSX.Element {
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            {/* Preset akun demo lokal */}
-            <div className="space-y-1.5">
-              <span className="text-[13px] font-semibold text-slate-600 block">
-                Isi cepat akun demo
-              </span>
-              <div className="bg-slate-100 p-1 rounded-lg grid grid-cols-2 gap-1">
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => handleRoleSwitch('STAFF')}
-                  className={cn(
-                    'h-9 rounded-[6px] flex items-center justify-center gap-2 text-sm transition-all',
-                    rolePreset === 'STAFF'
-                      ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                      : 'text-slate-600 font-medium hover:text-slate-900'
-                  )}
-                >
-                  <ReceiptText className="w-4 h-4" />
-                  <span>Kasir (Staff)</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => handleRoleSwitch('OWNER')}
-                  className={cn(
-                    'h-9 rounded-[6px] flex items-center justify-center gap-2 text-sm transition-all',
-                    rolePreset === 'OWNER'
-                      ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                      : 'text-slate-600 font-medium hover:text-slate-900'
-                  )}
-                >
-                  <Store className="w-4 h-4" />
-                  <span>Pemilik (Owner)</span>
-                </button>
+            {/* Preset akun demo lokal (hanya tampil di mode development) */}
+            {IS_DEV && (
+              <div className="space-y-1.5">
+                <span className="text-[13px] font-semibold text-slate-600 block">
+                  Isi cepat akun demo
+                </span>
+                <div className="bg-slate-100 p-1 rounded-lg grid grid-cols-2 gap-1">
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => handleRoleSwitch('STAFF')}
+                    className={cn(
+                      'h-9 rounded-[6px] flex items-center justify-center gap-2 text-sm transition-all',
+                      rolePreset === 'STAFF'
+                        ? 'bg-white text-slate-900 font-semibold shadow-sm'
+                        : 'text-slate-600 font-medium hover:text-slate-900'
+                    )}
+                  >
+                    <ReceiptText className="w-4 h-4" />
+                    <span>Kasir (Staff)</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => handleRoleSwitch('OWNER')}
+                    className={cn(
+                      'h-9 rounded-[6px] flex items-center justify-center gap-2 text-sm transition-all',
+                      rolePreset === 'OWNER'
+                        ? 'bg-white text-slate-900 font-semibold shadow-sm'
+                        : 'text-slate-600 font-medium hover:text-slate-900'
+                    )}
+                  >
+                    <Store className="w-4 h-4" />
+                    <span>Pemilik (Owner)</span>
+                  </button>
+                </div>
+                <p className="text-xs text-slate-500 leading-[18px]">
+                  Hak akses ditentukan otomatis oleh server sesuai akun email yang terdaftar.
+                </p>
               </div>
-              <p className="text-xs text-slate-500 leading-[18px]">
-                Hak akses ditentukan otomatis oleh server sesuai akun email yang terdaftar.
-              </p>
-            </div>
+            )}
 
             {/* Email */}
             <div>
@@ -232,7 +236,7 @@ export function LoginPage(): JSX.Element {
                   setError(null);
                   setEmail(e.target.value);
                 }}
-                placeholder="kasir.demo@example.com"
+                placeholder="nama@jblaundry.com"
                 leadingIcon={<Mail className="w-[18px] h-[18px]" />}
               />
             </div>
@@ -343,11 +347,13 @@ export function LoginPage(): JSX.Element {
             </Button>
           </form>
 
-          <div className="mt-5 rounded-lg bg-slate-100 px-3.5 py-2.5 text-xs text-slate-600 leading-[18px] space-y-1">
-            <p className="font-semibold text-slate-700">Akun demo seed lokal:</p>
-            <p>Kasir: <code className="font-mono text-slate-800">kasir.demo@example.com</code></p>
-            <p>Pemilik: <code className="font-mono text-slate-800">pemilik.demo@example.com</code></p>
-          </div>
+          {IS_DEV && (
+            <div className="mt-5 rounded-lg bg-slate-100 px-3.5 py-2.5 text-xs text-slate-600 leading-[18px] space-y-1">
+              <p className="font-semibold text-slate-700">Akun demo seed lokal:</p>
+              <p>Kasir: <code className="font-mono text-slate-800">kasir.demo@example.com</code></p>
+              <p>Pemilik: <code className="font-mono text-slate-800">pemilik.demo@example.com</code></p>
+            </div>
+          )}
         </div>
 
         <p className="text-xs text-slate-500 mt-5 text-center">

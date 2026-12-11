@@ -1,5 +1,6 @@
 import React from 'react';
 import { CashReportData } from '../../types/pos';
+import { OUTLET_ADDRESS, OUTLET_WA_DISPLAY } from '../../config/outlet';
 import { formatRupiah, formatWeightId } from '../../utils/format';
 
 export interface CashReportPrintTemplateProps {
@@ -50,7 +51,7 @@ export function CashReportPrintTemplate({
               {report.report.business_name}
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Java Brothers · Jl. Raya Duren Sawit No. 21, Jakarta Timur · WA 0812-0000-0000
+              Java Brothers · {OUTLET_ADDRESS} · WA {OUTLET_WA_DISPLAY}
             </p>
           </div>
         </div>

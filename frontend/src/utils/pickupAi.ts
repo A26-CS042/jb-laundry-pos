@@ -6,6 +6,7 @@ import {
   PickupLocationType,
 } from '../types/pos';
 import { formatRupiah } from './format';
+import { OUTLET_OWNER_NAME } from '../config/outlet';
 import { SATUAN_CATALOG } from './pricing';
 
 export const PICKUP_CLOTHING_ITEMS: Array<{ id: string; label: string }> = [
@@ -161,7 +162,7 @@ export function buildIntentAutoReply(
 
   if (intent === 'KELUHAN') {
     return (
-      `Mohon maaf atas ketidaknyamanannya, Kak ${name}. Laporan Kakak sudah kami teruskan ke pemilik outlet (Pak Hadi) untuk pengecekan dan penanganan prioritas. Kami akan segera menghubungi Kakak kembali.`
+      `Mohon maaf atas ketidaknyamanannya, Kak ${name}. Laporan Kakak sudah kami teruskan ke pemilik outlet (${OUTLET_OWNER_NAME}) untuk pengecekan dan penanganan prioritas. Kami akan segera menghubungi Kakak kembali.`
     );
   }
 

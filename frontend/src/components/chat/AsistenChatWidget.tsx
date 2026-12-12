@@ -14,12 +14,13 @@ import {
 import { formatIndonesianDateInfo, toWhatsAppLink } from '../../utils/format';
 import {
   buildLocalChatReply,
-  buildRichBlockFromServerAction,
   createWelcomeMessage,
   DEFAULT_QUICK_CHIPS,
   formatChatClock,
   OUTLET_WA_PHONE,
+  resolveServerChatReply,
 } from '../../utils/chatbotEngine';
+import { getPublicPickupUrl } from '../../config/outlet';
 import { buildIntentAutoReply } from '../../utils/pickupAi';
 import { DEFAULT_TARIFF_CATALOG } from '../../utils/pricing';
 import {
@@ -65,9 +66,13 @@ function readStoredCustomerName(): string {
   return 'Pelanggan Web';
 }
 
-function mapSourceMetaToIntent(meta?: ChatWidgetMessage['sourceMeta']): AiIntentType {
+function mapSourceMetaToIntent(
+  meta?: ChatWidgetMessage['sourceMeta'],
+  state?: ChatWidgetMessage['state']
+): AiIntentType {
+  if (state === 'guardrail') return 'OUT_OF_DOMAIN';
   if (meta === 'PEMESANAN') return 'PEMESANAN';
-  if (meta === 'INFO_LAYANAN') return 'TANYA_TARIF';
+  if (meta === 'INFO_LAYANAN' || meta === 'INFO_FAQ') return 'TANYA_TARIF';
   if (meta === 'LACAK_STATUS') return 'TANYA_STATUS';
   if (meta === 'KELUHAN') return 'KELUHAN';
   return 'TANYA_STATUS';
@@ -77,7 +82,6 @@ export function AsistenChatWidget(): JSX.Element | null {
   const location = useLocation();
   const navigate = useNavigate();
   const {
-    isAuthenticated,
     orders,
     aiInbox,
     isChatOpen,
@@ -91,10 +95,7 @@ export function AsistenChatWidget(): JSX.Element | null {
 
   const pathname = location.pathname;
   const isCustomerHome = pathname === '/';
-  const isPublicReceiptRoute =
-    pathname === '/nota' || pathname.startsWith('/nota/');
-  const isHiddenRoute =
-    !isCustomerHome && (!isPublicReceiptRoute || isAuthenticated);
+  const isHiddenRoute = !isCustomerHome;
 
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
   const [customerName, setCustomerName] = useState<string>(() => readStoredCustomerName());
@@ -326,11 +327,15 @@ export function AsistenChatWidget(): JSX.Element | null {
 
     // Susun riwayat multi-turn untuk POST /api/v1/chat (CS042-57)
     const historyTurns: ChatMessageTurnInput[] = (activeThread?.messages ?? [])
-      .filter((m) => m.sender === 'customer' || m.sender === 'bot')
+      .filter(
+        (m) =>
+          (m.sender === 'customer' || m.sender === 'bot' || m.sender === 'admin') &&
+          m.text.trim().length > 0
+      )
       .slice(-12)
       .map((m) => ({
         role: m.sender === 'customer' ? 'user' : 'assistant',
-        content: m.text,
+        content: m.text.trim(),
       }));
 
     const apiResponse = await sendChatbotMessage(trimmed, sessionId, historyTurns);
@@ -340,61 +345,62 @@ export function AsistenChatWidget(): JSX.Element | null {
       await new Promise((resolve) => window.setTimeout(resolve, 420));
     }
 
-    const localResult = buildLocalChatReply(trimmed, orders, tariffCatalog, new Date());
-    const serverActionDisplay = apiResponse
-      ? buildRichBlockFromServerAction(apiResponse, trimmed)
-      : {};
-
-    const replyText =
-      apiResponse?.reply ||
-      serverActionDisplay.fallbackReply ||
-      (localResult.botMessage.state === 'guardrail'
-        ? 'Terima kasih Kak, pesan Anda sudah diteruskan ke Admin JB Laundry. Mohon tunggu balasan admin langsung di chat ini ya Kak.'
-        : localResult.botMessage.text);
-
-    const botState: ChatWidgetMessage['state'] =
-      localResult.botMessage.state === 'guardrail' && !apiResponse?.reply
-        ? 'text'
-        : localResult.botMessage.state;
-
-    // Prioritaskan blok dari server_action_result (LOOKUP_ORDER / CREATE_COMPLAINT) saat online
-    const resolvedRichBlock =
-      serverActionDisplay.richBlock ??
-      (apiResponse?.server_action_result ? undefined : localResult.botMessage.richBlock);
-
-    const mappedIntent = mapSourceMetaToIntent(localResult.botMessage.sourceMeta);
     const dateInfo = formatIndonesianDateInfo(now);
-    const pickupUrl =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}/pickup`
-        : 'http://localhost:5173/pickup';
+    const pickupUrl = getPublicPickupUrl();
 
-    const botReplyForThread: LiveChatThreadMessage = {
-      id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      sender: 'bot',
-      senderName: 'Asisten JB Laundry',
-      text: replyText,
-      timeLabel: formatChatClock(new Date()),
-      state: botState,
-      richBlock: resolvedRichBlock,
-      sourceMeta: apiResponse?.is_fallback ? 'FALLBACK' : localResult.botMessage.sourceMeta,
-    };
+    let botReplyForThread: LiveChatThreadMessage;
+    let nextQuickChips: ChatQuickChipItem[];
+    let mappedIntent: AiIntentType;
+    let confidence: number;
+    let isFallback: boolean;
+    let complaintToLog: { ticketCode: string; summary: string } | undefined;
 
-    setIsOnline(Boolean(apiResponse));
-
-    const apiQuickChips: ChatQuickChipItem[] | null =
-      apiResponse?.quick_replies && apiResponse.quick_replies.length > 0
-        ? apiResponse.quick_replies.slice(0, 4).map((qr, idx) => ({
-            id: `api-qr-${now.getTime()}-${idx}`,
-            label: qr.label,
-            prompt: qr.prompt || qr.label,
-            variant: 'default',
-            action: 'SEND_PROMPT',
-          }))
-        : null;
+    if (apiResponse) {
+      const serverResult = resolveServerChatReply(apiResponse, trimmed, new Date());
+      botReplyForThread = {
+        id: serverResult.botMessage.id,
+        sender: 'bot',
+        senderName: 'Asisten JB Laundry',
+        text: serverResult.botMessage.text,
+        timeLabel: serverResult.botMessage.timeLabel,
+        state: serverResult.botMessage.state,
+        richBlock: serverResult.botMessage.richBlock,
+        sourceMeta: serverResult.botMessage.sourceMeta,
+      };
+      nextQuickChips = serverResult.quickChips;
+      mappedIntent = serverResult.intent;
+      confidence = serverResult.confidence;
+      isFallback = serverResult.isFallback;
+      complaintToLog = serverResult.complaintToLog;
+      setIsOnline(!isFallback);
+    } else {
+      const localResult = buildLocalChatReply(trimmed, orders, tariffCatalog, new Date());
+      botReplyForThread = {
+        id: localResult.botMessage.id,
+        sender: 'bot',
+        senderName: 'Asisten JB Laundry',
+        text: localResult.botMessage.text,
+        timeLabel: localResult.botMessage.timeLabel,
+        state: localResult.botMessage.state,
+        richBlock: localResult.botMessage.richBlock,
+        sourceMeta:
+          localResult.botMessage.state === 'guardrail'
+            ? undefined
+            : localResult.botMessage.sourceMeta ?? 'FALLBACK',
+      };
+      nextQuickChips = localResult.quickChips;
+      mappedIntent = mapSourceMetaToIntent(
+        localResult.botMessage.sourceMeta,
+        localResult.botMessage.state
+      );
+      confidence = 65;
+      isFallback = true;
+      complaintToLog = localResult.complaintToLog;
+      setIsOnline(false);
+    }
 
     setPendingUserMsg(null);
-    setQuickChips(apiQuickChips ?? localResult.quickChips);
+    setQuickChips(nextQuickChips);
     setIsSending(false);
 
     sendCustomerChatMessage({
@@ -402,19 +408,20 @@ export function AsistenChatWidget(): JSX.Element | null {
       customerName,
       text: trimmed,
       intent: mappedIntent,
-      confidence: 95,
+      confidence,
+      isFallback,
       botReply: botReplyForThread,
-      routeLabel: localResult.complaintToLog
-        ? `Web Chat · Tiket ${localResult.complaintToLog.ticketCode} -> Menunggu Admin`
+      routeLabel: complaintToLog
+        ? `Web Chat · Tiket ${complaintToLog.ticketCode} -> Menunggu Admin`
         : 'Web Chat Pelanggan -> Kotak Masuk Admin',
       suggestedReply: buildIntentAutoReply(mappedIntent, customerName, pickupUrl),
       timeLabel: dateInfo.timeWib.replace(' WIB', ''),
     });
 
-    if (localResult.complaintToLog) {
+    if (complaintToLog) {
       pushToast(
         'info',
-        `Tiket keluhan ${localResult.complaintToLog.ticketCode}`,
+        `Tiket keluhan ${complaintToLog.ticketCode}`,
         'Pesan diteruskan ke Admin di menu AI Intent & Chat WA.'
       );
     }

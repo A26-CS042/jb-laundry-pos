@@ -19,6 +19,7 @@ import {
   KiloanWashMode,
   LaundryType,
   OrdersListResult,
+  PaymentMethod,
   PredictChurnRequest,
   PredictChurnResponse,
   RoundingMode,
@@ -413,6 +414,57 @@ export interface BackendPublicReceipt {
     source: 'MODEL' | 'SLA' | null;
   };
   receipt_url: string;
+}
+
+export interface BackendPublicOrderTrack {
+  matched_by: 'ORDER_CODE' | 'ORDER_ID';
+  order_code: string;
+  order_status: BackendOrderStatus | string;
+  order_source: 'WALK_IN' | 'WHATSAPP';
+  status_reason?: string | null;
+  payment_status: 'PAID' | 'UNPAID';
+  created_at: string;
+  estimated_completion_at?: string | null;
+  service: {
+    clothing_type: string;
+    laundry_type: string;
+    laundry_type_name: string;
+    additional_service: string;
+    additional_service_name: string;
+    weight_kg: number;
+  };
+  pricing: {
+    price_per_kg: number;
+    kiloan_subtotal: number;
+    additional_fee: number;
+    satuan_price: number;
+    total_price: number;
+  };
+  payment: {
+    status: 'PAID' | 'UNPAID';
+    amount_paid: number;
+    amount_due: number;
+    methods: PaymentMethod[];
+  };
+  id?: string;
+  receipt_url?: string;
+}
+
+export async function trackPublicOrderStatus(
+  codeOrUuid: string
+): Promise<BackendPublicOrderTrack> {
+  const res = (await apiClient.get(
+    `/orders/track/${encodeURIComponent(codeOrUuid.trim())}`
+  )) as unknown as ApiEnvelope<BackendPublicOrderTrack>;
+  if (!res?.data) {
+    throw {
+      message: 'Status pesanan tidak dapat dimuat dari server.',
+      status: 'error',
+      errors: null,
+      statusCode: 500,
+    };
+  }
+  return res.data;
 }
 
 export async function fetchPublicReceipt(orderId: string): Promise<BackendPublicReceipt | null> {
@@ -883,14 +935,84 @@ export type ChatServerActionResult =
       complaint_summary: string | null;
     };
 
+export interface BackendChatBlockItem {
+  label?: string;
+  meta?: string | null;
+  price?: string;
+  highlighted?: boolean;
+}
+
+export interface BackendChatActionPrefill {
+  customer_name?: string | null;
+  pickup_address?: string | null;
+  clothing_type?: ClothingType | null;
+  laundry_type?: LaundryType | null;
+  additional_service?: AdditionalService | null;
+  estimated_weight_kg?: number | null;
+  notes?: string | null;
+}
+
+export type BackendChatUiBlock =
+  | {
+      type: 'price_table';
+      groups?: Array<{
+        items?: BackendChatBlockItem[];
+      }>;
+      footnote?: string | null;
+    }
+  | {
+      type: 'action_card';
+      variant?: string;
+      title?: string;
+      description?: string;
+      cta_label?: string;
+      action?: string;
+      wa_url?: string | null;
+      prefill?: BackendChatActionPrefill | null;
+    }
+  | {
+      type: 'complaint_card';
+      title?: string;
+      description?: string;
+      order_id?: string | null;
+      status_label?: string;
+      cta_whatsapp?: boolean;
+      wa_url?: string | null;
+    }
+  | {
+      type: string;
+      [key: string]: unknown;
+    };
+
 export interface BackendChatUiResponse {
   session_id?: string | null;
   reply?: string;
   intent?: string;
   is_fallback?: boolean;
-  ui_block?: Record<string, unknown> | null;
+  ui_block?: BackendChatUiBlock | null;
   quick_replies?: Array<{ label: string; prompt?: string; action?: string }>;
+  server_action?: {
+    type?: string;
+    order_id?: string | null;
+    customer_name?: string | null;
+    complaint_summary?: string | null;
+  } | null;
   server_action_result?: ChatServerActionResult | null;
+  message?: {
+    role?: 'assistant';
+    text?: string;
+    blocks?: BackendChatUiBlock[];
+    meta?: {
+      routing_zone?: string;
+      classifier_top_intent?: string;
+      classifier_confidence?: number;
+      resolved_intents?: string[];
+      source_label?: string;
+      rag_used?: boolean;
+      is_fallback?: boolean;
+    };
+    quick_replies?: string[];
+  };
 }
 
 export interface ChatMessageTurnInput {
@@ -904,15 +1026,18 @@ export async function sendChatbotMessage(
   history?: ChatMessageTurnInput[]
 ): Promise<BackendChatUiResponse | null> {
   try {
+    const cleanHistory = (history ?? [])
+      .filter((turn) => turn.content.trim().length > 0)
+      .slice(-14);
     const messages: ChatMessageTurnInput[] =
-      history && history.length > 0
-        ? [...history.slice(-14), { role: 'user', content: message }]
+      cleanHistory.length > 0
+        ? [...cleanHistory, { role: 'user', content: message }]
         : [{ role: 'user', content: message }];
 
     const res = (await apiClient.post(
       '/chat',
       { session_id: sessionId, messages },
-      { timeout: 4500 }
+      { timeout: 12000 }
     )) as unknown as ApiEnvelope<BackendChatUiResponse>;
     return res?.data || null;
   } catch {

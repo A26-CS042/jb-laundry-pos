@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Check, Download, Send } from 'lucide-react';
+import { ArrowLeft, Check, Download, RefreshCw, Send } from 'lucide-react';
 import { Badge, BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
@@ -22,7 +22,15 @@ import {
   OUTLET_WA_PHONE,
 } from '../config/outlet';
 
-const RECEIPT_STEPS = ['Dijemput', 'Ditimbang', 'Dicuci', 'Siap Antar', 'Selesai'] as const;
+function getReceiptSteps(orderSource: OrderRecord['orderSource']): readonly string[] {
+  return [
+    'Diterima',
+    'Sedang Dicuci',
+    orderSource === 'WHATSAPP' ? 'Siap Diantar' : 'Siap Diambil',
+    'Selesai',
+  ];
+}
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getStatusBadgeMeta(status: UiOrderStatus): { label: string; variant: BadgeVariant } {
   if (status === 'RECEIVED') return { label: 'Diterima', variant: 'neutral' };
@@ -36,30 +44,121 @@ function getStatusBadgeMeta(status: UiOrderStatus): { label: string; variant: Ba
 
 function getActiveStepIndex(status: UiOrderStatus): number {
   if (status === 'CANCELLED') return -1;
-  if (status === 'RECEIVED') return 1;
-  if (status === 'WASHING' || status === 'IRONING') return 2;
-  if (status === 'READY_PICKUP' || status === 'READY_DELIVERY') return 3;
-  return 5;
+  if (status === 'RECEIVED') return 0;
+  if (status === 'WASHING' || status === 'IRONING') return 1;
+  if (status === 'READY_PICKUP' || status === 'READY_DELIVERY') return 2;
+  return 4;
 }
 
 export function PublicReceiptPage(): JSX.Element {
   const { orderId } = useParams<{ orderId?: string }>();
-  const { orders, isAuthenticated } = useApp();
+  const { orders } = useApp();
 
   const localMatch = orders.find((o) => o.id === orderId || o.orderCode === orderId) || null;
+  const lookupUuid =
+    orderId && UUID_RE.test(orderId)
+      ? orderId
+      : localMatch?.id && UUID_RE.test(localMatch.id)
+      ? localMatch.id
+      : null;
 
   const [order, setOrder] = useState<OrderRecord | null>(localMatch);
-  const [isLoading, setIsLoading] = useState<boolean>(Boolean(orderId && !localMatch));
+  const [isLoading, setIsLoading] = useState<boolean>(Boolean(lookupUuid && !localMatch));
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [notFound, setNotFound] = useState<boolean>(false);
+  const hasRemoteLoadedRef = useRef<boolean>(false);
+  const loadedLookupIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (localMatch) {
+    if (loadedLookupIdRef.current !== lookupUuid) {
+      hasRemoteLoadedRef.current = false;
+      loadedLookupIdRef.current = lookupUuid;
+    }
+  }, [lookupUuid]);
+
+  useEffect(() => {
+    if (localMatch && !hasRemoteLoadedRef.current) {
       setOrder(localMatch);
     }
   }, [localMatch]);
 
+  const applyRemoteReceipt = useCallback((remote: NonNullable<Awaited<ReturnType<typeof fetchPublicReceipt>>>) => {
+    const created = new Date(remote.created_at);
+    const dateInfo = formatIndonesianDateInfo(created);
+    const est = remote.estimated_completion.at
+      ? formatCompletionEstimate(new Date(remote.estimated_completion.at), 0)
+      : { dateLabel: '-', timeLabel: '-', windowRange: '-' };
+
+    let mappedStatus: UiOrderStatus = 'RECEIVED';
+    if (remote.order_status === 'PROCESSING') mappedStatus = 'WASHING';
+    else if (remote.order_status === 'READY')
+      mappedStatus = remote.order_source === 'WHATSAPP' ? 'READY_DELIVERY' : 'READY_PICKUP';
+    else if (remote.order_status === 'COMPLETED') mappedStatus = 'COMPLETED';
+    else if (remote.order_status === 'CANCELLED') mappedStatus = 'CANCELLED';
+
+    const serviceSummary =
+      remote.service.clothing_type === 'SATUAN'
+        ? 'Satuan · Sesuai rincian nota'
+        : `${remote.service.laundry_type_name} · ${formatWeightId(remote.service.weight_kg)} kg`;
+
+    hasRemoteLoadedRef.current = true;
+    setOrder((prev) => ({
+      id: remote.id,
+      orderCode: remote.order_code,
+      customerName: remote.customer_name,
+      customerPhone: prev?.customerPhone || remote.customer_phone_masked || OUTLET_WA_PHONE,
+      orderSource: remote.order_source,
+      serviceSummary,
+      serviceTab: remote.service.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
+      washModeLabel: remote.service.laundry_type_name,
+      packageLabel: remote.service.laundry_type,
+      weightKg: remote.service.weight_kg,
+      pricePerKg: remote.pricing.price_per_kg,
+      rawKiloanPrice: remote.pricing.kiloan_subtotal,
+      additionalFee: remote.pricing.additional_fee,
+      customSatuanPrice: remote.pricing.satuan_price,
+      selectedSatuan: prev?.selectedSatuan ?? [],
+      customDryCleanPrice: prev?.customDryCleanPrice ?? 0,
+      selectedDryClean: prev?.selectedDryClean ?? [],
+      subtotalRaw: remote.pricing.total_price,
+      roundingDelta: 0,
+      totalPrice: remote.pricing.total_price,
+      paymentStatus: remote.payment.status,
+      paymentMethod:
+        (remote.payment.methods?.[0] as OrderRecord['paymentMethod']) ??
+        prev?.paymentMethod ??
+        null,
+      amountPaid: remote.payment.amount_paid,
+      amountDue: remote.payment.amount_due,
+      cashReceived: prev?.cashReceived ?? remote.payment.amount_paid,
+      changeAmount: prev?.changeAmount ?? 0,
+      status: mappedStatus,
+      statusReason: remote.status_reason ?? null,
+      estimateSource: remote.estimated_completion.source ?? null,
+      createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
+      estimateDateLabel: est.dateLabel,
+      estimateTimeLabel: est.timeLabel,
+      estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
+      cashierName: prev?.cashierName || 'Kasir JB Laundry',
+      notes: prev?.notes || '',
+    }));
+  }, []);
+
+  const refreshReceipt = useCallback(async () => {
+    if (!lookupUuid) return;
+    setIsRefreshing(true);
+    try {
+      const remote = await fetchPublicReceipt(lookupUuid);
+      if (remote) {
+        applyRemoteReceipt(remote);
+      }
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [lookupUuid, applyRemoteReceipt]);
+
   useEffect(() => {
-    if (!orderId) {
+    if (!lookupUuid) {
       setIsLoading(false);
       setNotFound(!localMatch);
       return;
@@ -67,71 +166,14 @@ export function PublicReceiptPage(): JSX.Element {
     let active = true;
     setIsLoading(!localMatch);
     setNotFound(false);
-    fetchPublicReceipt(orderId)
+    fetchPublicReceipt(lookupUuid)
       .then((remote) => {
         if (!active) return;
         if (!remote) {
           if (!localMatch) setNotFound(true);
           return;
         }
-        const created = new Date(remote.created_at);
-        const dateInfo = formatIndonesianDateInfo(created);
-        const est = remote.estimated_completion.at
-          ? formatCompletionEstimate(new Date(remote.estimated_completion.at), 0)
-          : { dateLabel: '-', timeLabel: '-', windowRange: '-' };
-
-        let mappedStatus: UiOrderStatus = 'RECEIVED';
-        if (remote.order_status === 'PROCESSING') mappedStatus = 'WASHING';
-        else if (remote.order_status === 'READY')
-          mappedStatus = remote.order_source === 'WHATSAPP' ? 'READY_DELIVERY' : 'READY_PICKUP';
-        else if (remote.order_status === 'COMPLETED') mappedStatus = 'COMPLETED';
-        else if (remote.order_status === 'CANCELLED') mappedStatus = 'CANCELLED';
-
-        const serviceSummary =
-          remote.service.clothing_type === 'SATUAN'
-            ? 'Satuan · Sesuai rincian nota'
-            : `${remote.service.laundry_type_name} · ${formatWeightId(remote.service.weight_kg)} kg`;
-
-        setOrder((prev) => ({
-          id: remote.id,
-          orderCode: remote.order_code,
-          customerName: remote.customer_name,
-          customerPhone: prev?.customerPhone || remote.customer_phone_masked || OUTLET_WA_PHONE,
-          orderSource: remote.order_source,
-          serviceSummary,
-          serviceTab: remote.service.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
-          washModeLabel: remote.service.laundry_type_name,
-          packageLabel: remote.service.laundry_type,
-          weightKg: remote.service.weight_kg,
-          pricePerKg: remote.pricing.price_per_kg,
-          rawKiloanPrice: remote.pricing.kiloan_subtotal,
-          additionalFee: remote.pricing.additional_fee,
-          customSatuanPrice: remote.pricing.satuan_price,
-          selectedSatuan: prev?.selectedSatuan ?? [],
-          customDryCleanPrice: prev?.customDryCleanPrice ?? 0,
-          selectedDryClean: prev?.selectedDryClean ?? [],
-          subtotalRaw: remote.pricing.total_price,
-          roundingDelta: 0,
-          totalPrice: remote.pricing.total_price,
-          paymentStatus: remote.payment.status,
-          paymentMethod:
-            (remote.payment.methods?.[0] as OrderRecord['paymentMethod']) ??
-            prev?.paymentMethod ??
-            null,
-          amountPaid: remote.payment.amount_paid,
-          amountDue: remote.payment.amount_due,
-          cashReceived: prev?.cashReceived ?? remote.payment.amount_paid,
-          changeAmount: prev?.changeAmount ?? 0,
-          status: mappedStatus,
-          statusReason: remote.status_reason ?? null,
-          estimateSource: remote.estimated_completion.source ?? null,
-          createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
-          estimateDateLabel: est.dateLabel,
-          estimateTimeLabel: est.timeLabel,
-          estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
-          cashierName: prev?.cashierName || 'Kasir JB Laundry',
-          notes: prev?.notes || '',
-        }));
+        applyRemoteReceipt(remote);
       })
       .finally(() => {
         if (active) setIsLoading(false);
@@ -139,7 +181,7 @@ export function PublicReceiptPage(): JSX.Element {
     return () => {
       active = false;
     };
-  }, [orderId, localMatch]);
+  }, [lookupUuid, localMatch, applyRemoteReceipt]);
 
   if (isLoading) {
     return (
@@ -158,15 +200,15 @@ export function PublicReceiptPage(): JSX.Element {
         <div className="max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-3 shadow-sm">
           <h1 className="text-lg font-bold text-slate-900">Nota Digital Tidak Ditemukan</h1>
           <p className="text-xs text-slate-600 leading-[18px]">
-            Pastikan tautan nota yang Anda buka benar, atau hubungi kasir JB Laundry untuk
-            meminta ulang tautan nota digital Anda.
+            Pastikan tautan nota yang dibuka benar, atau kembali ke Daftar Pesanan untuk memilih
+            pesanan.
           </p>
           <Link
-            to={isAuthenticated ? '/pesanan' : '/'}
+            to="/pesanan"
             className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg bg-brand-600 text-white text-sm font-semibold hover:bg-brand-800"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>{isAuthenticated ? 'Kembali ke Daftar Pesanan' : 'Kembali ke Halaman Utama'}</span>
+            <span>Kembali ke Daftar Pesanan</span>
           </Link>
         </div>
       </div>
@@ -187,21 +229,36 @@ export function PublicReceiptPage(): JSX.Element {
   return (
     <div className="min-h-screen bg-slate-50 py-8 px-4">
       <div className="max-w-[540px] mx-auto flex flex-col gap-4">
-        {/* Back link (hidden saat print) */}
-        <div className="no-print flex items-center justify-between">
+        {/* Back button (hidden saat print) */}
+        <div className="no-print flex items-center justify-between gap-2 flex-wrap">
           <Link
-            to={isAuthenticated ? '/pesanan' : '/'}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 hover:text-brand-600"
+            to="/pesanan"
+            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-brand-600 transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{isAuthenticated ? 'Kembali ke Daftar Pesanan' : 'Kembali ke Halaman Utama'}</span>
+            <span>Kembali ke Daftar Pesanan</span>
           </Link>
-          <Link
-            to={isAuthenticated ? '/kasir' : '/pickup'}
-            className="text-xs font-semibold text-brand-600 hover:underline"
-          >
-            {isAuthenticated ? 'Buka Kasir' : 'Form Pick-Up'}
-          </Link>
+          <div className="flex items-center gap-3">
+            {lookupUuid && (
+              <button
+                type="button"
+                disabled={isRefreshing}
+                onClick={() => void refreshReceipt()}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-brand-600 disabled:opacity-60"
+              >
+                <RefreshCw className={cn('w-3.5 h-3.5', isRefreshing && 'animate-spin')} />
+                <span>Perbarui Status</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Nota</span>
+            </button>
+          </div>
         </div>
 
         {/* Header Outlet */}
@@ -238,44 +295,51 @@ export function PublicReceiptPage(): JSX.Element {
             </div>
           </div>
 
-          {/* Status Pesanan 5 Tahap (sesuai Figma 05 - Nota Digital Publik Pelanggan) */}
-          <div
-            aria-label="Progres status pesanan"
-            className="grid grid-cols-5 gap-1 pt-0.5"
-          >
-            {RECEIPT_STEPS.map((stepLabel, idx) => {
-              const isCompleted = idx < activeStepIndex;
-              const isActive = idx === activeStepIndex;
-              return (
-                <div key={stepLabel} className="flex flex-col items-center gap-1.5 text-center">
-                  <div
-                    className={cn(
-                      'w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors',
-                      isCompleted
-                        ? 'bg-brand-600 text-white'
-                        : isActive
-                        ? 'bg-brand-100 border-2 border-brand-600'
-                        : 'bg-white border-[1.5px] border-slate-300'
-                    )}
-                  >
-                    {isCompleted && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
+          {/* Status Pesanan 4 Tahap (selaras Daftar Pesanan & Backend) */}
+          {order.status === 'CANCELLED' ? (
+            <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+              Pesanan dibatalkan
+              {order.statusReason ? `: ${order.statusReason}` : '.'}
+            </p>
+          ) : (
+            <div
+              aria-label="Progres status pesanan"
+              className="grid grid-cols-4 gap-1 pt-0.5"
+            >
+              {getReceiptSteps(order.orderSource).map((stepLabel, idx) => {
+                const isCompleted = idx < activeStepIndex;
+                const isActive = idx === activeStepIndex;
+                return (
+                  <div key={stepLabel} className="flex flex-col items-center gap-1.5 text-center">
+                    <div
+                      className={cn(
+                        'w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors',
+                        isCompleted
+                          ? 'bg-brand-600 text-white'
+                          : isActive
+                          ? 'bg-brand-100 border-2 border-brand-600'
+                          : 'bg-white border-[1.5px] border-slate-300'
+                      )}
+                    >
+                      {isCompleted && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
+                    </div>
+                    <span
+                      className={cn(
+                        'text-[11px] leading-[15px]',
+                        isActive
+                          ? 'font-bold text-brand-600'
+                          : isCompleted
+                          ? 'font-medium text-slate-600'
+                          : 'font-normal text-slate-400'
+                      )}
+                    >
+                      {stepLabel}
+                    </span>
                   </div>
-                  <span
-                    className={cn(
-                      'text-[11px] leading-[15px]',
-                      isActive
-                        ? 'font-bold text-brand-600'
-                        : isCompleted
-                        ? 'font-medium text-slate-600'
-                        : 'font-normal text-slate-400'
-                    )}
-                  >
-                    {stepLabel}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )}
 
           <div className="h-px bg-slate-200" />
 
@@ -471,7 +535,11 @@ export function PublicReceiptPage(): JSX.Element {
         {/* Tombol Aksi */}
         <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <a
-            href={toWhatsAppLink(order.customerPhone, shareText)}
+            href={
+              order.customerPhone.includes('*')
+                ? `https://wa.me/?text=${encodeURIComponent(shareText)}`
+                : toWhatsAppLink(order.customerPhone, shareText)
+            }
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg bg-brand-600 text-white hover:bg-brand-800 font-semibold text-sm transition-all"
@@ -487,12 +555,12 @@ export function PublicReceiptPage(): JSX.Element {
             className="w-full"
           >
             <Download className="w-4 h-4 text-slate-600" />
-            <span>Unduh / Cetak Nota</span>
+            <span>Download Nota</span>
           </Button>
         </div>
 
-        <p className="text-center text-xs text-slate-500 pb-4">
-          Halaman ini bisa dibuka tanpa login. Tautan khusus untuk nota #{order.orderCode}.
+        <p className="no-print text-center text-xs text-slate-500 pb-4">
+          Akses khusus Kasir &amp; Pemilik · Nota #{order.orderCode}.
         </p>
       </div>
     </div>

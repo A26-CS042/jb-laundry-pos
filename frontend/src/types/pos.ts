@@ -664,6 +664,7 @@ export interface AiInboxMessage {
   messages?: LiveChatThreadMessage[];
   unreadByAdmin?: number;
   unreadByCustomer?: number;
+  ownerNotified?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -672,6 +673,7 @@ export interface AiInboxMessage {
 
 export type ChatMetaIntent =
   | 'INFO_LAYANAN'
+  | 'INFO_FAQ'
   | 'PEMESANAN'
   | 'LACAK_STATUS'
   | 'KELUHAN'
@@ -687,6 +689,8 @@ export interface ChatPriceRow {
 }
 
 export interface ChatPrefillData {
+  customerName?: string;
+  pickupAddress?: string;
   locationType?: PickupLocationType;
   locationLabel?: string;
   speedLabel?: string;

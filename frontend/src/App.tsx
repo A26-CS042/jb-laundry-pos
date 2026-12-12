@@ -31,9 +31,9 @@ function AuthCheckingScreen(): JSX.Element {
 }
 
 /**
- * Halaman operasional (Kasir, Antrean Pick-Up, AI Intent, Pesanan)
+ * Halaman operasional (Kasir, Antrean Pick-Up, AI Intent, Pesanan, Nota)
  * hanya bisa diakses setelah Kasir / Pemilik login.
- * Pelanggan tetap dapat mengakses /, /pickup, /nota, dan chat bubble tanpa login.
+ * Pelanggan tetap dapat mengakses /, /pickup, dan chat bubble tanpa login.
  */
 function RequireAdmin({ children }: { children: JSX.Element }): JSX.Element {
   const { isAuthenticated, isAuthChecking } = useApp();
@@ -98,14 +98,28 @@ export default function App(): JSX.Element {
           {/* Rute Publik Pelanggan (Tanpa Login) */}
           <Route path="/" element={<CustomerHomePage />} />
           <Route path="/pickup" element={<PublicPickupPage />} />
-          <Route path="/nota" element={<PublicReceiptPage />} />
-          <Route path="/nota/:orderId" element={<PublicReceiptPage />} />
 
           {/* Rute Portal & Login Internal (Kasir / Pemilik) */}
           <Route path="/portal" element={<PortalPage />} />
           <Route path="/login" element={<LoginPage />} />
 
           {/* Rute Operasional Kasir & Pemilik */}
+          <Route
+            path="/nota"
+            element={
+              <RequireAdmin>
+                <PublicReceiptPage />
+              </RequireAdmin>
+            }
+          />
+          <Route
+            path="/nota/:orderId"
+            element={
+              <RequireAdmin>
+                <PublicReceiptPage />
+              </RequireAdmin>
+            }
+          />
           <Route
             path="/kasir"
             element={

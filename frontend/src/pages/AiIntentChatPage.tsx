@@ -1,9 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  AlertTriangle,
   ArrowRight,
-  Bot,
   CheckCircle2,
   Copy,
   Globe,
@@ -13,7 +11,6 @@ import {
   QrCode,
   ScanText,
   Send,
-  ShieldAlert,
   Sparkles,
 } from 'lucide-react';
 import { AppShell } from '../components/pos/AppShell';
@@ -31,7 +28,7 @@ import {
 } from '../utils/format';
 import { buildIntentAutoReply, parsePickupNoteLocally } from '../utils/pickupAi';
 import { parseWhatsAppChat } from '../services/posApi';
-import { OUTLET_OWNER_NAME } from '../config/outlet';
+import { getPublicPickupUrl, OUTLET_OWNER_NAME } from '../config/outlet';
 
 type IntentFilter = 'ALL' | 'WEB_CHAT' | 'PEMESANAN' | 'TANYA_LAYANAN' | 'KELUHAN' | 'LAINNYA';
 
@@ -62,7 +59,7 @@ const INTENT_BADGES: Record<
   OUT_OF_DOMAIN: {
     label: 'Di Luar Topik',
     variant: 'neutral',
-    route: 'Guardrails AI -> Penolakan Sopan',
+    route: 'Pesan di luar topik layanan laundry',
   },
 };
 
@@ -79,9 +76,6 @@ const STATUS_LABELS: Record<
   MASUK_ANTREAN: { label: 'Masuk Antrean Pick-Up', variant: 'info' },
 };
 
-const SAMPLE_TEST_CHAT = `[29/11/26 14.20] Bu Maya:
-Kak mau laundry antar jemput ya, cuci saja reguler kira-kira 5 kg sama 1 sprei. Sudah saya taruh di pos Wisma Sani, baju putih dipisah ya.`;
-
 export function AiIntentChatPage(): JSX.Element {
   const navigate = useNavigate();
   const {
@@ -89,6 +83,7 @@ export function AiIntentChatPage(): JSX.Element {
     aiInbox,
     addAiInboxMessage,
     updateAiInboxStatus,
+    markOwnerNotified,
     sendAdminReplyToChat,
     markAdminInboxRead,
     addPickupQueueItem,
@@ -106,10 +101,7 @@ export function AiIntentChatPage(): JSX.Element {
 
   const now = useMemo(() => new Date(), []);
   const dateInfo = useMemo(() => formatIndonesianDateInfo(now), [now]);
-  const pickupUrl =
-    typeof window !== 'undefined'
-      ? `${window.location.origin}/pickup`
-      : 'http://localhost:5173/pickup';
+  const pickupUrl = getPublicPickupUrl();
 
   const webChatCount = useMemo(
     () => aiInbox.filter((m) => m.source === 'WEB_CHAT').length,
@@ -210,7 +202,7 @@ export function AiIntentChatPage(): JSX.Element {
     setComposerOpen(false);
     pushToast(
       'success',
-      `Intent: ${INTENT_BADGES[parsed.intent].label} (${parsed.confidence}%)`,
+      `Intent: ${INTENT_BADGES[parsed.intent].label}`,
       newItem.routeLabel
     );
   };
@@ -237,7 +229,7 @@ export function AiIntentChatPage(): JSX.Element {
       detectedSatuan,
       note: msg.extractedDraft?.notes || msg.rawText,
       aiTags,
-      status: locationType === 'POS_WISMA_SANI' ? 'MENUNGGU_TIMBANG' : 'MENUNGGU_JEMPUT',
+      status: 'MENUNGGU_JEMPUT',
     };
 
     addPickupQueueItem(queueItem);
@@ -245,7 +237,7 @@ export function AiIntentChatPage(): JSX.Element {
     pushToast(
       'success',
       `Masuk ke Antrean Pick-Up (#${orderCode})`,
-      `${msg.customerName} siap ditimbang kasir.`
+      `${msg.customerName} masuk antrean menunggu jemput.`
     );
     navigate('/antrean-pickup');
   };
@@ -310,44 +302,12 @@ export function AiIntentChatPage(): JSX.Element {
     >
       <PickupOpsTabs pickupCount={pickupQueue.length} aiInboxCount={aiInbox.length} />
 
-      {/* Ringkasan Alur AI 4-Intent Router (Figma 265:955) */}
-      <div className="mb-4 bg-white border border-slate-200 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-brand-50 text-brand-600 flex items-center justify-center shrink-0">
-            <Bot className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm font-semibold text-slate-900">
-              AI 4-Intent Router + Guardrails
-            </p>
-            <p className="text-xs text-slate-500 truncate">
-              Pemesanan diarahkan ke Form Pick-Up, tanya layanan dijawab otomatis, keluhan dieskalasi ke Owner.
-            </p>
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="info">pemesanan</Badge>
-          <Badge variant="info">tanya_layanan</Badge>
-          <Badge variant="danger">keluhan</Badge>
-          <Badge variant="neutral">lainnya</Badge>
-        </div>
-      </div>
-
       {/* Form Simulasi / Tempel Chat WA (Opsional) */}
       {composerOpen && (
         <section className="mb-5 bg-white border border-brand-200 rounded-xl p-4 flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Tempel Pesan WhatsApp Baru untuk Analisis 4-Intent AI
-            </h2>
-            <button
-              type="button"
-              onClick={() => setRawInput(SAMPLE_TEST_CHAT)}
-              className="text-xs font-semibold text-brand-600 hover:underline"
-            >
-              Isi contoh pesan
-            </button>
-          </div>
+          <h2 className="text-sm font-semibold text-slate-900">
+            Tempel Pesan WhatsApp Customer
+          </h2>
           <textarea
             rows={3}
             value={rawInput}
@@ -355,10 +315,7 @@ export function AiIntentChatPage(): JSX.Element {
             placeholder="Tempel chat WhatsApp pelanggan di sini..."
             className="w-full rounded-lg border border-slate-300 bg-slate-50 p-3 text-sm text-slate-900 focus:outline-none focus:border-brand-600 focus:bg-white"
           />
-          <div className="flex items-center justify-between gap-3 flex-wrap">
-            <p className="text-xs text-slate-500">
-              Diproses lewat Express Gateway (`/ai/parse-whatsapp`) dengan fallback aturan lokal jika AI offline.
-            </p>
+          <div className="flex items-center justify-end">
             <Button
               variant="primary"
               size="sm"
@@ -370,7 +327,7 @@ export function AiIntentChatPage(): JSX.Element {
               ) : (
                 <Sparkles className="w-4 h-4" />
               )}
-              <span>{isAnalyzing ? 'Menganalisis...' : 'Analisis Intent AI'}</span>
+              <span>{isAnalyzing ? 'Menganalisis...' : 'Analisis Pesan'}</span>
             </Button>
           </div>
         </section>
@@ -494,7 +451,12 @@ export function AiIntentChatPage(): JSX.Element {
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
                       <Badge variant={intentMeta.variant}>{intentMeta.label}</Badge>
-                      <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+                      {msg.status !== 'DITOLAK_SOPAN' && (
+                        <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
+                      )}
+                      {msg.ownerNotified && (
+                        <Badge variant="info">Owner Sudah Dihubungi</Badge>
+                      )}
                       {msg.isFallback && <Badge variant="warning">Fallback Lokal</Badge>}
                       {msg.extractedDraft?.needsManualReview && (
                         <Badge variant="danger">Perlu Review Manual</Badge>
@@ -503,13 +465,6 @@ export function AiIntentChatPage(): JSX.Element {
                   </div>
 
                   <p className="text-sm text-slate-700 leading-[21px]">“{msg.rawText}”</p>
-
-                  <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-slate-500">
-                    <span className="truncate">{msg.routeLabel}</span>
-                    <span className="font-semibold text-slate-700 tabular-nums shrink-0">
-                      Keyakinan {msg.confidence}%
-                    </span>
-                  </div>
                 </article>
               );
             })
@@ -535,7 +490,7 @@ export function AiIntentChatPage(): JSX.Element {
                 </div>
                 <div className="flex items-center gap-2.5 flex-wrap justify-end">
                   <Badge variant={INTENT_BADGES[selectedMsg.intent].variant}>
-                    {INTENT_BADGES[selectedMsg.intent].label} · {selectedMsg.confidence}%
+                    {INTENT_BADGES[selectedMsg.intent].label}
                   </Badge>
                   <span
                     role="status"
@@ -556,89 +511,12 @@ export function AiIntentChatPage(): JSX.Element {
                         : 'bg-emerald-500 ring-emerald-500/20'
                     )}
                   />
+                  {selectedMsg.ownerNotified && (
+                    <Badge variant="info">Owner Sudah Dihubungi</Badge>
+                  )}
                   {selectedMsg.extractedDraft?.needsManualReview && (
-                    <Badge variant="danger">Perlu Tinjauan Manual</Badge>
+                    <Badge variant="danger">Perlu Review Manual</Badge>
                   )}
-                </div>
-              </div>
-
-              {/* Ringkasan Entitas 3-Dimensi Hasil Parser AI (CS042-79) */}
-              {selectedMsg.extractedDraft && (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-semibold text-slate-800">
-                      Ekstraksi 3-Dimensi (POST /ai/parse-whatsapp)
-                    </p>
-                    <span className="text-[11px] text-slate-500 tabular-nums">
-                      {selectedMsg.extractedDraft.elapsedSeconds} dtk
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[12px]">
-                    <div>
-                      <span className="text-slate-500">Jenis Pakaian:</span>{' '}
-                      <strong className="text-slate-900">
-                        {selectedMsg.extractedDraft.clothingType}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500">Paket:</span>{' '}
-                      <strong className="text-slate-900">
-                        {selectedMsg.extractedDraft.washMode === 'IRON_ONLY'
-                          ? `Setrika ${selectedMsg.extractedDraft.speedPackage}`
-                          : selectedMsg.extractedDraft.speedPackage}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500">Estimasi Berat:</span>{' '}
-                      <strong className="text-slate-900 tabular-nums">
-                        {selectedMsg.extractedDraft.estimatedWeightKg > 0
-                          ? `${selectedMsg.extractedDraft.estimatedWeightKg} kg`
-                          : 'Belum disebut'}
-                      </strong>
-                    </div>
-                    <div>
-                      <span className="text-slate-500">Treatment:</span>{' '}
-                      <strong className="text-slate-900">
-                        {selectedMsg.extractedDraft.hasTreatment ? 'Ya' : 'Tidak'}
-                      </strong>
-                    </div>
-                  </div>
-                  {selectedMsg.extractedDraft.pickupAddress && (
-                    <p className="text-[11px] text-slate-600">
-                      <span className="text-slate-500">Alamat:</span>{' '}
-                      {selectedMsg.extractedDraft.pickupAddress}
-                    </p>
-                  )}
-                  {selectedMsg.extractedDraft.needsManualReview && (
-                    <p className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
-                      Perlu tinjauan manual kasir (berat belum pasti / ada item satuan / di luar
-                      paket standar) sebelum menerbitkan nota.
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {/* Box Rute Sistem */}
-              <div
-                className={cn(
-                  'rounded-lg border px-3.5 py-2.5 flex items-start gap-2.5 text-xs leading-[18px]',
-                  selectedMsg.intent === 'KELUHAN'
-                    ? 'bg-rose-50 border-rose-200 text-rose-900'
-                    : selectedMsg.intent === 'OUT_OF_DOMAIN'
-                    ? 'bg-slate-50 border-slate-200 text-slate-700'
-                    : 'bg-brand-50 border-brand-100 text-brand-900'
-                )}
-              >
-                {selectedMsg.intent === 'KELUHAN' ? (
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                ) : selectedMsg.intent === 'OUT_OF_DOMAIN' ? (
-                  <ShieldAlert className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" />
-                ) : (
-                  <MessageSquare className="w-4 h-4 text-brand-600 shrink-0 mt-0.5" />
-                )}
-                <div>
-                  <p className="font-semibold">Arah Penanganan Otomatis</p>
-                  <p className="mt-0.5">{INTENT_BADGES[selectedMsg.intent].route}</p>
                 </div>
               </div>
 
@@ -801,20 +679,25 @@ export function AiIntentChatPage(): JSX.Element {
 
                 {selectedMsg.intent === 'KELUHAN' && (
                   <Button
-                    variant="danger"
+                    variant={selectedMsg.ownerNotified ? 'secondary' : 'danger'}
                     size="md"
+                    disabled={Boolean(selectedMsg.ownerNotified)}
                     onClick={() => {
-                      updateAiInboxStatus(selectedMsg.id, 'DIJAWAB_OTOMATIS');
+                      markOwnerNotified(selectedMsg.id);
                       pushToast(
                         'info',
-                        'Keluhan dieskalasi ke Pemilik',
-                        `Notifikasi penanganan manual dicatat untuk ${OUTLET_OWNER_NAME}.`
+                        'Laporan ke Owner tercatat',
+                        `${OUTLET_OWNER_NAME} ditandai sudah dihubungi untuk menangani keluhan ini.`
                       );
                     }}
                     className="w-full"
                   >
-                    <PhoneCall className="w-4 h-4" />
-                    <span>Tandai Dieskalasi ke Owner</span>
+                    {selectedMsg.ownerNotified ? (
+                      <CheckCircle2 className="w-4 h-4 text-sky-600" />
+                    ) : (
+                      <PhoneCall className="w-4 h-4" />
+                    )}
+                    <span>{selectedMsg.ownerNotified ? 'Owner Sudah Dihubungi' : 'Laporan ke Owner'}</span>
                   </Button>
                 )}
 

@@ -38,9 +38,12 @@ import {
   generateDraftOrderCode,
   getPaymentMethodLabel,
   isValidIndonesianPhone,
+  MAX_LAUNDRY_WEIGHT_KG,
   normalizePhone,
   parseRupiahInput,
   parseWeightInput,
+  validateIndonesianPhone08,
+  validateLaundryWeight,
 } from '../utils/format';
 import {
   calculatePosPrice,
@@ -160,14 +163,29 @@ export function CashierPosPage(): JSX.Element {
       setCustomerName(draft.customerName);
     }
     if (draft.customerPhone) {
-      setCustomerPhone(draft.customerPhone);
+      const cleanedDraftPhone = normalizePhone(draft.customerPhone);
+      const localPhone = cleanedDraftPhone.startsWith('+62')
+        ? `0${cleanedDraftPhone.slice(3).replace(/^0+/, '')}`
+        : cleanedDraftPhone.startsWith('62')
+        ? `0${cleanedDraftPhone.slice(2).replace(/^0+/, '')}`
+        : draft.customerPhone;
+      setCustomerPhone(localPhone);
+      const phoneErr = validateIndonesianPhone08(localPhone, 'live');
+      if (phoneErr) {
+        setFieldErrors((prev) => ({ ...prev, customer_phone: phoneErr }));
+      }
     }
     setServiceTab(draft.clothingType === 'SATUAN' ? 'SATUAN' : 'KILOAN');
     setWashMode(draft.washMode);
     setSpeedPackage(draft.speedPackage);
     setHasTreatment(draft.hasTreatment);
     if (draft.estimatedWeightKg > 0) {
-      setWeightInput(String(draft.estimatedWeightKg).replace('.', ','));
+      const rawWeight = String(draft.estimatedWeightKg).replace('.', ',');
+      setWeightInput(rawWeight);
+      const weightErr = validateLaundryWeight(rawWeight, 'live');
+      if (weightErr) {
+        setFieldErrors((prev) => ({ ...prev, weight_kg: weightErr }));
+      }
     }
     if (draft.satuanItems.length > 0) {
       const qtyMap: Record<string, number> = {};
@@ -201,7 +219,24 @@ export function CashierPosPage(): JSX.Element {
   }, []);
 
   const parsedWeight = useMemo(() => parseWeightInput(weightInput), [weightInput]);
-  const validWeightKg = Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : 0;
+  const isWeightOverLimit = useMemo(() => {
+    if (serviceTab !== 'KILOAN') return false;
+    const rawNormalized = weightInput.trim().replace(/\s+/g, '').replace(',', '.');
+    const numericCandidate = /^\d+\.$/.test(rawNormalized)
+      ? rawNormalized.slice(0, -1)
+      : rawNormalized;
+    if (!/^\d+(\.\d+)?$/.test(numericCandidate)) return false;
+    const rawNumeric = Number(numericCandidate);
+    return !Number.isFinite(rawNumeric) || rawNumeric > MAX_LAUNDRY_WEIGHT_KG;
+  }, [serviceTab, weightInput]);
+
+  const validWeightKg =
+    !isWeightOverLimit &&
+    Number.isFinite(parsedWeight) &&
+    parsedWeight > 0 &&
+    parsedWeight <= MAX_LAUNDRY_WEIGHT_KG
+      ? parsedWeight
+      : 0;
 
   const selectedSatuan: SelectedSatuanItem[] = useMemo(() => {
     return SATUAN_CATALOG.filter((item) => (satuanQuantities[item.id] ?? 0) > 0).map((item) => {
@@ -321,6 +356,19 @@ export function CashierPosPage(): JSX.Element {
     });
   };
 
+  const setOrClearFieldError = (key: PosFieldErrorKey, message?: string): void => {
+    setFieldErrors((prev) => {
+      if (!message) {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      if (prev[key] === message) return prev;
+      return { ...prev, [key]: message };
+    });
+  };
+
   const resetFormFields = useCallback(
     (showFeedbackToast = false) => {
       setCustomerName('');
@@ -405,18 +453,15 @@ export function CashierPosPage(): JSX.Element {
       errors.customer_name = 'Nama pelanggan wajib diisi (minimal 2 karakter).';
     }
 
-    if (!customerPhone.trim()) {
-      errors.customer_phone = 'Nomor WhatsApp pelanggan wajib diisi untuk nota digital.';
-    } else if (!isValidIndonesianPhone(customerPhone)) {
-      errors.customer_phone =
-        'Format nomor WhatsApp tidak valid. Gunakan awalan 08xxx, 62xxx, atau +628xxx.';
+    const phoneError = validateIndonesianPhone08(customerPhone, 'final');
+    if (phoneError) {
+      errors.customer_phone = phoneError;
     }
 
     if (serviceTab === 'KILOAN') {
-      if (!weightInput.trim() || !Number.isFinite(parsedWeight) || parsedWeight <= 0) {
-        errors.weight_kg = 'Berat harus lebih dari 0 kg.';
-      } else if (parsedWeight > 999.99) {
-        errors.weight_kg = 'Berat cucian maksimal 999,99 kg.';
+      const weightError = validateLaundryWeight(weightInput, 'final');
+      if (weightError) {
+        errors.weight_kg = weightError;
       }
     } else if (
       selectedSatuan.length === 0 &&
@@ -843,8 +888,15 @@ export function CashierPosPage(): JSX.Element {
                 setCustomerName(val);
               }}
               onPhoneChange={(val) => {
-                clearFieldError('customer_phone');
                 setCustomerPhone(val);
+                setOrClearFieldError('customer_phone', validateIndonesianPhone08(val, 'live'));
+              }}
+              onPhoneBlur={() => {
+                if (!customerPhone.trim()) return;
+                setOrClearFieldError(
+                  'customer_phone',
+                  validateIndonesianPhone08(customerPhone, 'final')
+                );
               }}
               onApplySuggestedName={(name) => {
                 clearFieldError('customer_name');
@@ -872,8 +924,12 @@ export function CashierPosPage(): JSX.Element {
               }}
               onSpeedPackageChange={setSpeedPackage}
               onWeightInputChange={(raw) => {
-                clearFieldError('weight_kg');
                 setWeightInput(raw);
+                setOrClearFieldError('weight_kg', validateLaundryWeight(raw, 'live'));
+              }}
+              onWeightBlur={() => {
+                if (!weightInput.trim()) return;
+                setOrClearFieldError('weight_kg', validateLaundryWeight(weightInput, 'final'));
               }}
               onHasTreatmentChange={setHasTreatment}
             />
@@ -915,6 +971,7 @@ export function CashierPosPage(): JSX.Element {
             washModeLabel={washModeLabel}
             packageLabel={packageLabel}
             weightKg={validWeightKg}
+            isWeightOverLimit={isWeightOverLimit}
             selectedSatuan={selectedSatuan}
             customSatuanPrice={customSatuanPrice}
             selectedDryClean={selectedDryClean}
@@ -949,11 +1006,17 @@ export function CashierPosPage(): JSX.Element {
       </AppShell>
 
       <div className="no-print lg:hidden fixed bottom-[68px] inset-x-0 z-20 bg-white border-t border-slate-200 px-4 py-3 flex flex-col gap-2.5 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[13px] text-slate-600 leading-[19.5px]">
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 min-w-0">
+          <span className="text-[13px] text-slate-600 leading-[19.5px] shrink-0">
             Total · {payOnPickup ? 'Bayar nanti' : getPaymentMethodLabel(paymentMethod)}
           </span>
-          <span className="text-[22px] font-bold text-slate-900 leading-[30px] tabular-nums">
+          <span
+            className={
+              formatRupiah(pricing.totalPrice).length > 13
+                ? 'text-lg font-bold text-slate-900 leading-[26px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]'
+                : 'text-[22px] font-bold text-slate-900 leading-[30px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]'
+            }
+          >
             {formatRupiah(pricing.totalPrice)}
           </span>
         </div>

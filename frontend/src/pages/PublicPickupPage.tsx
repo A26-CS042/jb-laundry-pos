@@ -40,14 +40,18 @@ export function PublicPickupPage(): JSX.Element {
   const routeState = (location.state as PublicPickupLocationState | null) ?? null;
   const chatPrefill = routeState?.prefill;
 
-  const { pickupQueue, addPickupQueueItem, isAuthenticated, pushToast } = useApp();
+  const { pickupQueue, addPickupQueueItem, pushToast } = useApp();
 
-  const [customerName, setCustomerName] = useState<string>('');
+  const [customerName, setCustomerName] = useState<string>(
+    chatPrefill?.customerName ?? ''
+  );
   const [customerPhone, setCustomerPhone] = useState<string>('');
   const [locationType, setLocationType] = useState<PickupLocationType>(
     chatPrefill?.locationType ?? 'POS_WISMA_SANI'
   );
-  const [customAddress, setCustomAddress] = useState<string>('');
+  const [customAddress, setCustomAddress] = useState<string>(
+    chatPrefill?.locationType === 'RUMAH' ? (chatPrefill.pickupAddress ?? '') : ''
+  );
   const [bagType, setBagType] = useState<PickupBagType>('TOTEBAG_JB');
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [note, setNote] = useState<string>(chatPrefill?.note ?? '');
@@ -115,7 +119,7 @@ export function PublicPickupPage(): JSX.Element {
       detectedSatuan,
       note: note.trim(),
       aiTags,
-      status: locationType === 'POS_WISMA_SANI' ? 'MENUNGGU_TIMBANG' : 'MENUNGGU_JEMPUT',
+      status: 'MENUNGGU_JEMPUT',
     };
 
     addPickupQueueItem(newQueueItem);
@@ -143,14 +147,6 @@ export function PublicPickupPage(): JSX.Element {
           <span className="bg-brand-50 text-brand-600 text-xs font-semibold px-3 py-1.5 rounded-full whitespace-nowrap">
             Tidak perlu login
           </span>
-          {isAuthenticated && (
-            <Link
-              to="/antrean-pickup"
-              className="hidden sm:inline-flex text-xs font-semibold text-slate-500 hover:text-brand-600"
-            >
-              Mode Kasir
-            </Link>
-          )}
         </div>
       </div>
     </header>
@@ -202,10 +198,10 @@ export function PublicPickupPage(): JSX.Element {
             </p>
             <div className="w-full flex flex-col gap-2 pt-2">
               <Link
-                to={isAuthenticated ? '/antrean-pickup' : '/'}
+                to="/"
                 className="w-full h-11 rounded-lg bg-brand-600 text-white font-semibold text-sm flex items-center justify-center hover:bg-brand-800 transition-colors"
               >
-                {isAuthenticated ? 'Lihat di Antrean Pick-Up Kasir' : 'Kembali ke Halaman Utama'}
+                Kembali ke Halaman Utama
               </Link>
               <Button
                 variant="secondary"

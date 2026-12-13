@@ -49,6 +49,29 @@ export function formatWeightId(weight: number): string {
 }
 
 /**
+ * Membersihkan input berat agar hanya berisi angka, maksimal satu pemisah desimal (, atau .),
+ * serta maksimal 2 angka di belakang koma (contoh: 3,225 -> 3,22).
+ */
+export function sanitizeWeightInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.,]/g, '');
+  if (!cleaned) return '';
+
+  const sepIdx = cleaned.search(/[.,]/);
+  if (sepIdx === -1) {
+    return cleaned;
+  }
+
+  const sepChar = cleaned[sepIdx];
+  const intPart = cleaned.slice(0, sepIdx) || '0';
+  const fracPart = cleaned
+    .slice(sepIdx + 1)
+    .replace(/[.,]/g, '')
+    .slice(0, 2);
+
+  return `${intPart}${sepChar}${fracPart}`;
+}
+
+/**
  * Mengurai input berat dari pengguna (mendukung koma dan titik) dengan pembulatan
  * 1 angka di belakang koma memakai aturan half-down (mis. 3,25 -> 3,2; 3,26 -> 3,3).
  */
@@ -170,6 +193,10 @@ export function validateLaundryWeight(
     return 'Masukkan angka berat yang valid (contoh: 3,5).';
   }
 
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
+    return 'Berat maksimal 2 angka di belakang koma (contoh: 3,25).';
+  }
+
   const parsed = Number(normalized);
   if (!Number.isFinite(parsed) || parsed > MAX_LAUNDRY_WEIGHT_KG) {
     return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
@@ -188,6 +215,25 @@ export function validateLaundryWeight(
   }
 
   return undefined;
+}
+
+/**
+ * Mengembalikan pratinjau hasil pembulatan berat bila input memiliki 2 angka di belakang koma
+ * (contoh: "3,25" -> "3,2", "3,26" -> "3,3"), atau null jika tidak perlu pratinjau.
+ */
+export function getRoundedWeightPreview(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\s+/g, '');
+  if (!trimmed || !/[.,]\d{2}$/.test(trimmed)) {
+    return null;
+  }
+  if (validateLaundryWeight(trimmed, 'final')) {
+    return null;
+  }
+  const rounded = parseWeightInput(trimmed);
+  if (!Number.isFinite(rounded) || rounded <= 0) {
+    return null;
+  }
+  return formatWeightId(rounded);
 }
 
 /**
@@ -289,6 +335,7 @@ export function getPaymentMethodLabel(method: PaymentMethod | null): string {
 
 export interface BuildReceiptTextParams {
   orderCode: string;
+  trackingCode?: string | null;
   customerName: string;
   serviceTab: ServiceTab;
   washModeLabel: string;
@@ -321,6 +368,7 @@ export function buildWhatsAppReceiptText(params: BuildReceiptTextParams): string
   const lines: string[] = [
     '*JB LAUNDRY — Java Brothers*',
     `Nota: *#${params.orderCode}*`,
+    ...(params.trackingCode ? [`Kode Lacak: *${params.trackingCode}*`] : []),
     `Pelanggan: ${params.customerName.trim() || '-'}`,
     '--------------------------------',
   ];

@@ -3,13 +3,56 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+    scroll-padding-block-start: 5rem;
+  }
+
   body {
-    @apply bg-slate-50 text-slate-900 font-sans;
+    @apply bg-canvas font-sans text-ink antialiased;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Ikon Lucide: goresan 2px terender di samping teks Manrope 500–600 (better-ui). */
+  svg.lucide {
+    stroke-width: 2;
+  }
+  svg.lucide :where(path, circle, rect, line, polyline, polygon, ellipse) {
+    vector-effect: non-scaling-stroke;
+  }
+
+  :focus-visible {
+    outline: 2px solid theme('colors.brand.600');
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: theme('colors.brand.200');
+    color: theme('colors.ink.DEFAULT');
   }
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
+@layer components {
+  /* Skeleton shimmer wajib untuk memuat data dasbor & menunggu parser AI (CLAUDE.md §4 #3). */
+  .skeleton {
+    position: relative;
+    display: block;
+    overflow: hidden;
+    border-radius: 8px;
+    background: rgba(6, 21, 42, 0.07);
+  }
+  .skeleton::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .skeleton::after {
+      animation: shimmer 1.4s linear infinite;
+    }
+  }
 }
 
 @page {
@@ -25,7 +68,7 @@
   html,
   body {
     background: #ffffff !important;
-    color: #0f172a !important;
+    color: #06152a !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }

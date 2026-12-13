@@ -1,4 +1,5 @@
 import React from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { ToastItem } from '../../types/pos';
@@ -8,74 +9,51 @@ export interface FeedbackToastProps {
   onDismiss: (id: string) => void;
 }
 
-export function FeedbackToast({ toasts, onDismiss }: FeedbackToastProps): JSX.Element | null {
-  if (toasts.length === 0) return null;
+const ICON = {
+  success: { Icon: CheckCircle2, className: 'text-success' },
+  error: { Icon: AlertCircle, className: 'text-danger' },
+  info: { Icon: Info, className: 'text-brand-600' },
+} as const;
 
+/** Permukaan putih yang sama untuk semua jenis; warna hanya di ikon agar toast tidak bersaing dengan konten. */
+export function FeedbackToast({ toasts, onDismiss }: FeedbackToastProps): JSX.Element {
   return (
     <div
       aria-live="polite"
-      aria-atomic="true"
-      className="no-print fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-[calc(100vw-2rem)]"
+      aria-atomic="false"
+      className="no-print pointer-events-none fixed right-4 top-4 z-[60] flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2"
     >
-      {toasts.map((toast) => {
-        const isSuccess = toast.type === 'success';
-        const isError = toast.type === 'error';
-
-        return (
-          <div
-            key={toast.id}
-            role="status"
-            className={cn(
-              'rounded-xl border shadow-lg px-4 py-3 flex items-start gap-3 bg-white',
-              isSuccess && 'border-green-200 bg-green-50/95',
-              isError && 'border-rose-200 bg-rose-50/95',
-              !isSuccess && !isError && 'border-sky-200 bg-sky-50/95'
-            )}
-          >
-            {isSuccess ? (
-              <CheckCircle2 className="w-5 h-5 text-green-700 shrink-0 mt-0.5" />
-            ) : isError ? (
-              <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
-            ) : (
-              <Info className="w-5 h-5 text-sky-700 shrink-0 mt-0.5" />
-            )}
-
-            <div className="flex-1 min-w-0">
-              <p
-                className={cn(
-                  'text-sm font-semibold leading-5',
-                  isSuccess && 'text-green-900',
-                  isError && 'text-rose-900',
-                  !isSuccess && !isError && 'text-sky-900'
-                )}
-              >
-                {toast.title}
-              </p>
-              {toast.description && (
-                <p
-                  className={cn(
-                    'text-xs mt-0.5 leading-[18px]',
-                    isSuccess && 'text-green-700',
-                    isError && 'text-rose-700',
-                    !isSuccess && !isError && 'text-sky-700'
-                  )}
-                >
-                  {toast.description}
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => onDismiss(toast.id)}
-              aria-label="Tutup notifikasi"
-              className="text-slate-400 hover:text-slate-700 p-0.5 rounded"
+      <AnimatePresence initial={false}>
+        {toasts.map((toast) => {
+          const { Icon, className } = ICON[toast.type] ?? ICON.info;
+          return (
+            <motion.div
+              key={toast.id}
+              role={toast.type === 'error' ? 'alert' : 'status'}
+              layout
+              initial={{ opacity: 0, y: -8, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1, transition: { type: 'spring', duration: 0.3, bounce: 0 } }}
+              exit={{ opacity: 0, scale: 0.98, transition: { duration: 0.15, ease: 'easeOut' } }}
+              style={{ transformOrigin: 'top right' }}
+              className="pointer-events-auto flex items-start gap-3 rounded-surface border border-transparent bg-white px-4 py-3.5 shadow-overlay"
             >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        );
-      })}
+              <Icon aria-hidden="true" className={cn('mt-0.5 size-5 shrink-0', className)} />
+              <div className="min-w-0 flex-1">
+                <p className="text-ui font-bold text-ink">{toast.title}</p>
+                {toast.description && <p className="mt-0.5 text-ui text-ink-3">{toast.description}</p>}
+              </div>
+              <button
+                type="button"
+                onClick={() => onDismiss(toast.id)}
+                aria-label="Tutup notifikasi"
+                className="-mr-1.5 -mt-1 flex size-8 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 ease-out hover:bg-canvas hover:text-ink [&_svg]:size-4"
+              >
+                <X />
+              </button>
+            </motion.div>
+          );
+        })}
+      </AnimatePresence>
     </div>
   );
 }

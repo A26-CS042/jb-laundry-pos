@@ -37,8 +37,6 @@ export interface OrderSummaryPaymentProps {
   roundingRule: RoundingRule;
   estimateDateLabel: string;
   estimateTimeLabel: string;
-  estimateWindowRange: string;
-  orderCount: number | null;
   paymentMethod: PaymentMethod;
   cashInputText: string;
   cashReceived: number;
@@ -69,8 +67,6 @@ export function OrderSummaryPayment({
   roundingRule,
   estimateDateLabel,
   estimateTimeLabel,
-  estimateWindowRange,
-  orderCount,
   paymentMethod,
   cashInputText,
   cashReceived,
@@ -103,11 +99,6 @@ export function OrderSummaryPayment({
     roundingRule.mode === 'FLOOR'
       ? 'Pembulatan tunai ke bawah (ribuan)'
       : 'Pembulatan tunai (ribuan terdekat)';
-
-  const queueNote =
-    orderCount !== null
-      ? `Perkiraan ${estimateWindowRange}, dihitung dari paket ${packageLabel} dan antrean ${orderCount} nota hari ini.`
-      : `Perkiraan ${estimateWindowRange}, dihitung dari paket ${packageLabel} outlet hari ini.`;
 
   const totalPriceFormatted = formatRupiah(pricing.totalPrice);
 
@@ -305,7 +296,9 @@ export function OrderSummaryPayment({
             </div>
           </div>
 
-          <p className="text-xs text-slate-500 leading-[18px]">{queueNote}</p>
+          <p className="text-xs text-slate-500 leading-[18px]">
+            Estimasi berdasarkan durasi standar paket {packageLabel} dan bersifat perkiraan, waktu selesai aktual dapat berubah menyesuaikan antrean di outlet.
+          </p>
         </div>
       </section>
 

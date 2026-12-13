@@ -380,6 +380,7 @@ export async function createTransaction(
 export interface BackendPublicReceipt {
   id: string;
   order_code: string;
+  tracking_code?: string | null;
   business_name: string;
   customer_name: string;
   customer_phone_masked: string;
@@ -417,8 +418,9 @@ export interface BackendPublicReceipt {
 }
 
 export interface BackendPublicOrderTrack {
-  matched_by: 'ORDER_CODE' | 'ORDER_ID';
+  matched_by: 'TRACKING_CODE' | 'ORDER_CODE' | 'ORDER_ID';
   order_code: string;
+  tracking_code?: string | null;
   order_status: BackendOrderStatus | string;
   order_source: 'WALK_IN' | 'WHATSAPP';
   status_reason?: string | null;
@@ -904,6 +906,7 @@ export async function fetchCashReport(from: string, to: string): Promise<CashRep
 
 export interface ChatOrderLookupItem {
   order_code: string;
+  tracking_code?: string | null;
   order_status: BackendOrderStatus | string;
   payment_status: 'PAID' | 'UNPAID' | string;
   created_at: string;
@@ -918,7 +921,7 @@ export type ChatServerActionResult =
   | {
       type: 'LOOKUP_ORDER';
       found: boolean;
-      matched_by: 'ORDER_ID' | 'ORDER_CODE' | null;
+      matched_by: 'TRACKING_CODE' | 'ORDER_ID' | 'ORDER_CODE' | null;
       reason:
         | 'ORDER_REFERENCE_REQUIRED'
         | 'INVALID_ORDER_REFERENCE'

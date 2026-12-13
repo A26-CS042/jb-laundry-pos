@@ -1,37 +1,33 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
+import { motion } from 'motion/react';
 import {
   AlertCircle,
-  ArrowUpDown,
-  Calendar,
-  Check,
   ChevronLeft,
   ChevronRight,
-  Eye,
-  Loader2,
+  ExternalLink,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   ShieldAlert,
-  Store,
-  Truck,
-  X,
   XCircle,
 } from 'lucide-react';
 import { AppShell } from '../components/pos/AppShell';
-import { Badge, BadgeVariant } from '../components/ui/badge';
+import { BadgeVariant } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { Checkbox } from '../components/ui/checkbox';
+import { Drawer } from '../components/ui/drawer';
 import { Input } from '../components/ui/input';
+import { RowMenu } from '../components/ui/row-menu';
+import { Segmented } from '../components/ui/segmented';
+import { Skeleton, SkeletonRegion } from '../components/ui/skeleton';
+import { PaymentLabel, StatusDot } from '../components/ui/status';
 import { cn } from '../lib/utils';
 import { mapBackendOrderToRecord, useApp } from '../context/AppContext';
 import { ApiErrorShape } from '../lib/axios';
-import {
-  BackendOrderStatus,
-  FetchOrdersParams,
-  OrderRecord,
-  PaymentMethod,
-} from '../types/pos';
+import { BackendOrderStatus, FetchOrdersParams, OrderRecord, PaymentMethod } from '../types/pos';
 import {
   createTransaction,
   fetchOrderDetail,
@@ -39,6 +35,31 @@ import {
   updateOrderStatusApi,
 } from '../services/posApi';
 import { formatRupiah, getPaymentMethodLabel, toWhatsAppLink } from '../utils/format';
+import { backendStatusMeta } from '../utils/orderStatus';
+
+const STATUS_TABS = [
+  { key: 'ALL', label: 'Semua' },
+  { key: 'RECEIVED', label: 'Diterima' },
+  { key: 'PROCESSING', label: 'Sedang Dicuci' },
+  { key: 'READY', label: 'Siap Diambil / Diantar' },
+  { key: 'COMPLETED', label: 'Selesai' },
+  { key: 'CANCELLED', label: 'Dibatalkan' },
+] as const;
+
+const PAYMENT_OPTIONS = [
+  { value: 'ALL', label: 'Semua' },
+  { value: 'PAID', label: 'Lunas' },
+  { value: 'UNPAID', label: 'Belum lunas' },
+] as const;
+
+const METHOD_OPTIONS = [
+  { value: 'CASH', label: 'Tunai' },
+  { value: 'QRIS', label: 'QRIS' },
+  { value: 'BCA_TRANSFER', label: 'Transfer BCA' },
+] as const;
+
+const SELECT_CLASS =
+  'h-10 w-full min-w-0 rounded-full sm:w-auto border border-field bg-white pl-3.5 pr-8 text-[13px] font-semibold text-ink-2 transition-[border-color] duration-150 ease-out hover:border-ink-3 focus-visible:border-brand-600';
 
 type StatusTab = 'ALL' | BackendOrderStatus;
 type PaymentFilter = 'ALL' | 'PAID' | 'UNPAID';
@@ -113,6 +134,13 @@ function getStatusBadgeForOrder(order: OrderRecord): { label: string; variant: B
     label: getStatusLabelForOrder(order, status),
     variant: BACKEND_STATUS_META[status].variant,
   };
+}
+
+function isUndoTransition(current: BackendOrderStatus, next: BackendOrderStatus): boolean {
+  return (
+    (current === 'PROCESSING' && next === 'RECEIVED') ||
+    (current === 'READY' && next === 'PROCESSING')
+  );
 }
 
 export function OrdersPage(): JSX.Element {
@@ -263,21 +291,22 @@ export function OrdersPage(): JSX.Element {
     isPaidNow: boolean
   ): string => {
     const receiptLink = `${window.location.origin}/nota/${order.id}`;
+    const trackingPart = order.trackingCode ? ` (Kode Lacak: ${order.trackingCode})` : '';
     const paymentText = isPaidNow ? 'Lunas' : `Belum Lunas (${formatRupiah(order.amountDue ?? order.totalPrice)})`;
     if (targetStatus === 'READY') {
-      return `Halo Kak ${order.customerName}, cucian Anda dengan nota #${order.orderCode} sudah ${
+      return `Halo Kak ${order.customerName}, cucian Anda dengan nota #${order.orderCode}${trackingPart} sudah ${
         order.orderSource === 'WHATSAPP' ? 'siap diantar' : 'siap diambil di JB Laundry'
       }. Total tagihan: ${formatRupiah(order.totalPrice)} (${paymentText}).\nNota digital: ${receiptLink}`;
     }
     if (targetStatus === 'COMPLETED') {
-      return `Halo Kak ${order.customerName}, pesanan #${order.orderCode} telah selesai (${paymentText}). Terima kasih sudah menggunakan JB Laundry!\nNota digital: ${receiptLink}`;
+      return `Halo Kak ${order.customerName}, pesanan #${order.orderCode}${trackingPart} telah selesai (${paymentText}). Terima kasih sudah menggunakan JB Laundry!\nNota digital: ${receiptLink}`;
     }
     if (targetStatus === 'CANCELLED') {
-      return `Halo Kak ${order.customerName}, pesanan #${order.orderCode} telah dibatalkan${
+      return `Halo Kak ${order.customerName}, pesanan #${order.orderCode}${trackingPart} telah dibatalkan${
         statusReason.trim() ? ` (${statusReason.trim()})` : ''
       }. Hubungi kami bila ada pertanyaan.`;
     }
-    return `Halo Kak ${order.customerName}, status cucian #${order.orderCode} saat ini: ${
+    return `Halo Kak ${order.customerName}, status cucian #${order.orderCode}${trackingPart} saat ini: ${
       getStatusLabelForOrder(order, targetStatus)
     }. Total: ${formatRupiah(order.totalPrice)} (${paymentText}).\nNota digital: ${receiptLink}`;
   };
@@ -418,788 +447,592 @@ export function OrdersPage(): JSX.Element {
     editingOrder?.amountDue ?? Math.max(0, (editingOrder?.totalPrice ?? 0) - editingAmountPaid);
   const canCancelEditing = editingAmountPaid <= 0;
 
+  const resetFilters = (): void => {
+    setSearchInput('');
+    setPaymentFilter('ALL');
+    setSourceFilter('ALL');
+    setStatusTab('ALL');
+    setDatePreset('ALL');
+    setPage(1);
+  };
+
+  const rowMenuItems = (order: OrderRecord) => [
+    { label: 'Kirim status ke WhatsApp', icon: <Send aria-hidden="true" />, href: buildQuickWaUrl(order), external: true },
+    { label: 'Lihat nota digital', icon: <ExternalLink aria-hidden="true" />, href: `/nota/${order.id}` },
+  ];
+
+  const sourceLabel = (order: OrderRecord): string => (order.orderSource === 'WHATSAPP' ? 'Antar-jemput' : 'Walk-in');
+
+  const statusOf = (order: OrderRecord) => backendStatusMeta(getBackendStatus(order), order.orderSource);
+
+  const actionLabel = (order: OrderRecord): string => {
+    const isFinal = ORDER_STATUS_TRANSITIONS[getBackendStatus(order)].length === 0;
+    return isFinal && order.paymentStatus === 'PAID' ? 'Detail' : 'Ubah status';
+  };
+
+  const listSkeleton = (
+    <SkeletonRegion label="Memuat daftar pesanan" className="divide-y divide-ink/[0.06]">
+      {[0, 1, 2, 3, 4].map((row) => (
+        <div key={row} className="flex items-center gap-6 px-5 py-5 sm:px-6">
+          <Skeleton className="h-4 w-32" />
+          <Skeleton className="h-4 flex-1" />
+          <Skeleton className="hidden h-4 w-24 md:block" />
+          <Skeleton className="h-9 w-28 rounded-full" />
+        </div>
+      ))}
+    </SkeletonRegion>
+  );
+
+  const emptyState = (
+    <div className="px-6 py-14 text-center">
+      <p className="text-section font-bold text-ink">Tidak ada pesanan yang cocok</p>
+      <p className="mx-auto mt-1 max-w-[44ch] text-ui text-ink-3">Coba kata kunci lain, atau tampilkan semua status dan tanggal.</p>
+      <Button variant="secondary" onClick={resetFilters} className="mt-5">
+        <RotateCcw aria-hidden="true" />
+        Reset filter
+      </Button>
+    </div>
+  );
+
+  const statusChoices = editingOrder ? ALL_ORDER_STATUSES : [];
+
   return (
     <AppShell
       pageTitle="Daftar Pesanan"
-      pageSubtitle={`${totalItems} pesanan sesuai filter aktif · sinkron real-time dengan backend`}
+      pageSubtitle={`${totalItems} pesanan sesuai filter`}
       headerRight={
-        <div className="flex items-center gap-2">
-          <Button
-            variant="secondary"
-            size="md"
-            disabled={isLoading}
-            onClick={() => void loadOrders()}
-          >
-            <RefreshCw className={cn('w-4 h-4 text-slate-600', isLoading && 'animate-spin')} />
-            <span>Segarkan</span>
+        <>
+          <Button variant="secondary" disabled={isLoading} onClick={() => void loadOrders()}>
+            <RefreshCw aria-hidden="true" className={cn(isLoading && 'motion-safe:animate-spin')} />
+            Segarkan
           </Button>
           <Link
             to="/kasir"
-            className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg bg-brand-600 text-white hover:bg-brand-800 font-semibold text-[15px] transition-all active:scale-[0.98]"
+            className="inline-flex h-11 items-center gap-2 rounded-full bg-brand-600 px-5 text-[15px] font-semibold text-white transition-[transform,background-color] duration-150 ease-out hover:bg-brand-700 active:scale-[0.98] [&_svg]:size-[18px]"
           >
-            <Plus className="w-4 h-4" />
-            <span>Transaksi Baru</span>
+            <Plus aria-hidden="true" />
+            Transaksi baru
           </Link>
-        </div>
+        </>
       }
       mobileHeaderRight={
         <Link
           to="/kasir"
-          aria-label="Transaksi Baru"
-          className="w-9 h-9 rounded-lg bg-brand-600 text-white flex items-center justify-center"
+          aria-label="Transaksi baru"
+          className="flex size-10 shrink-0 items-center justify-center rounded-full bg-brand-600 text-white [&_svg]:size-5"
         >
-          <Plus className="w-4 h-4" />
+          <Plus />
         </Link>
       }
     >
-      <div className="flex flex-col gap-4">
-        {/* Filter Bar Baris 1: Pencarian, Pembayaran, Sumber */}
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          <div className="flex-1 max-w-md">
+      <div className="flex flex-col gap-5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="w-full lg:w-[280px]">
+            <label htmlFor="orders-search" className="sr-only">
+              Cari pesanan
+            </label>
             <Input
+              id="orders-search"
+              type="search"
               value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Cari #JBL-..., nama pelanggan, atau nomor HP (08.../62...)"
-              leadingIcon={<Search className="w-4 h-4" />}
+              onChange={(event) => setSearchInput(event.target.value)}
+              placeholder="Kode lacak, no. nota, nama, atau nomor HP"
+              leadingIcon={<Search />}
             />
           </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-xs font-medium text-slate-500">Bayar:</span>
-            {(
-              [
-                { key: 'ALL', label: 'Semua' },
-                { key: 'PAID', label: 'Lunas' },
-                { key: 'UNPAID', label: 'Belum Lunas' },
-              ] as const
-            ).map((opt) => (
-              <button
-                key={opt.key}
-                type="button"
-                onClick={() => {
-                  setPaymentFilter(opt.key);
-                  setPage(1);
-                }}
-                className={cn(
-                  'h-9 px-3 rounded-full border text-[13px] font-semibold transition-all',
-                  paymentFilter === opt.key
-                    ? 'bg-brand-600 border-brand-600 text-white'
-                    : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-
+          <div className="flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+            <Segmented
+              value={paymentFilter}
+              onChange={(value) => {
+                setPaymentFilter(value);
+                setPage(1);
+              }}
+              options={PAYMENT_OPTIONS}
+              ariaLabel="Filter pembayaran"
+              layoutId="orders-payment-indicator"
+              size="sm"
+            />
+            <div className="grid grid-cols-2 gap-2.5 sm:flex">
             <select
               value={sourceFilter}
-              onChange={(e) => {
-                setSourceFilter(e.target.value as SourceFilter);
+              onChange={(event) => {
+                setSourceFilter(event.target.value as SourceFilter);
                 setPage(1);
               }}
               aria-label="Filter sumber pesanan"
-              className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:border-brand-600"
+              className={SELECT_CLASS}
             >
               <option value="ALL">Semua sumber</option>
               <option value="WALK_IN">Walk-in</option>
-              <option value="WHATSAPP">WhatsApp / Antar-Jemput</option>
+              <option value="WHATSAPP">Antar-jemput (WA)</option>
             </select>
-
-            <div className="inline-flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <select
-                value={datePreset}
-                onChange={(e) => {
-                  setDatePreset(e.target.value as DatePreset);
-                  setPage(1);
-                }}
-                aria-label="Filter rentang tanggal pesanan"
-                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:border-brand-600"
-              >
-                <option value="ALL">Semua tanggal</option>
-                <option value="TODAY">Hari ini (WIB)</option>
-                <option value="7D">7 hari terakhir</option>
-                <option value="30D">30 hari terakhir</option>
-                <option value="CUSTOM">Tanggal kustom</option>
-              </select>
-            </div>
-
-            <div className="inline-flex items-center gap-1.5">
-              <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              <select
-                value={sortKey}
-                onChange={(e) => {
-                  setSortKey(e.target.value as SortKey);
-                  setPage(1);
-                }}
-                aria-label="Urutkan pesanan"
-                className="h-9 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-700 focus:outline-none focus:border-brand-600"
-              >
-                <option value="created_desc">Terbaru masuk</option>
-                <option value="created_asc">Terlama masuk</option>
-                <option value="estimate_asc">Estimasi selesai terdekat</option>
-                <option value="total_desc">Total tagihan terbesar</option>
-              </select>
+            <select
+              value={datePreset}
+              onChange={(event) => {
+                setDatePreset(event.target.value as DatePreset);
+                setPage(1);
+              }}
+              aria-label="Rentang tanggal"
+              className={SELECT_CLASS}
+            >
+              <option value="ALL">Semua tanggal</option>
+              <option value="TODAY">Hari ini</option>
+              <option value="7D">7 hari terakhir</option>
+              <option value="30D">30 hari terakhir</option>
+              <option value="CUSTOM">Pilih tanggal…</option>
+            </select>
+            <select
+              value={sortKey}
+              onChange={(event) => {
+                setSortKey(event.target.value as SortKey);
+                setPage(1);
+              }}
+              aria-label="Urutkan pesanan"
+              className={cn(SELECT_CLASS, 'col-span-2')}
+            >
+              <option value="created_desc">Terbaru masuk</option>
+              <option value="created_asc">Terlama masuk</option>
+              <option value="estimate_asc">Estimasi terdekat</option>
+              <option value="total_desc">Tagihan terbesar</option>
+            </select>
             </div>
           </div>
         </div>
 
-        {/* Picker Tanggal Kustom (WIB) */}
         {datePreset === 'CUSTOM' && (
-          <div className="bg-white border border-brand-200 rounded-xl p-3.5 flex flex-wrap items-end gap-3">
-            <div className="flex flex-col gap-1">
-              <label htmlFor="orders-from" className="text-xs font-semibold text-slate-600">
-                Dari tanggal (WIB)
-              </label>
-              <input
-                id="orders-from"
-                type="date"
-                value={customFrom}
-                max={customTo || undefined}
-                onChange={(e) => {
-                  setCustomFrom(e.target.value);
-                  setPage(1);
-                }}
-                className="h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
-              />
-            </div>
-            <div className="flex flex-col gap-1">
-              <label htmlFor="orders-to" className="text-xs font-semibold text-slate-600">
-                Sampai tanggal (WIB)
-              </label>
-              <input
-                id="orders-to"
-                type="date"
-                value={customTo}
-                min={customFrom || undefined}
-                onChange={(e) => {
-                  setCustomTo(e.target.value);
-                  setPage(1);
-                }}
-                className="h-9 rounded-lg border border-slate-300 px-2.5 text-xs text-slate-900"
-              />
-            </div>
+          <div className="flex flex-wrap items-end gap-4">
+            {[
+              { id: 'orders-from', label: 'Dari tanggal', value: customFrom, set: setCustomFrom, min: '', max: customTo },
+              { id: 'orders-to', label: 'Sampai tanggal', value: customTo, set: setCustomTo, min: customFrom, max: '' },
+            ].map((field) => (
+              <div key={field.id} className="flex flex-col gap-1.5">
+                <label htmlFor={field.id} className="text-[13px] font-semibold text-ink-2">
+                  {field.label}
+                </label>
+                <input
+                  id={field.id}
+                  type="date"
+                  value={field.value}
+                  min={field.min || undefined}
+                  max={field.max || undefined}
+                  onChange={(event) => {
+                    field.set(event.target.value);
+                    setPage(1);
+                  }}
+                  className="h-11 rounded-inset border border-field bg-white px-3 text-base text-ink sm:text-ui"
+                />
+              </div>
+            ))}
             {customFrom > customTo && (
-              <p className="text-xs font-medium text-rose-600">
-                Tanggal mulai tidak boleh melebihi tanggal selesai.
+              <p role="alert" className="pb-3 text-ui font-semibold text-danger">
+                Tanggal mulai tidak boleh melewati tanggal selesai.
               </p>
             )}
           </div>
         )}
 
-        {/* Error Banner (mis. 503 / jaringan offline) */}
         {listError && (
-          <div
-            role="alert"
-            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          >
-            <div className="flex items-start gap-2.5">
-              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-              <div className="text-sm">
-                <p className="font-semibold text-rose-900">Gagal memuat daftar pesanan</p>
-                <p className="text-xs text-rose-700 mt-0.5">{listError.message}</p>
+          <div role="alert" className="flex flex-col gap-3 rounded-inset bg-danger-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5 text-danger">
+              <AlertCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+              <div>
+                <p className="text-ui font-bold">Daftar pesanan gagal dimuat</p>
+                <p className="mt-0.5 text-ui">{listError.message}</p>
               </div>
             </div>
             <Button variant="danger" size="sm" onClick={() => void loadOrders()}>
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Coba Lagi</span>
+              <RefreshCw aria-hidden="true" />
+              Coba lagi
             </Button>
           </div>
         )}
 
-        {/* Kartu Tabel Pesanan */}
-        <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          {/* Underline Status Tabs selaras OrderStatus Backend */}
-          <div className="px-4 sm:px-5 border-b border-slate-200 flex items-center gap-5 overflow-x-auto">
-            {(
-              [
-                { key: 'ALL', label: 'Semua' },
-                { key: 'RECEIVED', label: 'Diterima' },
-                { key: 'PROCESSING', label: 'Sedang Dicuci' },
-                { key: 'READY', label: 'Siap Diambil / Diantar' },
-                { key: 'COMPLETED', label: 'Selesai' },
-                { key: 'CANCELLED', label: 'Dibatalkan' },
-              ] as const
-            ).map((tab) => {
-              const active = statusTab === tab.key;
-              return (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => {
-                    setStatusTab(tab.key);
-                    setPage(1);
-                  }}
-                  className={cn(
-                    'py-3.5 border-b-2 inline-flex items-center gap-2 text-sm whitespace-nowrap transition-colors',
-                    active
-                      ? 'border-brand-600 text-brand-600 font-semibold'
-                      : 'border-transparent text-slate-600 font-medium hover:text-slate-900'
-                  )}
-                >
-                  <span>{tab.label}</span>
-                  {active && (
-                    <span className="px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums bg-brand-100 text-brand-800">
-                      {totalItems}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+        <div className="rounded-surface border border-transparent bg-white shadow-ring">
+          <nav aria-label="Status pesanan" className="overflow-x-auto overscroll-x-contain px-5 [scrollbar-width:none] sm:px-6 [&::-webkit-scrollbar]:hidden">
+            <ul className="flex gap-6 border-b border-ink/[0.08]">
+              {STATUS_TABS.map((tab) => {
+                const active = statusTab === tab.key;
+                return (
+                  <li key={tab.key}>
+                    <button
+                      type="button"
+                      aria-current={active ? 'true' : undefined}
+                      onClick={() => {
+                        setStatusTab(tab.key);
+                        setPage(1);
+                      }}
+                      className={cn(
+                        'relative inline-flex h-12 items-center gap-2 whitespace-nowrap text-ui transition-colors duration-150 ease-out',
+                        active ? 'font-bold text-ink' : 'font-semibold text-ink-3 hover:text-ink-2'
+                      )}
+                    >
+                      {tab.label}
+                      {active && <span className="tabular-nums text-ink-3">{totalItems}</span>}
+                      {active && (
+                        <motion.span
+                          layoutId="orders-status-tab-indicator"
+                          aria-hidden="true"
+                          className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-brand-600"
+                          transition={{ type: 'spring', duration: 0.4, bounce: 0 }}
+                        />
+                      )}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </nav>
 
-          {/* Tabel Desktop */}
-          <div className="hidden md:block overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-5">No. Nota · Estimasi</th>
-                  <th className="py-3 px-4">Pelanggan</th>
-                  <th className="py-3 px-4">Layanan</th>
-                  <th className="py-3 px-4">Status cucian · Bayar</th>
-                  <th className="py-3 px-4 text-right">Total</th>
-                  <th className="py-3 px-5 text-right">Aksi cepat</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-sm">
-                {isLoading ? (
-                  <tr>
-                    <td colSpan={6} className="py-12 text-center text-slate-500">
-                      <span className="inline-flex items-center gap-2">
-                        <Loader2 className="w-4 h-4 animate-spin text-brand-600" />
-                        <span>Memuat data pesanan dari server...</span>
-                      </span>
-                    </td>
+          {isLoading ? (
+            listSkeleton
+          ) : items.length === 0 ? (
+            emptyState
+          ) : (
+            <>
+              <table className="hidden w-full border-collapse text-left md:table">
+                <thead>
+                  <tr className="text-caption font-semibold text-ink-3">
+                    <th scope="col" className="px-6 pb-3 pt-4 font-semibold">
+                      Nota · estimasi
+                    </th>
+                    <th scope="col" className="px-3 pb-3 pt-4 font-semibold">
+                      Pelanggan
+                    </th>
+                    <th scope="col" className="hidden px-3 pb-3 pt-4 font-semibold lg:table-cell">
+                      Layanan
+                    </th>
+                    <th scope="col" className="px-3 pb-3 pt-4 font-semibold">
+                      Status
+                    </th>
+                    <th scope="col" className="px-3 pb-3 pt-4 text-right font-semibold">
+                      Total
+                    </th>
+                    <th scope="col" className="px-6 pb-3 pt-4">
+                      <span className="sr-only">Aksi</span>
+                    </th>
                   </tr>
-                ) : items.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
-                      Tidak ada pesanan yang cocok dengan filter saat ini.
-                    </td>
-                  </tr>
-                ) : (
-                  items.map((order) => {
-                    const statusBadge = getStatusBadgeForOrder(order);
-                    const backendStatus = getBackendStatus(order);
-                    const isFinal = ORDER_STATUS_TRANSITIONS[backendStatus].length === 0;
+                </thead>
+                <tbody className="text-ui">
+                  {items.map((order) => {
+                    const meta = statusOf(order);
+                    const cancelled = getBackendStatus(order) === 'CANCELLED';
                     return (
-                      <tr
-                        key={order.id}
-                        className={cn(
-                          'hover:bg-slate-50/70 transition-colors',
-                          backendStatus === 'CANCELLED' && 'opacity-75 bg-slate-50/40'
-                        )}
-                      >
-                        <td className="py-3.5 px-5 align-top">
-                          <p className="font-semibold text-slate-900 tabular-nums">
+                      <tr key={order.id} className="border-t border-ink/[0.06] align-top">
+                        <td className="px-6 py-4">
+                          <p className={cn('font-bold tabular-nums', cancelled ? 'text-ink-3 line-through' : 'text-ink')}>
                             #{order.orderCode}
                           </p>
-                          <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">
-                            <span className="text-xs text-slate-500">
-                              {order.estimateShortLabel}
-                            </span>
-                            {order.estimateSource && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-semibold">
-                                {order.estimateSource}
-                              </span>
-                            )}
-                          </div>
+                          {order.trackingCode && (
+                            <p className="mt-0.5 font-mono text-caption font-semibold text-brand-700">
+                              Kode Lacak: {order.trackingCode}
+                            </p>
+                          )}
+                          <p className="mt-0.5 text-caption tabular-nums text-ink-3">{order.estimateShortLabel}</p>
                         </td>
-
-                        <td className="py-3.5 px-4 align-top">
-                          <p className="font-semibold text-slate-900">{order.customerName}</p>
-                          <p className="text-xs text-slate-500 tabular-nums">{order.customerPhone}</p>
-                          <p
-                            className={cn(
-                              'inline-flex items-center gap-1 text-xs mt-0.5',
-                              order.orderSource === 'WHATSAPP'
-                                ? 'text-sky-700 font-medium'
-                                : 'text-slate-500'
-                            )}
-                          >
-                            {order.orderSource === 'WHATSAPP' ? (
-                              <>
-                                <Truck className="w-3.5 h-3.5" />
-                                <span>WhatsApp</span>
-                              </>
-                            ) : (
-                              <>
-                                <Store className="w-3.5 h-3.5" />
-                                <span>Walk-in</span>
-                              </>
-                            )}
+                        <td className="px-3 py-4">
+                          <p className="font-semibold text-ink">{order.customerName}</p>
+                          <p className="mt-0.5 text-caption tabular-nums text-ink-3">
+                            {order.customerPhone} · {sourceLabel(order)}
                           </p>
                         </td>
-
-                        <td className="py-3.5 px-4 align-top text-slate-600 max-w-[220px]">
-                          <p>{order.serviceSummary}</p>
-                          {order.statusReason && (
-                            <p className="text-[11px] text-slate-500 mt-1 italic">
-                              Alasan: {order.statusReason}
-                            </p>
-                          )}
+                        <td className="hidden max-w-[240px] px-3 py-4 text-ink-2 lg:table-cell">
+                          {order.serviceSummary}
+                          {order.statusReason && <p className="mt-1 text-caption text-ink-3">Alasan: {order.statusReason}</p>}
                         </td>
-
-                        <td className="py-3.5 px-4 align-top">
-                          <div className="flex flex-col items-start gap-1">
-                            <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
-                            <Badge variant={order.paymentStatus === 'PAID' ? 'success' : 'warning'}>
-                              {order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas'}
-                            </Badge>
-                          </div>
+                        <td className="px-3 py-4">
+                          <StatusDot tone={meta.tone}>{meta.label}</StatusDot>
+                          <PaymentLabel status={order.paymentStatus} className="mt-1 block pl-4 text-caption" />
                         </td>
-
-                        <td className="py-3.5 px-4 align-top text-right tabular-nums whitespace-nowrap">
-                          <p className="font-bold text-slate-900">{formatRupiah(order.totalPrice)}</p>
+                        <td className="whitespace-nowrap px-3 py-4 text-right tabular-nums">
+                          <p className="font-bold text-ink">{formatRupiah(order.totalPrice)}</p>
                           {order.paymentStatus === 'UNPAID' && (order.amountPaid ?? 0) > 0 && (
-                            <p className="text-[11px] text-amber-700 mt-0.5">
-                              Sisa {formatRupiah(order.amountDue ?? 0)}
-                            </p>
+                            <p className="mt-0.5 text-caption font-semibold text-warning">Sisa {formatRupiah(order.amountDue ?? 0)}</p>
                           )}
                         </td>
-
-                        <td className="py-3.5 px-5 align-top">
-                          <div className="flex items-center justify-end gap-2">
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              onClick={() => openStatusModal(order)}
-                            >
-                              <RefreshCw className="w-3.5 h-3.5 text-slate-600" />
-                              <span>{isFinal && order.paymentStatus === 'PAID' ? 'Detail' : 'Ubah Status'}</span>
+                        <td className="px-6 py-3">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button variant="secondary" size="sm" onClick={() => openStatusModal(order)}>
+                              {actionLabel(order)}
                             </Button>
-
-                            <a
-                              href={buildQuickWaUrl(order)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg border border-green-600 bg-white text-green-700 hover:bg-green-50 text-[13px] font-semibold transition-all"
-                            >
-                              <Send className="w-3.5 h-3.5" />
-                              <span>Kirim WA</span>
-                            </a>
-
-                            <Link
-                              to={`/nota/${order.id}`}
-                              className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-lg border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 text-[13px] font-semibold transition-all"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-slate-500" />
-                              <span>Lihat Nota</span>
-                            </Link>
+                            <RowMenu label={`Aksi lain untuk #${order.orderCode}`} items={rowMenuItems(order)} />
                           </div>
                         </td>
                       </tr>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                  })}
+                </tbody>
+              </table>
 
-          {/* List Mobile */}
-          <div className="md:hidden divide-y divide-slate-200">
-            {isLoading ? (
-              <div className="p-8 text-center text-sm text-slate-500">
-                Memuat data pesanan...
-              </div>
-            ) : items.length === 0 ? (
-              <div className="p-8 text-center text-sm text-slate-500">
-                Tidak ada pesanan yang cocok dengan filter saat ini.
-              </div>
-            ) : (
-              items.map((order) => {
-                const statusBadge = getStatusBadgeForOrder(order);
-                return (
-                  <div key={order.id} className="p-4 flex flex-col gap-3">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-bold text-slate-900 tabular-nums">
-                          #{order.orderCode}
-                        </p>
-                        <p className="text-sm font-semibold text-slate-800 mt-0.5">
-                          {order.customerName}
-                        </p>
-                        <p className="text-xs text-slate-500">{order.serviceSummary}</p>
-                        {order.statusReason && (
-                          <p className="text-[11px] text-slate-500 mt-0.5 italic">
-                            Alasan: {order.statusReason}
+              <ul className="divide-y divide-ink/[0.06] md:hidden">
+                {items.map((order) => {
+                  const meta = statusOf(order);
+                  return (
+                    <li key={order.id} className="px-5 py-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-caption font-semibold tabular-nums text-ink-3">
+                            #{order.orderCode}
+                            {order.trackingCode && (
+                              <span className="ml-2 font-mono font-bold text-brand-700">
+                                · {order.trackingCode}
+                              </span>
+                            )}
                           </p>
-                        )}
+                          <p className="mt-0.5 font-bold text-ink">{order.customerName}</p>
+                          <p className="mt-0.5 text-ui text-ink-2">{order.serviceSummary}</p>
+                        </div>
+                        <p className="shrink-0 text-section font-bold tabular-nums text-ink">{formatRupiah(order.totalPrice)}</p>
                       </div>
-                      <div className="text-right">
-                        <p className="text-base font-bold text-slate-900 tabular-nums">
-                          {formatRupiah(order.totalPrice)}
-                        </p>
-                        <div className="flex items-center justify-end gap-1 mt-1 flex-wrap">
-                          <Badge variant={statusBadge.variant}>{statusBadge.label}</Badge>
-                          <Badge variant={order.paymentStatus === 'PAID' ? 'success' : 'warning'}>
-                            {order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum'}
-                          </Badge>
+                      <div className="mt-3 flex items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <StatusDot tone={meta.tone}>{meta.label}</StatusDot>
+                          <PaymentLabel status={order.paymentStatus} className="text-caption" />
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button variant="secondary" size="sm" onClick={() => openStatusModal(order)}>
+                            {actionLabel(order)}
+                          </Button>
+                          <RowMenu label={`Aksi lain untuk #${order.orderCode}`} items={rowMenuItems(order)} />
                         </div>
                       </div>
-                    </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            </>
+          )}
 
-                    <div className="grid grid-cols-3 gap-2">
-                      <Button variant="secondary" size="sm" onClick={() => openStatusModal(order)}>
-                        Status
-                      </Button>
-                      <a
-                        href={buildQuickWaUrl(order)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center justify-center gap-1 h-9 px-2 rounded-lg border border-green-600 text-green-700 text-xs font-semibold"
-                      >
-                        Kirim WA
-                      </a>
-                      <Link
-                        to={`/nota/${order.id}`}
-                        className="inline-flex items-center justify-center gap-1 h-9 px-2 rounded-lg border border-slate-300 text-slate-800 text-xs font-semibold"
-                      >
-                        Lihat Nota
-                      </Link>
-                    </div>
-                  </div>
-                );
-              })
-            )}
-          </div>
-
-          {/* Footer Pagination Backend */}
-          <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-between gap-3 flex-wrap text-xs text-slate-500">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-ink/[0.08] px-5 py-3.5 text-ui text-ink-3 sm:px-6">
             <span className="tabular-nums">
-              Menampilkan {items.length} dari {totalItems} pesanan (Halaman {page} dari {totalPages})
+              {items.length} dari {totalItems} pesanan
             </span>
-
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
+                aria-label="Halaman sebelumnya"
                 disabled={page <= 1 || isLoading}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                className="flex size-10 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 ease-out hover:bg-canvas disabled:opacity-35 [&_svg]:size-[18px]"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <ChevronLeft />
               </button>
-              <span className="px-2 font-semibold text-slate-700 tabular-nums">
+              <span className="px-2 font-semibold tabular-nums text-ink-2">
                 {page} / {totalPages}
               </span>
               <button
                 type="button"
+                aria-label="Halaman berikutnya"
                 disabled={page >= totalPages || isLoading}
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                className="flex size-10 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 ease-out hover:bg-canvas disabled:opacity-35 [&_svg]:size-[18px]"
               >
-                <ChevronRight className="w-4 h-4" />
+                <ChevronRight />
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Modal Ubah Status & Pelunasan (CS042-122) */}
-      {editingOrder && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4"
-        >
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-xl w-full max-w-lg p-6 space-y-5 max-h-[92vh] overflow-y-auto">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 tabular-nums">
-                  Ubah status · #{editingOrder.orderCode}
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  {editingOrder.customerName} · Status saat ini:{' '}
-                  <strong className="text-slate-700">
-                    {getStatusLabelForOrder(editingOrder, editingCurrentStatus)}
-                  </strong>
-                </p>
-              </div>
-              <button
-                type="button"
-                disabled={isSavingModal}
-                onClick={() => setEditingOrder(null)}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100"
+      <Drawer
+        open={Boolean(editingOrder)}
+        onClose={() => {
+          if (!isSavingModal) setEditingOrder(null);
+        }}
+        title={editingOrder ? `Ubah status · #${editingOrder.orderCode}` : ''}
+        description={
+          editingOrder
+            ? `${editingOrder.customerName}${
+                editingOrder.trackingCode ? ` · Kode Lacak ${editingOrder.trackingCode}` : ''
+              } · sekarang ${getStatusLabelForOrder(editingOrder, editingCurrentStatus).toLowerCase()}`
+            : undefined
+        }
+        footer={
+          editingOrder ? (
+            <>
+              <Button variant="ghost" disabled={isSavingModal} onClick={() => setEditingOrder(null)}>
+                Tutup
+              </Button>
+              <Button
+                variant={modalStatus === 'CANCELLED' ? 'danger' : 'primary'}
+                disabled={isSavingModal || (editingIsFinal && !(editingOrder.paymentStatus === 'UNPAID' && markPaidInModal))}
+                onClick={() => void handleSaveStatusModal()}
               >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
+                {isSavingModal ? 'Menyimpan…' : 'Simpan perubahan'}
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {editingOrder && (
+          <div className="flex flex-col gap-6">
             {modalError && (
-              <div
-                role="alert"
-                className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs text-rose-800"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
-                  <span>{modalError}</span>
-                </div>
+              <div role="alert" className="flex items-start justify-between gap-3 rounded-inset bg-danger-soft px-4 py-3 text-ui text-danger">
+                <span className="flex items-start gap-2">
+                  <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                  {modalError}
+                </span>
                 {modalCanRetry && (
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveStatusModal()}
-                    className="shrink-0 font-semibold text-rose-700 underline"
-                  >
-                    Coba Lagi
+                  <button type="button" onClick={() => void handleSaveStatusModal()} className="shrink-0 font-bold underline">
+                    Coba lagi
                   </button>
                 )}
               </div>
             )}
 
-            {/* Pilihan Transisi Status */}
-            <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-600">Pilih status tujuan</p>
+            <fieldset>
+              <legend className="mb-2 text-[13px] font-semibold text-ink-2">Status tujuan</legend>
               {editingIsFinal ? (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
-                  Pesanan sudah berstatus final (
-                  <strong>{getStatusLabelForOrder(editingOrder, editingCurrentStatus)}</strong>) sehingga
-                  status cucian tidak dapat diubah lagi.
-                </div>
+                <p className="rounded-inset bg-canvas px-4 py-3 text-ui text-ink-2">
+                  Status sudah final ({getStatusLabelForOrder(editingOrder, editingCurrentStatus)}), jadi tidak bisa diubah lagi.
+                </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  {ALL_ORDER_STATUSES.map((status) => {
-                    const isCurrent = status === editingCurrentStatus;
-                    const isAllowed = isCurrent || editingAllowedNext.includes(status);
-                    const isCancel = status === 'CANCELLED';
+                <div className="flex flex-col gap-2">
+                  {statusChoices.map((choice) => {
+                    const stay = choice === editingCurrentStatus;
+                    const isAllowed = stay || editingAllowedNext.includes(choice);
+                    const undo = !stay && isAllowed && isUndoTransition(editingCurrentStatus, choice);
+                    const isCancel = choice === 'CANCELLED';
                     const disabledCancel = isCancel && !canCancelEditing;
-                    const active = modalStatus === status;
+                    const isDisabled = isSavingModal || !isAllowed || disabledCancel;
+                    const selected = modalStatus === choice;
                     const disabledTitle = disabledCancel
                       ? 'Pesanan yang sudah dibayar tidak dapat dibatalkan.'
                       : !isAllowed
-                      ? status === 'COMPLETED'
+                      ? choice === 'COMPLETED'
                         ? 'Ubah ke Sedang Dicuci atau Siap Diambil/Diantar terlebih dahulu sebelum menandai Selesai.'
-                        : status === 'RECEIVED'
+                        : choice === 'RECEIVED'
                         ? 'Ubah ke Sedang Dicuci terlebih dahulu sebelum kembali ke Diterima.'
                         : 'Transisi status ini tidak tersedia dari status saat ini.'
                       : undefined;
-
+                    const choiceLabel = getStatusLabelForOrder(editingOrder, choice);
+                    const label = stay
+                      ? `Tetap ${choiceLabel.toLowerCase()}`
+                      : undo
+                        ? `Kembalikan ke ${choiceLabel.toLowerCase()}`
+                        : isCancel
+                          ? 'Batalkan pesanan'
+                          : choiceLabel;
                     return (
-                      <button
-                        key={status}
-                        type="button"
-                        disabled={isSavingModal || !isAllowed || disabledCancel}
+                      <label
+                        key={choice}
                         title={disabledTitle}
-                        onClick={() => {
-                          setModalStatus(status);
-                          setModalError(null);
-                          if (status === 'READY') setSendStatusWa(true);
-                          if (isCancel) setMarkPaidInModal(false);
-                        }}
                         className={cn(
-                          'h-9 px-3.5 rounded-full border text-[13px] font-semibold inline-flex items-center gap-1.5 transition-all disabled:opacity-45 disabled:cursor-not-allowed',
-                          active
+                          'flex min-h-12 cursor-pointer items-center gap-3 rounded-inset border px-4 text-ui font-semibold transition-[border-color,box-shadow] duration-150 ease-out',
+                          'has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand-600',
+                          isDisabled && 'cursor-not-allowed opacity-45',
+                          selected
                             ? isCancel
-                              ? 'bg-rose-600 border-rose-600 text-white'
-                              : isCurrent
-                              ? 'bg-slate-800 border-slate-800 text-white'
-                              : 'bg-brand-600 border-brand-600 text-white'
+                              ? 'border-danger text-danger shadow-[0_0_0_1px_theme(colors.danger.DEFAULT)]'
+                              : 'border-brand-600 text-ink shadow-[0_0_0_1px_theme(colors.brand.600)]'
                             : isCancel
-                            ? 'bg-white border-rose-300 text-rose-700 hover:bg-rose-50'
-                            : isCurrent
-                            ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200/70'
-                            : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                              ? 'border-field text-danger'
+                              : 'border-field text-ink-2 hover:border-ink-3'
                         )}
                       >
-                        {isCancel ? (
-                          <XCircle className="w-3.5 h-3.5" />
-                        ) : (
-                          active && <Check className="w-3.5 h-3.5" />
-                        )}
-                        <span>{getStatusLabelForOrder(editingOrder, status)}</span>
-                      </button>
+                        <input
+                          type="radio"
+                          name="order-status-choice"
+                          value={choice}
+                          checked={selected}
+                          disabled={isDisabled}
+                          onChange={() => {
+                            setModalStatus(choice);
+                            setModalError(null);
+                            if (choice === 'READY') setSendStatusWa(true);
+                            if (isCancel) setMarkPaidInModal(false);
+                          }}
+                          className="sr-only"
+                        />
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'size-[18px] shrink-0 rounded-full border-2 bg-white transition-[border-width,border-color] duration-150 ease-out',
+                            selected ? (isCancel ? 'border-[5px] border-danger' : 'border-[5px] border-brand-600') : 'border-field'
+                          )}
+                        />
+                        <span className="flex-1">{label}</span>
+                        {undo && <RotateCcw aria-hidden="true" className="size-4 text-ink-3" />}
+                        {isCancel && <XCircle aria-hidden="true" className="size-4" />}
+                      </label>
                     );
                   })}
                 </div>
               )}
-
               {modalFieldErrors.order_status && (
-                <p className="text-xs text-rose-600">{modalFieldErrors.order_status}</p>
+                <p className="mt-2 text-caption font-semibold text-danger">{modalFieldErrors.order_status}</p>
               )}
-
               {!editingIsFinal && !canCancelEditing && (
-                <p className="text-[11px] text-slate-500">
-                  Opsi Dibatalkan dinonaktifkan karena pesanan sudah menerima pembayaran{' '}
-                  {formatRupiah(editingAmountPaid)}.
+                <p className="mt-2 text-caption text-ink-3">
+                  Batalkan tidak tersedia karena pesanan sudah dibayar {formatRupiah(editingAmountPaid)}.
                 </p>
               )}
-            </div>
+            </fieldset>
 
-            {/* Alasan Perubahan / Pembatalan (opsional, maks 255 karakter) */}
             {!editingIsFinal && modalStatus !== editingCurrentStatus && (
-              <div className="space-y-1">
-                <label
-                  htmlFor="status-reason-input"
-                  className="text-xs font-semibold text-slate-600 block"
-                >
-                  Alasan / catatan status{' '}
-                  {modalStatus === 'CANCELLED' ? '(disarankan saat membatalkan)' : '(opsional)'}
+              <div className="flex flex-col gap-1.5">
+                <label htmlFor="status-reason-input" className="text-[13px] font-semibold text-ink-2">
+                  Alasan {modalStatus === 'CANCELLED' ? '(disarankan)' : '(opsional)'}
                 </label>
-                <input
+                <Input
                   id="status-reason-input"
-                  type="text"
                   maxLength={255}
                   disabled={isSavingModal}
                   value={statusReason}
-                  onChange={(e) => setStatusReason(e.target.value)}
-                  placeholder={
-                    modalStatus === 'CANCELLED'
-                      ? 'Contoh: Pelanggan membatalkan sebelum dicuci'
-                      : 'Contoh: Salah klik status / diambil keluarga pelanggan'
-                  }
-                  className="w-full h-10 rounded-lg border border-slate-300 px-3 text-sm text-slate-900 focus:outline-none focus:border-brand-600"
+                  onChange={(event) => setStatusReason(event.target.value)}
+                  placeholder={modalStatus === 'CANCELLED' ? 'Contoh: pelanggan membatalkan' : 'Contoh: salah pilih status'}
+                  error={modalFieldErrors.reason}
                 />
-                {modalFieldErrors.reason && (
-                  <p className="text-xs text-rose-600">{modalFieldErrors.reason}</p>
+              </div>
+            )}
+
+            {editingOrder.paymentStatus === 'UNPAID' && editingCurrentStatus !== 'CANCELLED' && modalStatus !== 'CANCELLED' && (
+              <div className="flex flex-col gap-3 rounded-inset bg-canvas p-4">
+                <Checkbox
+                  checked={markPaidInModal}
+                  disabled={isSavingModal}
+                  tone="success"
+                  onChange={(checked) => {
+                    setMarkPaidInModal(checked);
+                    if (checked) setAllowUnpaidCompletion(false);
+                  }}
+                >
+                  <span className="font-semibold text-ink">Catat pelunasan sekarang</span>{' '}
+                  <span className="tabular-nums">({formatRupiah(editingAmountDue)})</span>
+                </Checkbox>
+                {markPaidInModal && (
+                  <Segmented
+                    value={modalPaymentMethod}
+                    onChange={(value) => setModalPaymentMethod(value as PaymentMethod)}
+                    options={METHOD_OPTIONS}
+                    ariaLabel="Metode pembayaran"
+                    layoutId="orders-method-indicator"
+                    size="sm"
+                    className="w-full bg-white"
+                  />
+                )}
+                {isOwner && modalStatus === 'COMPLETED' && !markPaidInModal && (
+                  <Checkbox checked={allowUnpaidCompletion} disabled={isSavingModal} tone="warning" onChange={setAllowUnpaidCompletion}>
+                    <span className="inline-flex items-center gap-1 font-semibold text-warning">
+                      <ShieldAlert aria-hidden="true" className="size-4" />
+                      Khusus pemilik:
+                    </span>{' '}
+                    selesaikan walau belum lunas (piutang tetap tercatat).
+                  </Checkbox>
+                )}
+                {!isOwner && modalStatus === 'COMPLETED' && !markPaidInModal && (
+                  <p className="text-caption font-semibold text-warning">
+                    Pesanan belum lunas. Catat pelunasan dulu sebelum menandai selesai.
+                  </p>
                 )}
               </div>
             )}
 
-            {/* Pelunasan Nyata (POST /api/v1/transactions) */}
-            {editingOrder.paymentStatus === 'UNPAID' &&
-              editingCurrentStatus !== 'CANCELLED' &&
-              modalStatus !== 'CANCELLED' && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
-                  <label className="flex items-center gap-2.5 cursor-pointer select-none">
-                    <input
-                      type="checkbox"
-                      checked={markPaidInModal}
-                      disabled={isSavingModal}
-                      onChange={(e) => {
-                        setMarkPaidInModal(e.target.checked);
-                        if (e.target.checked) setAllowUnpaidCompletion(false);
-                      }}
-                      className="sr-only"
-                    />
-                    <span
-                      className={cn(
-                        'w-5 h-5 rounded-[5px] flex items-center justify-center shrink-0',
-                        markPaidInModal
-                          ? 'bg-green-700 border-2 border-green-700 text-white'
-                          : 'bg-white border-2 border-slate-300'
-                      )}
-                    >
-                      {markPaidInModal && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
-                    </span>
-                    <span className="text-sm font-semibold text-slate-800">
-                      Catat pelunasan sekarang ({formatRupiah(editingAmountDue)})
-                    </span>
-                  </label>
-
-                  {markPaidInModal && (
-                    <div className="grid grid-cols-3 gap-2">
-                      {(['CASH', 'QRIS', 'BCA_TRANSFER'] as const).map((method) => (
-                        <button
-                          key={method}
-                          type="button"
-                          disabled={isSavingModal}
-                          onClick={() => setModalPaymentMethod(method)}
-                          className={cn(
-                            'h-9 rounded-lg border text-xs font-semibold transition-all',
-                            modalPaymentMethod === method
-                              ? 'bg-green-700 border-green-700 text-white'
-                              : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                          )}
-                        >
-                          {getPaymentMethodLabel(method)}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Khusus OWNER: izin selesaikan walau belum lunas (disembunyikan untuk STAFF) */}
-                  {isOwner && modalStatus === 'COMPLETED' && !markPaidInModal && (
-                    <label className="flex items-start gap-2.5 cursor-pointer select-none pt-1 border-t border-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={allowUnpaidCompletion}
-                        disabled={isSavingModal}
-                        onChange={(e) => setAllowUnpaidCompletion(e.target.checked)}
-                        className="sr-only"
-                      />
-                      <span
-                        className={cn(
-                          'w-5 h-5 rounded-[5px] flex items-center justify-center shrink-0 mt-0.5',
-                          allowUnpaidCompletion
-                            ? 'bg-amber-600 border-2 border-amber-600 text-white'
-                            : 'bg-white border-2 border-slate-300'
-                        )}
-                      >
-                        {allowUnpaidCompletion && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
-                      </span>
-                      <span className="text-xs text-amber-900 leading-[18px]">
-                        <strong className="inline-flex items-center gap-1">
-                          <ShieldAlert className="w-3.5 h-3.5 text-amber-700" />
-                          Khusus Pemilik:
-                        </strong>{' '}
-                        Selesaikan pesanan walau belum lunas (piutang tetap tercatat).
-                      </span>
-                    </label>
-                  )}
-
-                  {!isOwner && modalStatus === 'COMPLETED' && !markPaidInModal && (
-                    <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
-                      Pesanan belum lunas. Centang pelunasan di atas terlebih dahulu sebelum menandai
-                      Selesai (pengecualian belum lunas khusus Pemilik).
-                    </p>
-                  )}
-                </div>
-              )}
-
-            {/* Opsi Kirim Notifikasi WhatsApp */}
-            <label className="flex items-center gap-2.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={sendStatusWa}
-                disabled={isSavingModal}
-                onChange={(e) => setSendStatusWa(e.target.checked)}
-                className="sr-only"
-              />
-              <span
-                className={cn(
-                  'w-5 h-5 rounded-[5px] flex items-center justify-center shrink-0',
-                  sendStatusWa
-                    ? 'bg-brand-600 border-2 border-brand-600 text-white'
-                    : 'bg-white border-2 border-slate-300'
-                )}
-              >
-                {sendStatusWa && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
-              </span>
-              <span className="text-sm text-slate-700">
-                Buka tautan WhatsApp pelanggan setelah tersimpan
-              </span>
-            </label>
-
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <Button
-                variant="secondary"
-                size="md"
-                disabled={isSavingModal}
-                onClick={() => setEditingOrder(null)}
-              >
-                Tutup
-              </Button>
-              <Button
-                variant={modalStatus === 'CANCELLED' ? 'danger' : 'primary'}
-                size="md"
-                disabled={
-                  isSavingModal ||
-                  (editingIsFinal && !(editingOrder.paymentStatus === 'UNPAID' && markPaidInModal))
-                }
-                onClick={() => void handleSaveStatusModal()}
-              >
-                {isSavingModal ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Menyimpan...</span>
-                  </>
-                ) : (
-                  <span>Simpan Perubahan</span>
-                )}
-              </Button>
-            </div>
+            <Checkbox checked={sendStatusWa} disabled={isSavingModal} onChange={setSendStatusWa}>
+              Buka WhatsApp pelanggan setelah tersimpan
+            </Checkbox>
           </div>
-        </div>
-      )}
+        )}
+      </Drawer>
     </AppShell>
   );
 }

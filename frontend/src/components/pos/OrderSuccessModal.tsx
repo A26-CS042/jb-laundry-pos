@@ -29,6 +29,7 @@ export function OrderSuccessModal({
 
   const receiptText = buildWhatsAppReceiptText({
     orderCode: receipt.orderCode,
+    trackingCode: receipt.trackingCode,
     customerName: receipt.customerName,
     serviceTab: receipt.serviceTab,
     washModeLabel: receipt.washModeLabel,
@@ -85,8 +86,14 @@ export function OrderSuccessModal({
                 Nota Berhasil Diterbitkan!
               </h3>
               <p className="text-xs text-slate-500 tabular-nums">
-                Kode Nota: <span className="font-semibold text-slate-700">#{receipt.orderCode}</span>
+                No. Nota: <span className="font-semibold text-slate-700">#{receipt.orderCode}</span>
               </p>
+              {receipt.trackingCode && (
+                <p className="text-xs text-slate-500 tabular-nums mt-0.5">
+                  Kode Lacak:{' '}
+                  <span className="font-mono font-bold text-brand-700">{receipt.trackingCode}</span>
+                </p>
+              )}
             </div>
           </div>
 

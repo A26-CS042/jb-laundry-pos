@@ -11,68 +11,58 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
 
 export const Input = React.forwardRef<HTMLInputElement, InputProps>(
   (
-    {
-      className,
-      wrapperClassName,
-      type = 'text',
-      leadingIcon,
-      trailingAddon,
-      error,
-      helperText,
-      disabled,
-      ...props
-    },
+    { className, wrapperClassName, type = 'text', leadingIcon, trailingAddon, error, helperText, disabled, id, ...props },
     ref
   ) => {
+    const generatedId = React.useId();
+    const inputId = id ?? generatedId;
+    const messageId = error || helperText ? `${inputId}-msg` : undefined;
+
     return (
       <div className={cn('w-full', wrapperClassName)}>
         <div
           className={cn(
-            'flex h-11 w-full items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 transition-all',
-            'focus-within:border-brand-600 focus-within:ring-[3px] focus-within:ring-brand-100',
-            error &&
-              'border-rose-500 bg-rose-50/40 ring-[3px] ring-rose-100 focus-within:border-rose-600 focus-within:ring-rose-200',
-            disabled && 'bg-slate-50 opacity-60 cursor-not-allowed'
+            'flex h-11 w-full items-center gap-2 rounded-inset border border-field bg-white px-3.5',
+            'transition-[border-color,box-shadow] duration-150 ease-out',
+            'focus-within:border-brand-600 focus-within:shadow-[0_0_0_3px_rgba(35,100,180,0.18)]',
+            error && 'border-danger bg-danger-soft/40 focus-within:border-danger focus-within:shadow-[0_0_0_3px_rgba(180,35,24,0.16)]',
+            disabled && 'cursor-not-allowed bg-canvas opacity-70'
           )}
         >
           {leadingIcon && (
-            <span
-              className={cn(
-                'shrink-0 flex items-center',
-                error ? 'text-rose-500' : 'text-slate-400'
-              )}
-            >
+            <span className={cn('flex shrink-0 items-center [&_svg]:size-[18px]', error ? 'text-danger' : 'text-ink-3')}>
               {leadingIcon}
             </span>
           )}
           <input
+            id={inputId}
             type={type}
             ref={ref}
             disabled={disabled}
             aria-invalid={Boolean(error) || undefined}
+            aria-describedby={messageId}
             className={cn(
-              'w-full min-w-0 bg-transparent text-[15px] text-slate-900 placeholder:text-slate-400 focus:outline-none disabled:cursor-not-allowed',
+              // 16px di ponsel mencegah zoom otomatis iOS Safari saat input fokus.
+              'w-full min-w-0 bg-transparent text-base text-ink placeholder:text-ink-3 sm:text-[15px]',
+              'focus-visible:outline-none disabled:cursor-not-allowed',
               className
             )}
             {...props}
           />
           {trailingAddon && (
-            <span
-              className={cn(
-                'shrink-0 text-sm font-medium select-none',
-                error ? 'text-rose-600' : 'text-slate-500'
-              )}
-            >
+            <span className={cn('shrink-0 text-ui font-semibold', error ? 'text-danger' : 'text-ink-3')}>
               {trailingAddon}
             </span>
           )}
         </div>
         {error ? (
-          <p className="text-xs text-rose-600 mt-1.5" role="alert">
+          <p id={messageId} className="mt-1.5 text-caption font-semibold text-danger" role="alert">
             {error}
           </p>
         ) : helperText ? (
-          <p className="text-xs text-slate-500 mt-1.5">{helperText}</p>
+          <p id={messageId} className="mt-1.5 text-caption text-ink-3">
+            {helperText}
+          </p>
         ) : null}
       </div>
     );

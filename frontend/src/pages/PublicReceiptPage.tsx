@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { ArrowLeft, Check, Download, RefreshCw, Send } from 'lucide-react';
-import { Badge, BadgeVariant } from '../components/ui/badge';
+import { motion } from 'motion/react';
+import { ArrowLeft, Check, Printer, RefreshCw, Send, XCircle } from 'lucide-react';
 import { Button } from '../components/ui/button';
+import { StatusDot, PaymentLabel } from '../components/ui/status';
+import { Skeleton, SkeletonRegion } from '../components/ui/skeleton';
+import { RevealGroup, RevealItem } from '../components/ui/reveal';
+import { Wordmark } from '../components/brand/Wordmark';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
 import { OrderRecord, UiOrderStatus } from '../types/pos';
@@ -12,15 +16,14 @@ import {
   formatRupiah,
   formatWeightId,
   getPaymentMethodLabel,
+  isValidIndonesianPhone,
   toWhatsAppLink,
 } from '../utils/format';
+import { uiStatusMeta } from '../utils/orderStatus';
 import { fetchPublicReceipt } from '../services/posApi';
-import {
-  OUTLET_ADDRESS,
-  OUTLET_HOURS,
-  OUTLET_WA_DISPLAY,
-  OUTLET_WA_PHONE,
-} from '../config/outlet';
+import { OUTLET_ADDRESS, OUTLET_HOURS, OUTLET_WA_DISPLAY, OUTLET_WA_PHONE } from '../config/outlet';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getReceiptSteps(orderSource: OrderRecord['orderSource']): readonly string[] {
   return [
@@ -29,17 +32,6 @@ function getReceiptSteps(orderSource: OrderRecord['orderSource']): readonly stri
     orderSource === 'WHATSAPP' ? 'Siap Diantar' : 'Siap Diambil',
     'Selesai',
   ];
-}
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function getStatusBadgeMeta(status: UiOrderStatus): { label: string; variant: BadgeVariant } {
-  if (status === 'RECEIVED') return { label: 'Diterima', variant: 'neutral' };
-  if (status === 'WASHING') return { label: 'Sedang Dicuci', variant: 'warning' };
-  if (status === 'IRONING') return { label: 'Sedang Disetrika', variant: 'warning' };
-  if (status === 'READY_PICKUP') return { label: 'Siap Diambil', variant: 'info' };
-  if (status === 'READY_DELIVERY') return { label: 'Siap Diantar', variant: 'info' };
-  if (status === 'CANCELLED') return { label: 'Dibatalkan', variant: 'danger' };
-  return { label: 'Selesai', variant: 'success' };
 }
 
 function getActiveStepIndex(status: UiOrderStatus): number {
@@ -50,12 +42,89 @@ function getActiveStepIndex(status: UiOrderStatus): number {
   return 4;
 }
 
+function toTitleCase(value: string): string {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1).toLowerCase() : value;
+}
+
+function LineItem({ title, detail, amount }: { title: string; detail?: string; amount: number }): JSX.Element {
+  return (
+    <div className="flex items-start justify-between gap-4 py-2.5">
+      <div className="min-w-0">
+        <p className="text-body font-semibold text-ink">{title}</p>
+        {detail && <p className="mt-0.5 text-caption tabular-nums text-ink-3">{detail}</p>}
+      </div>
+      <p className="shrink-0 text-body font-semibold tabular-nums text-ink">{formatRupiah(amount)}</p>
+    </div>
+  );
+}
+
+function ProgressTrack({
+  steps,
+  activeIndex,
+}: {
+  steps: readonly string[];
+  activeIndex: number;
+}): JSX.Element {
+  const lastIndex = steps.length - 1;
+  const fill = Math.min(Math.max(activeIndex, 0), lastIndex) / lastIndex;
+  return (
+    <div>
+      <div className="relative mx-3 h-1 rounded-full bg-ink/[0.08]">
+        <motion.div
+          aria-hidden="true"
+          className="absolute inset-y-0 left-0 w-full origin-left rounded-full bg-brand-600"
+          initial={{ scaleX: 0 }}
+          animate={{ scaleX: fill, transition: { duration: 0.4, ease: 'easeOut', delay: 0.15 } }}
+        />
+      </div>
+      <ol className="mt-3 grid grid-cols-4" aria-label="Progres pesanan">
+        {steps.map((label, index) => {
+          const done = index < activeIndex || activeIndex >= steps.length;
+          const current = index === activeIndex;
+          return (
+            <li
+              key={label}
+              aria-current={current ? 'step' : undefined}
+              className={cn(
+                'flex flex-col items-center gap-1.5 text-center text-caption',
+                index === 0 && 'items-start text-left',
+                index === lastIndex && 'items-end text-right'
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  '-mt-[22px] flex size-5 items-center justify-center rounded-full border-2 bg-white',
+                  done ? 'border-brand-600 bg-brand-600 text-white' : current ? 'border-brand-600' : 'border-ink/15'
+                )}
+              >
+                {done && <Check className="size-3" />}
+                {current && <span className="size-2 rounded-full bg-brand-600" />}
+              </span>
+              <span className={cn(current ? 'font-bold text-ink' : done ? 'font-semibold text-ink-2' : 'font-medium text-ink-3')}>
+                {label}
+                {done && <span className="sr-only"> (selesai)</span>}
+                {current && <span className="sr-only"> (tahap saat ini)</span>}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
 export function PublicReceiptPage(): JSX.Element {
   const { orderId } = useParams<{ orderId?: string }>();
-  const { isAuthenticated, orders } = useApp();
+  const { orders, isAuthenticated } = useApp();
 
   const localMatch = orderId
-    ? orders.find((o) => o.id === orderId || o.orderCode === orderId) || null
+    ? orders.find(
+        (o) =>
+          o.id === orderId ||
+          o.orderCode === orderId ||
+          o.trackingCode?.toUpperCase() === orderId.toUpperCase()
+      ) || null
     : null;
   const lookupUuid =
     orderId && UUID_RE.test(orderId)
@@ -84,67 +153,71 @@ export function PublicReceiptPage(): JSX.Element {
     }
   }, [localMatch]);
 
-  const applyRemoteReceipt = useCallback((remote: NonNullable<Awaited<ReturnType<typeof fetchPublicReceipt>>>) => {
-    const created = new Date(remote.created_at);
-    const dateInfo = formatIndonesianDateInfo(created);
-    const est = remote.estimated_completion.at
-      ? formatCompletionEstimate(new Date(remote.estimated_completion.at), 0)
-      : { dateLabel: '-', timeLabel: '-', windowRange: '-' };
+  const applyRemoteReceipt = useCallback(
+    (remote: NonNullable<Awaited<ReturnType<typeof fetchPublicReceipt>>>) => {
+      const created = new Date(remote.created_at);
+      const dateInfo = formatIndonesianDateInfo(created);
+      const est = remote.estimated_completion.at
+        ? formatCompletionEstimate(new Date(remote.estimated_completion.at), 0)
+        : { dateLabel: '-', timeLabel: '-', windowRange: '-' };
 
-    let mappedStatus: UiOrderStatus = 'RECEIVED';
-    if (remote.order_status === 'PROCESSING') mappedStatus = 'WASHING';
-    else if (remote.order_status === 'READY')
-      mappedStatus = remote.order_source === 'WHATSAPP' ? 'READY_DELIVERY' : 'READY_PICKUP';
-    else if (remote.order_status === 'COMPLETED') mappedStatus = 'COMPLETED';
-    else if (remote.order_status === 'CANCELLED') mappedStatus = 'CANCELLED';
+      let mappedStatus: UiOrderStatus = 'RECEIVED';
+      if (remote.order_status === 'PROCESSING') mappedStatus = 'WASHING';
+      else if (remote.order_status === 'READY')
+        mappedStatus = remote.order_source === 'WHATSAPP' ? 'READY_DELIVERY' : 'READY_PICKUP';
+      else if (remote.order_status === 'COMPLETED') mappedStatus = 'COMPLETED';
+      else if (remote.order_status === 'CANCELLED') mappedStatus = 'CANCELLED';
 
-    const serviceSummary =
-      remote.service.clothing_type === 'SATUAN'
-        ? 'Satuan · Sesuai rincian nota'
-        : `${remote.service.laundry_type_name} · ${formatWeightId(remote.service.weight_kg)} kg`;
+      const serviceSummary =
+        remote.service.clothing_type === 'SATUAN'
+          ? 'Satuan · Sesuai rincian nota'
+          : `${remote.service.laundry_type_name} · ${formatWeightId(remote.service.weight_kg)} kg`;
 
-    hasRemoteLoadedRef.current = true;
-    setOrder((prev) => ({
-      id: remote.id,
-      orderCode: remote.order_code,
-      customerName: remote.customer_name,
-      customerPhone: prev?.customerPhone || remote.customer_phone_masked || OUTLET_WA_PHONE,
-      orderSource: remote.order_source,
-      serviceSummary,
-      serviceTab: remote.service.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
-      washModeLabel: remote.service.laundry_type_name,
-      packageLabel: remote.service.laundry_type,
-      weightKg: remote.service.weight_kg,
-      pricePerKg: remote.pricing.price_per_kg,
-      rawKiloanPrice: remote.pricing.kiloan_subtotal,
-      additionalFee: remote.pricing.additional_fee,
-      customSatuanPrice: remote.pricing.satuan_price,
-      selectedSatuan: prev?.selectedSatuan ?? [],
-      customDryCleanPrice: prev?.customDryCleanPrice ?? 0,
-      selectedDryClean: prev?.selectedDryClean ?? [],
-      subtotalRaw: remote.pricing.total_price,
-      roundingDelta: 0,
-      totalPrice: remote.pricing.total_price,
-      paymentStatus: remote.payment.status,
-      paymentMethod:
-        (remote.payment.methods?.[0] as OrderRecord['paymentMethod']) ??
-        prev?.paymentMethod ??
-        null,
-      amountPaid: remote.payment.amount_paid,
-      amountDue: remote.payment.amount_due,
-      cashReceived: prev?.cashReceived ?? remote.payment.amount_paid,
-      changeAmount: prev?.changeAmount ?? 0,
-      status: mappedStatus,
-      statusReason: remote.status_reason ?? null,
-      estimateSource: remote.estimated_completion.source ?? null,
-      createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
-      estimateDateLabel: est.dateLabel,
-      estimateTimeLabel: est.timeLabel,
-      estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
-      cashierName: prev?.cashierName || 'Kasir JB Laundry',
-      notes: prev?.notes || '',
-    }));
-  }, []);
+      hasRemoteLoadedRef.current = true;
+      setOrder((prev) => ({
+        id: remote.id,
+        orderCode: remote.order_code,
+        trackingCode: remote.tracking_code ?? prev?.trackingCode ?? null,
+        customerName: remote.customer_name,
+        customerPhone: prev?.customerPhone || remote.customer_phone_masked || OUTLET_WA_PHONE,
+        orderSource: remote.order_source,
+        serviceSummary,
+        serviceTab: remote.service.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
+        washModeLabel: remote.service.laundry_type_name,
+        packageLabel: remote.service.laundry_type,
+        weightKg: remote.service.weight_kg,
+        pricePerKg: remote.pricing.price_per_kg,
+        rawKiloanPrice: remote.pricing.kiloan_subtotal,
+        additionalFee: remote.pricing.additional_fee,
+        customSatuanPrice: remote.pricing.satuan_price,
+        selectedSatuan: prev?.selectedSatuan ?? [],
+        customDryCleanPrice: prev?.customDryCleanPrice ?? 0,
+        selectedDryClean: prev?.selectedDryClean ?? [],
+        subtotalRaw: remote.pricing.total_price,
+        roundingDelta: 0,
+        totalPrice: remote.pricing.total_price,
+        paymentStatus: remote.payment.status,
+        paymentMethod:
+          (remote.payment.methods?.[0] as OrderRecord['paymentMethod']) ??
+          prev?.paymentMethod ??
+          null,
+        amountPaid: remote.payment.amount_paid,
+        amountDue: remote.payment.amount_due,
+        cashReceived: prev?.cashReceived ?? remote.payment.amount_paid,
+        changeAmount: prev?.changeAmount ?? 0,
+        status: mappedStatus,
+        statusReason: remote.status_reason ?? null,
+        estimateSource: remote.estimated_completion.source ?? null,
+        createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
+        estimateDateLabel: est.dateLabel,
+        estimateTimeLabel: est.timeLabel,
+        estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
+        cashierName: prev?.cashierName || 'Kasir JB Laundry',
+        notes: prev?.notes || '',
+      }));
+    },
+    []
+  );
 
   const refreshReceipt = useCallback(async () => {
     if (!lookupUuid) return;
@@ -185,389 +258,297 @@ export function PublicReceiptPage(): JSX.Element {
     };
   }, [lookupUuid, localMatch, applyRemoteReceipt]);
 
+  const backHref = isAuthenticated ? '/pesanan' : '/';
+  const backLabel = isAuthenticated ? 'Daftar pesanan' : 'Beranda';
+
+  const topBar = (
+    <header className="no-print mx-auto flex max-w-[560px] items-center justify-between gap-4 px-4 py-4 sm:py-6">
+      <Link to="/" className="rounded-inset" aria-label="JB Laundry, beranda">
+        <Wordmark className="h-[30px]" />
+      </Link>
+      <div className="flex items-center gap-2">
+        {lookupUuid && (
+          <button
+            type="button"
+            disabled={isRefreshing}
+            onClick={() => void refreshReceipt()}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3.5 text-[13px] font-semibold text-brand-700 shadow-ring transition-colors duration-150 ease-out hover:bg-brand-50 disabled:opacity-55 [&_svg]:size-4"
+          >
+            <RefreshCw aria-hidden="true" className={cn(isRefreshing && 'motion-safe:animate-spin')} />
+            <span>Perbarui Status</span>
+          </button>
+        )}
+        <Link
+          to={backHref}
+          className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white px-3.5 text-[13px] font-semibold text-ink-2 shadow-ring transition-colors duration-150 ease-out hover:text-ink [&_svg]:size-4"
+        >
+          <ArrowLeft aria-hidden="true" />
+          {backLabel}
+        </Link>
+      </div>
+    </header>
+  );
+
   if (isLoading) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 text-center gap-3">
-        <div className="w-11 h-11 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-base animate-pulse">
-          JB
-        </div>
-        <p className="text-sm font-semibold text-slate-700">Memuat nota digital...</p>
+      <div className="min-h-dvh bg-canvas">
+        {topBar}
+        <SkeletonRegion label="Memuat nota digital" className="mx-auto max-w-[560px] px-4">
+          <div className="rounded-surface bg-white p-6 shadow-ring sm:p-8">
+            <Skeleton className="h-4 w-24" />
+            <Skeleton className="mt-2 h-8 w-56" />
+            <Skeleton className="mt-8 h-1 w-full" />
+            <div className="mt-8 grid grid-cols-2 gap-4">
+              {[0, 1, 2, 3].map((i) => (
+                <Skeleton key={i} className="h-10 w-full" />
+              ))}
+            </div>
+            <Skeleton className="mt-8 h-14 w-full rounded-inset" />
+          </div>
+        </SkeletonRegion>
       </div>
     );
   }
 
   if (notFound || !order) {
     return (
-      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 text-center gap-4">
-        <div className="max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-3 shadow-sm">
-          <h1 className="text-lg font-bold text-slate-900">Nota Digital Tidak Ditemukan</h1>
-          <p className="text-xs text-slate-600 leading-[18px]">
-            {isAuthenticated
-              ? 'Pastikan tautan nota yang dibuka benar, atau kembali ke Daftar Pesanan untuk memilih pesanan.'
-              : 'Pastikan tautan nota yang dibuka benar, atau kembali ke halaman utama untuk melacak status cucian.'}
-          </p>
-          <Link
-            to={isAuthenticated ? '/pesanan' : '/'}
-            className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg bg-brand-600 text-white text-sm font-semibold hover:bg-brand-800"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>{isAuthenticated ? 'Kembali ke Daftar Pesanan' : 'Kembali ke Halaman Utama'}</span>
-          </Link>
-        </div>
+      <div className="min-h-dvh bg-canvas">
+        {topBar}
+        <main className="mx-auto max-w-[560px] px-4 pt-6">
+          <div className="rounded-surface bg-white p-6 shadow-ring sm:p-8">
+            <h1 className="text-page font-bold text-ink">Nota tidak ditemukan</h1>
+            <p className="mt-2 text-body text-ink-2">
+              Tautan nota mungkin terpotong saat disalin. Buka lagi tautan dari WhatsApp, atau minta kasir mengirim
+              ulang lewat {OUTLET_WA_DISPLAY}.
+            </p>
+            <a
+              href={toWhatsAppLink(OUTLET_WA_PHONE, 'Halo JB Laundry, tolong kirim ulang tautan nota saya.')}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-6 inline-flex h-11 items-center gap-2 rounded-full bg-success px-5 text-[15px] font-semibold text-white transition-[transform,background-color] duration-150 ease-out hover:bg-[#055C38] active:scale-[0.98] [&_svg]:size-[18px]"
+            >
+              <Send aria-hidden="true" />
+              Minta kirim ulang
+            </a>
+          </div>
+        </main>
       </div>
     );
   }
 
-  const statusMeta = getStatusBadgeMeta(order.status);
+  const statusMeta = uiStatusMeta(order.status);
+  const receiptSteps = getReceiptSteps(order.orderSource);
   const activeStepIndex = getActiveStepIndex(order.status);
+  const amountDue = order.amountDue ?? (order.paymentStatus === 'PAID' ? 0 : order.totalPrice);
+  const estimateTime = order.estimateTimeLabel.replace('pukul ', '').replace(' WIB', '');
 
-  const shareText = `Nota Digital JB Laundry\nNo. Nota: #${order.orderCode}\nPelanggan: ${
-    order.customerName
-  }\nTotal: ${formatRupiah(order.totalPrice)} (${
-    order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas'
-  })\nEstimasi selesai: ${order.estimateDateLabel} ${order.estimateTimeLabel}\nTautan: ${
-    window.location.href
-  }`;
+  const shareText = `Nota Digital JB Laundry\nNo. Nota: #${order.orderCode}${
+    order.trackingCode ? `\nKode Lacak: ${order.trackingCode}` : ''
+  }\nPelanggan: ${order.customerName}\nTotal: ${formatRupiah(
+    order.totalPrice
+  )} (${order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum lunas'})\nEstimasi selesai: ${order.estimateDateLabel} ${
+    order.estimateTimeLabel
+  }\nTautan: ${window.location.href}`;
+  // Halaman publik hanya menerima nomor tersamar; tanpa nomor utuh, WhatsApp dibuka untuk memilih kontak sendiri.
+  const canSendToCustomer =
+    isAuthenticated && !order.customerPhone.includes('*') && isValidIndonesianPhone(order.customerPhone);
+  const shareHref = canSendToCustomer
+    ? toWhatsAppLink(order.customerPhone, shareText)
+    : `https://wa.me/?text=${encodeURIComponent(shareText)}`;
 
   return (
-    <div className="min-h-screen bg-slate-50 py-8 px-4">
-      <div className="max-w-[540px] mx-auto flex flex-col gap-4">
-        {/* Back button (hidden saat print) */}
-        <div className="no-print flex items-center justify-between gap-2 flex-wrap">
-          <Link
-            to={isAuthenticated ? '/pesanan' : '/'}
-            className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-brand-600 transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>{isAuthenticated ? 'Kembali ke Daftar Pesanan' : 'Kembali ke Beranda'}</span>
-          </Link>
-          <div className="flex items-center gap-3">
-            {lookupUuid && (
-              <button
-                type="button"
-                disabled={isRefreshing}
-                onClick={() => void refreshReceipt()}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-brand-600 disabled:opacity-60"
-              >
-                <RefreshCw className={cn('w-3.5 h-3.5', isRefreshing && 'animate-spin')} />
-                <span>Perbarui Status</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Download Nota</span>
-            </button>
-          </div>
-        </div>
+    <div className="min-h-dvh bg-canvas print:bg-white">
+      {topBar}
+      <main className="mx-auto max-w-[560px] px-4 pb-16">
+        <RevealGroup>
+          <RevealItem>
+            <article className="rounded-surface border border-transparent bg-white shadow-ring print:shadow-none">
+              <div className="p-6 sm:p-8">
+                <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3">
+                  <div>
+                    <p className="text-caption font-semibold text-ink-3">Nota digital</p>
+                    <h1 className="mt-1 text-[26px] font-extrabold tabular-nums leading-tight tracking-[-0.01em] text-ink">
+                      #{order.orderCode}
+                    </h1>
+                    {order.trackingCode && (
+                      <p className="mt-1 text-caption text-ink-3">
+                        Kode lacak:{' '}
+                        <span className="font-mono font-bold text-brand-700">{order.trackingCode}</span>
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-col items-start gap-1 sm:items-end">
+                    <StatusDot tone={statusMeta.tone}>{statusMeta.label}</StatusDot>
+                    <PaymentLabel status={order.paymentStatus} />
+                  </div>
+                </div>
 
-        {/* Header Outlet */}
-        <header className="text-center flex flex-col items-center gap-2 pt-1">
-          <div className="w-11 h-11 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-base">
-            JB
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">JB Laundry — Java Brothers</h1>
-            <p className="text-xs text-slate-500 leading-[18px]">
-              Laundry kiloan &amp; satuan · {OUTLET_ADDRESS}
-            </p>
-            <p className="text-xs text-slate-500 leading-[18px]">
-              WhatsApp outlet {OUTLET_WA_DISPLAY} · {OUTLET_HOURS}
-            </p>
-          </div>
-        </header>
+                {activeStepIndex >= 0 ? (
+                  <div className="mt-8">
+                    <ProgressTrack steps={receiptSteps} activeIndex={activeStepIndex} />
+                  </div>
+                ) : (
+                  <div className="mt-6 flex items-start gap-3 rounded-inset bg-danger-soft px-4 py-3 text-ui text-danger">
+                    <XCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                    <p>
+                      <span className="font-bold">Pesanan dibatalkan.</span>{' '}
+                      {order.statusReason || 'Hubungi kasir bila ada pertanyaan.'}
+                    </p>
+                  </div>
+                )}
 
-        {/* Kartu Nota Digital */}
-        <article className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5">
-          {/* Header Nota */}
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs text-slate-500">Nota digital</p>
-              <h2 className="text-xl font-bold text-slate-900 tabular-nums mt-0.5">
-                #{order.orderCode}
-              </h2>
-            </div>
-            <div className="flex flex-col items-end gap-1.5">
-              <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
-              <Badge variant={order.paymentStatus === 'PAID' ? 'success' : 'warning'}>
-                {order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas'}
-              </Badge>
-            </div>
-          </div>
+                {activeStepIndex >= 0 && activeStepIndex < receiptSteps.length && (
+                  <div className="mt-7 rounded-inset bg-canvas px-4 py-3.5">
+                    <p className="text-caption font-semibold text-ink-3">Estimasi selesai</p>
+                    <p className="mt-0.5 text-section font-bold text-ink">
+                      {order.estimateDateLabel} · pukul {estimateTime}
+                    </p>
+                  </div>
+                )}
 
-          {/* Status Pesanan 4 Tahap (selaras Daftar Pesanan & Backend) */}
-          {order.status === 'CANCELLED' ? (
-            <p className="text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
-              Pesanan dibatalkan
-              {order.statusReason ? `: ${order.statusReason}` : '.'}
-            </p>
-          ) : (
-            <div
-              aria-label="Progres status pesanan"
-              className="grid grid-cols-4 gap-1 pt-0.5"
-            >
-              {getReceiptSteps(order.orderSource).map((stepLabel, idx) => {
-                const isCompleted = idx < activeStepIndex;
-                const isActive = idx === activeStepIndex;
-                return (
-                  <div key={stepLabel} className="flex flex-col items-center gap-1.5 text-center">
-                    <div
-                      className={cn(
-                        'w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors',
-                        isCompleted
-                          ? 'bg-brand-600 text-white'
-                          : isActive
-                          ? 'bg-brand-100 border-2 border-brand-600'
-                          : 'bg-white border-[1.5px] border-slate-300'
-                      )}
-                    >
-                      {isCompleted && <Check className="w-3.5 h-3.5" strokeWidth={2.5} />}
+                <dl className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 text-ui">
+                  {[
+                    ...(order.trackingCode ? [['Kode lacak', order.trackingCode] as const] : []),
+                    ['Pelanggan', order.customerName] as const,
+                    ['Tanggal masuk', order.createdAtLabel] as const,
+                    ['Kasir', order.cashierName] as const,
+                    ['Pembayaran', getPaymentMethodLabel(order.paymentMethod)] as const,
+                  ].map(([label, value]) => (
+                    <div key={label} className="min-w-0">
+                      <dt className="text-caption text-ink-3">{label}</dt>
+                      <dd
+                        className={cn(
+                          'mt-0.5 break-words font-semibold text-ink',
+                          label === 'Kode lacak' && 'font-mono font-bold text-brand-700'
+                        )}
+                      >
+                        {value}
+                      </dd>
                     </div>
-                    <span
-                      className={cn(
-                        'text-[11px] leading-[15px]',
-                        isActive
-                          ? 'font-bold text-brand-600'
-                          : isCompleted
-                          ? 'font-medium text-slate-600'
-                          : 'font-normal text-slate-400'
-                      )}
-                    >
-                      {stepLabel}
-                    </span>
+                  ))}
+                </dl>
+              </div>
+
+              <div aria-hidden="true" className="mx-6 border-t-2 border-dashed border-ink/10 sm:mx-8" />
+
+              <div className="p-6 sm:p-8">
+                <h2 className="text-caption font-semibold text-ink-3">Rincian</h2>
+                <div className="mt-1 divide-y divide-ink/[0.06]">
+                  {order.weightKg > 0 && (
+                    <LineItem
+                      title={`Kiloan · ${order.washModeLabel}`}
+                      detail={`${toTitleCase(order.packageLabel)} · ${formatWeightId(order.weightKg)} kg × ${formatRupiah(order.pricePerKg)}`}
+                      amount={order.rawKiloanPrice}
+                    />
+                  )}
+                  {(order.additionalFee ?? 0) > 0 && (
+                    <LineItem title="Treatment noda / khusus" detail="Biaya per nota" amount={order.additionalFee ?? 0} />
+                  )}
+                  {order.selectedSatuan.map((entry) => (
+                    <LineItem
+                      key={entry.item.id}
+                      title={`Satuan · ${entry.item.name}`}
+                      detail={`${entry.quantity} × ${formatRupiah(entry.item.price)}`}
+                      amount={entry.subtotal}
+                    />
+                  ))}
+                  {(order.customSatuanPrice ?? 0) > 0 && (
+                    <LineItem title="Item satuan" detail="Sesuai nota kasir" amount={order.customSatuanPrice ?? 0} />
+                  )}
+                  {order.selectedDryClean?.map((entry) => (
+                    <LineItem
+                      key={`dc-${entry.item.id}`}
+                      title={`Dry clean · ${entry.item.name}`}
+                      detail={`${entry.quantity} × ${formatRupiah(entry.item.price)}`}
+                      amount={entry.subtotal}
+                    />
+                  ))}
+                  {(order.customDryCleanPrice ?? 0) > 0 && (
+                    <LineItem title="Dry clean lainnya" detail="Sesuai nota kasir" amount={order.customDryCleanPrice ?? 0} />
+                  )}
+                </div>
+
+                <dl className="mt-4 flex flex-col gap-2 border-t border-ink/[0.08] pt-4 text-ui tabular-nums text-ink-2">
+                  <div className="flex justify-between">
+                    <dt>Subtotal</dt>
+                    <dd>{formatRupiah(order.subtotalRaw)}</dd>
                   </div>
-                );
-              })}
-            </div>
-          )}
-
-          <div className="h-px bg-slate-200" />
-
-          {/* Metadata 2 Kolom */}
-          <div className="grid grid-cols-2 gap-y-3.5 gap-x-4 text-sm">
-            <div>
-              <p className="text-xs text-slate-500">No. Nota</p>
-              <p className="font-semibold text-slate-900 tabular-nums mt-0.5">
-                #{order.orderCode}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500">Pelanggan</p>
-              <p className="font-semibold text-slate-900 mt-0.5">{order.customerName}</p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500">Tanggal masuk</p>
-              <p className="font-semibold text-slate-900 mt-0.5">{order.createdAtLabel}</p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500">Estimasi selesai</p>
-              <p className="font-semibold text-slate-900 mt-0.5">
-                {order.estimateDateLabel} ·{' '}
-                {order.estimateTimeLabel.replace('pukul ', '').replace(' WIB', '')}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500">Kasir</p>
-              <p className="font-semibold text-slate-900 mt-0.5">{order.cashierName}</p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500">Pembayaran</p>
-              <p className="font-semibold text-slate-900 mt-0.5">
-                {getPaymentMethodLabel(order.paymentMethod)}
-              </p>
-            </div>
-          </div>
-
-          <div className="h-px bg-slate-200" />
-
-          {/* Rincian Biaya */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>Rincian</span>
-              <span>Jumlah</span>
-            </div>
-
-            {order.weightKg > 0 && (
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Kiloan · {order.washModeLabel}
-                  </p>
-                  <p className="text-xs text-slate-500 tabular-nums">
-                    {order.packageLabel} · {formatWeightId(order.weightKg)} kg ×{' '}
-                    {formatRupiah(order.pricePerKg)}
-                  </p>
-                </div>
-                <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  {formatRupiah(order.rawKiloanPrice)}
-                </p>
-              </div>
-            )}
-
-            {(order.additionalFee ?? 0) > 0 && (
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Treatment Noda / Khusus
-                  </p>
-                  <p className="text-xs text-slate-500">Biaya flat per nota</p>
-                </div>
-                <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  {formatRupiah(order.additionalFee ?? 0)}
-                </p>
-              </div>
-            )}
-
-            {order.selectedSatuan.map((entry) => (
-              <div key={entry.item.id} className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Satuan · {entry.item.name}
-                  </p>
-                  <p className="text-xs text-slate-500 tabular-nums">
-                    {entry.quantity} × {formatRupiah(entry.item.price)}
-                  </p>
-                </div>
-                <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  {formatRupiah(entry.subtotal)}
-                </p>
-              </div>
-            ))}
-
-            {(order.customSatuanPrice ?? 0) > 0 && (
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Item Satuan Lainnya
-                  </p>
-                  <p className="text-xs text-slate-500">Input nominal manual</p>
-                </div>
-                <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  {formatRupiah(order.customSatuanPrice ?? 0)}
-                </p>
-              </div>
-            )}
-
-            {order.selectedDryClean?.map((entry) => (
-              <div key={`dc-${entry.item.id}`} className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Dry Clean · {entry.item.name}
-                  </p>
-                  <p className="text-xs text-slate-500 tabular-nums">
-                    {entry.quantity} × {formatRupiah(entry.item.price)}
-                  </p>
-                </div>
-                <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  {formatRupiah(entry.subtotal)}
-                </p>
-              </div>
-            ))}
-
-            {(order.customDryCleanPrice ?? 0) > 0 && (
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-sm font-semibold text-slate-900">
-                    Dry Clean Lainnya
-                  </p>
-                  <p className="text-xs text-slate-500">Input nominal manual</p>
-                </div>
-                <p className="text-sm font-semibold text-slate-900 tabular-nums">
-                  {formatRupiah(order.customDryCleanPrice ?? 0)}
-                </p>
-              </div>
-            )}
-
-            <div className="border-t border-dashed border-slate-300 my-1" />
-
-            <div className="flex items-center justify-between text-sm text-slate-600">
-              <span>Subtotal</span>
-              <span className="tabular-nums">{formatRupiah(order.subtotalRaw)}</span>
-            </div>
-
-            {order.roundingDelta !== 0 && (
-              <div className="flex items-center justify-between text-sm text-slate-600">
-                <span>Pembulatan</span>
-                <span className="tabular-nums">{formatRupiah(order.roundingDelta)}</span>
-              </div>
-            )}
-
-            {/* Total Box */}
-            <div className="rounded-xl bg-brand-50 px-4 py-3.5 flex items-center justify-between">
-              <span className="text-base font-bold text-slate-900">Total</span>
-              <span className="text-[28px] font-bold text-slate-900 tabular-nums">
-                {formatRupiah(order.totalPrice)}
-              </span>
-            </div>
-
-            {order.paymentStatus === 'PAID' &&
-              order.paymentMethod === 'CASH' &&
-              order.cashReceived > 0 && (
-                <div className="space-y-1.5 pt-1 text-sm text-slate-600">
-                  <div className="flex items-center justify-between">
-                    <span>Dibayar tunai</span>
-                    <span className="tabular-nums">{formatRupiah(order.cashReceived)}</span>
+                  {order.roundingDelta !== 0 && (
+                    <div className="flex justify-between">
+                      <dt>Pembulatan</dt>
+                      <dd>{formatRupiah(order.roundingDelta)}</dd>
+                    </div>
+                  )}
+                  <div className="mt-2 flex items-baseline justify-between text-ink">
+                    <dt className="text-section font-bold">Total</dt>
+                    <dd className="text-[30px] font-extrabold leading-none tracking-[-0.015em]">
+                      {formatRupiah(order.totalPrice)}
+                    </dd>
                   </div>
-                  <div className="flex items-center justify-between">
-                    <span>Kembalian</span>
-                    <span className="tabular-nums">{formatRupiah(order.changeAmount)}</span>
-                  </div>
-                </div>
+                  {order.paymentStatus === 'PAID' && order.paymentMethod === 'CASH' && order.cashReceived > 0 && (
+                    <>
+                      <div className="mt-1 flex justify-between">
+                        <dt>Dibayar tunai</dt>
+                        <dd>{formatRupiah(order.cashReceived)}</dd>
+                      </div>
+                      <div className="flex justify-between">
+                        <dt>Kembalian</dt>
+                        <dd>{formatRupiah(order.changeAmount)}</dd>
+                      </div>
+                    </>
+                  )}
+                  {order.paymentStatus === 'UNPAID' && amountDue > 0 && (
+                    <div className="mt-1 flex justify-between font-semibold text-warning">
+                      <dt>Sisa tagihan saat ambil</dt>
+                      <dd>{formatRupiah(amountDue)}</dd>
+                    </div>
+                  )}
+                </dl>
+              </div>
+            </article>
+          </RevealItem>
+
+          <RevealItem>
+            <section className="mt-8 px-1" aria-labelledby="ketentuan-title">
+              <h2 id="ketentuan-title" className="text-section font-bold text-ink">
+                Ketentuan pengambilan
+              </h2>
+              <ul className="mt-2 list-disc space-y-1 pl-5 text-ui text-ink-2 marker:text-ink-3">
+                <li>Tunjukkan nota ini (layar HP atau cetak) saat mengambil cucian.</li>
+                <li>Cek cucian di tempat. Keluhan paling lambat 1×24 jam setelah diambil.</li>
+                <li>Cucian yang tidak diambil lebih dari 30 hari di luar tanggung jawab kami.</li>
+              </ul>
+              {order.notes && (
+                <p className="mt-3 text-ui text-ink-3">
+                  Catatan cucian: <span className="text-ink-2">{order.notes}</span>
+                </p>
               )}
-          </div>
-        </article>
+            </section>
 
-        {/* Ketentuan Pengambilan */}
-        <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-2">
-          <h3 className="text-sm font-bold text-slate-900">Ketentuan pengambilan</h3>
-          <ul className="text-xs text-slate-600 space-y-1 list-disc pl-4 leading-[18px]">
-            <li>Tunjukkan nota ini (layar HP atau cetak) saat mengambil cucian.</li>
-            <li>Cek cucian di tempat. Keluhan paling lambat 1×24 jam setelah diambil.</li>
-            <li>Cucian yang tidak diambil lebih dari 30 hari di luar tanggung jawab kami.</li>
-          </ul>
-          {order.notes && (
-            <p className="text-xs text-slate-500 pt-1">
-              Catatan cucian: <span className="text-slate-700">{order.notes}</span>
+            <div className="no-print mt-8 grid gap-3 sm:grid-cols-2">
+              <a
+                href={shareHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-12 items-center justify-center gap-2 rounded-full bg-brand-600 px-5 text-[15px] font-semibold text-white transition-[transform,background-color] duration-150 ease-out hover:bg-brand-700 active:scale-[0.98] [&_svg]:size-[18px]"
+              >
+                <Send aria-hidden="true" />
+                {canSendToCustomer ? 'Kirim ke WhatsApp pelanggan' : 'Bagikan lewat WhatsApp'}
+              </a>
+              <Button variant="secondary" onClick={() => window.print()} className="h-12 w-full">
+                <Printer aria-hidden="true" />
+                Download / Cetak Nota
+              </Button>
+            </div>
+
+            <p className="no-print mt-8 text-center text-caption text-ink-3">
+              {OUTLET_ADDRESS} · {OUTLET_HOURS}
+              <br />
+              Halaman ini bisa dibuka tanpa login.
             </p>
-          )}
-        </section>
-
-        {/* Tombol Aksi */}
-        <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <a
-            href={
-              !isAuthenticated || order.customerPhone.includes('*')
-                ? `https://wa.me/?text=${encodeURIComponent(shareText)}`
-                : toWhatsAppLink(order.customerPhone, shareText)
-            }
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg bg-brand-600 text-white hover:bg-brand-800 font-semibold text-sm transition-all"
-          >
-            <Send className="w-4 h-4" />
-            <span>{isAuthenticated ? 'Kirim / Bagikan via WhatsApp' : 'Bagikan via WhatsApp'}</span>
-          </a>
-
-          <Button
-            variant="secondary"
-            size="md"
-            onClick={() => window.print()}
-            className="w-full"
-          >
-            <Download className="w-4 h-4 text-slate-600" />
-            <span>Download Nota</span>
-          </Button>
-        </div>
-
-        <p className="no-print text-center text-xs text-slate-500 pb-4">
-          {isAuthenticated
-            ? `Mode Kasir & Pemilik · Nota #${order.orderCode}.`
-            : `Nota digital publik JB Laundry · Nota #${order.orderCode}.`}
-        </p>
-      </div>
+          </RevealItem>
+        </RevealGroup>
+      </main>
     </div>
   );
 }

@@ -929,7 +929,14 @@ export function CashierPosPage(): JSX.Element {
               }}
               onWeightBlur={() => {
                 if (!weightInput.trim()) return;
-                setOrClearFieldError('weight_kg', validateLaundryWeight(weightInput, 'final'));
+                const err = validateLaundryWeight(weightInput, 'final');
+                setOrClearFieldError('weight_kg', err);
+                if (!err) {
+                  const rounded = parseWeightInput(weightInput);
+                  if (Number.isFinite(rounded) && rounded > 0) {
+                    setWeightInput(formatWeightId(rounded));
+                  }
+                }
               }}
               onHasTreatmentChange={setHasTreatment}
             />

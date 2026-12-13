@@ -49,7 +49,8 @@ export function formatWeightId(weight: number): string {
 }
 
 /**
- * Mengurai input berat dari pengguna (mendukung koma dan titik), maks 2 angka di belakang koma.
+ * Mengurai input berat dari pengguna (mendukung koma dan titik) dengan pembulatan
+ * 1 angka di belakang koma memakai aturan half-down (mis. 3,25 -> 3,2; 3,26 -> 3,3).
  */
 export function parseWeightInput(raw: string): number {
   const cleaned = raw.trim().replace(/\s+/g, '').replace(',', '.');
@@ -58,7 +59,16 @@ export function parseWeightInput(raw: string): number {
   }
   const value = Number(cleaned);
   if (!Number.isFinite(value)) return NaN;
-  return Math.round(value * 100) / 100;
+
+  const [intPartStr, fracPartStr = ''] = cleaned.split('.');
+  const intPart = Number(intPartStr);
+  const tenths = fracPartStr.length > 0 ? Number(fracPartStr[0]) : 0;
+  const remainder = fracPartStr.slice(1).replace(/0+$/, '');
+  const shouldRoundUp =
+    remainder.length > 0 &&
+    (remainder[0] > '5' || (remainder[0] === '5' && remainder.length > 1));
+  const totalTenths = intPart * 10 + tenths + (shouldRoundUp ? 1 : 0);
+  return totalTenths / 10;
 }
 
 export const MAX_LAUNDRY_WEIGHT_KG = 50;
@@ -165,16 +175,16 @@ export function validateLaundryWeight(
     return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
   }
 
-  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
-    return 'Berat cucian maksimal 2 angka di belakang koma (contoh: 3,25).';
+  const rounded = parseWeightInput(normalized);
+  if (!Number.isFinite(rounded) || rounded > MAX_LAUNDRY_WEIGHT_KG) {
+    return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
   }
 
-  const rounded = parseWeightInput(normalized);
-  if (!Number.isFinite(rounded) || rounded <= 0) {
+  if (rounded <= 0) {
     if (mode === 'live' && (normalized === '0' || normalized === '0.0')) {
       return undefined;
     }
-    return 'Berat cucian harus lebih dari 0 kg.';
+    return 'Berat cucian harus lebih dari 0 kg setelah pembulatan (minimal 0,1 kg).';
   }
 
   return undefined;

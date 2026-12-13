@@ -173,7 +173,14 @@ export function AntreanPickUpPage(): JSX.Element {
 
   const handleWeightBlur = (): void => {
     if (!weightInput.trim()) return;
-    setWeightError(validateLaundryWeight(weightInput, 'final'));
+    const err = validateLaundryWeight(weightInput, 'final');
+    setWeightError(err);
+    if (!err) {
+      const rounded = parseWeightInput(weightInput);
+      if (Number.isFinite(rounded) && rounded > 0) {
+        setWeightInput(formatWeightId(rounded));
+      }
+    }
   };
 
   const focusWeightInput = (): void => {

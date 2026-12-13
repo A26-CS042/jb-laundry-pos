@@ -65,11 +65,6 @@ export function ServiceSelectionCard({
 }: ServiceSelectionCardProps): JSX.Element {
   const activeTariffMap = getTariffMapForMode(catalog, washMode);
 
-  const roundingDescription =
-    catalog.rounding.mode === 'FLOOR'
-      ? 'Harga dihitung otomatis dari berat × tarif paket. Total dibulatkan ke bawah ke ribuan terdekat sesuai aturan outlet.'
-      : 'Harga dihitung otomatis dari berat × tarif paket. Total dibulatkan ke ribuan terdekat sesuai aturan outlet.';
-
   return (
     <section
       aria-labelledby="heading-layanan"
@@ -80,9 +75,11 @@ export function ServiceSelectionCard({
         <h2 id="heading-layanan" className="text-base font-semibold text-slate-900 leading-[22.4px]">
           Layanan
         </h2>
-        <span className="text-xs text-slate-500 leading-[18px]">
-          {isLoadingTariffs ? 'Memuat tarif...' : 'Tarif dari Pengaturan Tarif'}
-        </span>
+        {isLoadingTariffs && (
+          <span className="text-xs text-slate-500 leading-[18px]">
+            Memuat tarif...
+          </span>
+        )}
       </div>
 
       {/* Segmented Control: Kiloan vs Satuan */}
@@ -273,7 +270,7 @@ export function ServiceSelectionCard({
 
             <div className="flex-1 w-full sm:pt-[26px]">
               <div className="bg-slate-100 rounded-lg px-3 py-2.5 text-xs text-slate-500 leading-[18px]">
-                {roundingDescription}
+                Harga dihitung otomatis dari berat × tarif paket.
               </div>
             </div>
           </div>

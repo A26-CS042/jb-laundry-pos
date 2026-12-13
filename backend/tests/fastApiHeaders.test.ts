@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseFastApiCustomHeaders } from '../src/config/env';
+import { normalizeServiceUrl, parseFastApiCustomHeaders } from '../src/config/env';
 import { buildFastApiHeaders } from '../src/config/axios';
 
 test('parseFastApiCustomHeaders returns empty object when undefined or blank', () => {
@@ -56,4 +56,11 @@ test('buildFastApiHeaders merges optional custom headers with default gateway he
     'X-Client-Source': 'express-backend-gateway',
     'CF-Access-Client-Id': 'id',
   });
+});
+
+test('normalizeServiceUrl trims whitespace and trailing slashes with fallback when blank', () => {
+  assert.equal(normalizeServiceUrl(' https://ai.example.com/// '), 'https://ai.example.com');
+  assert.equal(normalizeServiceUrl('http://localhost:8000/'), 'http://localhost:8000');
+  assert.equal(normalizeServiceUrl('   '), 'http://localhost:8000');
+  assert.equal(normalizeServiceUrl(undefined), 'http://localhost:8000');
 });

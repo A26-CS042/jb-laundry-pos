@@ -30,7 +30,9 @@ for (const weight of [undefined, 0, -3, '']) {
   });
 }
 
-test('rejects weight above DECIMAL(5,2) capacity', () => {
+test('accepts weight up to 50 kg and rejects weight above operational limit', () => {
+  assert.deepEqual(errorFields(createOrder, { ...base, weight_kg: 50 }), []);
+  assert.deepEqual(errorFields(createOrder, { ...base, weight_kg: 50.01 }), ['weight_kg']);
   assert.deepEqual(errorFields(createOrder, { ...base, weight_kg: 1000 }), ['weight_kg']);
 });
 

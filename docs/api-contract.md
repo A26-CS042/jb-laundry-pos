@@ -67,7 +67,7 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 
 | Akses | Endpoint |
 | --- | --- |
-| Publik | `GET /health`, `GET /services`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
+| Publik | `GET /health`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
 | Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp`, `GET /customers`, `GET /customers/:phone/churn-risk` |
 | Pemilik (`OWNER`) | `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
 
@@ -140,7 +140,7 @@ Katalog tarif aktif dan aturan pembulatan.
 | `clothing_type` | enum | wajib |
 | `laundry_type` | enum | wajib |
 | `additional_service` | enum | default `TIDAK_ADA`; wajib varian setrika bila `laundry_type = KHUSUS` |
-| `weight_kg` | number | `BIASA`/`BIASA_SATUAN`: wajib `> 0`, maks 999.99, 2 desimal. `SATUAN`: `0` atau dikosongkan |
+| `weight_kg` | number | `BIASA`/`BIASA_SATUAN`: wajib `> 0`, maks 50, 2 desimal. `SATUAN`: `0` atau dikosongkan |
 | `satuan_price` | integer | `SATUAN`/`BIASA_SATUAN`: wajib `> 0`. `BIASA`: `0` atau dikosongkan |
 | `notes` | string \| null | opsional, maks 500 |
 | `raw_whatsapp_text`, `ai_intent_result`, `ai_extracted_metadata` | — | opsional, diisi bila order berasal dari parser WA |
@@ -295,6 +295,40 @@ Respons `201`:
 
 Penolakan: `409` bila order sudah lunas atau dibatalkan, `422` bila `amount` melebihi sisa tagihan.
 
+### `GET /orders/track/:code` (publik)
+
+Pelacakan status cucian dan rincian layanan/tagihan untuk halaman utama pelanggan (`chatRateLimiter`, header `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`). `:code` menerima kode nota utuh `JBL-YYYYMMDD-NNN` (toleransi spasi, `#`, dan huruf kecil) atau UUID order. Kode parsial atau nama pelanggan ditolak `400`; pesanan tidak ada mengembalikan `404`.
+
+- `matched_by: "ORDER_CODE"`: **bebas PII** — tidak memuat `id`, `receipt_url`, `customer_name`, `customer_phone`, `pickup_address`, maupun `notes`.
+- `matched_by: "ORDER_ID"`: pemegang UUID mendapat `id` dan `receipt_url` (tanpa data pribadi lain).
+- Jika `estimated_completion_at` di database `null`, dihitung memakai fallback SLA tabel `services`.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "matched_by": "ORDER_CODE",
+    "order_code": "JBL-20261212-001",
+    "order_status": "READY",
+    "order_source": "WHATSAPP",
+    "status_reason": null,
+    "payment_status": "PAID",
+    "created_at": "2026-12-12T03:00:00.000Z",
+    "estimated_completion_at": "2026-12-15T03:00:00.000Z",
+    "service": {
+      "clothing_type": "BIASA_SATUAN",
+      "laundry_type": "REGULER",
+      "laundry_type_name": "Cuci Komplit Reguler",
+      "additional_service": "TREATMENT",
+      "additional_service_name": "Treatment Noda / Khusus",
+      "weight_kg": 3.5
+    },
+    "pricing": { "price_per_kg": 7000, "kiloan_subtotal": 25000, "additional_fee": 10000, "satuan_price": 45000, "total_price": 80000 },
+    "payment": { "status": "PAID", "amount_paid": 80000, "amount_due": 0, "methods": ["CASH", "QRIS"] }
+  }
+}
+```
+
 ### `GET /orders/:id/receipt` (publik)
 
 Data nota digital untuk halaman `/nota/:orderId`. Dapat dibuka siapa pun yang memegang tautan (ID order berupa UUID acak), jadi hanya memuat data yang wajar tercetak di nota: nomor HP disamarkan, alamat jemput, catatan, dan data chat/AI tidak ikut. Respons diberi header `Cache-Control: no-store` dan `X-Robots-Tag: noindex, nofollow`.
@@ -422,9 +456,9 @@ Default: 30 hari terakhir. Distribusi order per `laundry_type`, `clothing_type`,
 }
 ```
 
-#### `GET /dashboard/load-projection?date`
+#### `GET /dashboard/load-projection?date&days`
 
-Default: besok. Meneruskan prediksi Demand Forecasting dari FastAPI (`POST /api/v1/predict-demand` dengan payload `{ n_days, history, as_of }` dari riwayat 21 hari terakhir di PostgreSQL, timeout 2000 ms). Bila layanan DS gagal atau offline, dipakai baseline rata-rata 4 hari yang sama di minggu-minggu sebelumnya (hari tanpa order dihitung 0); bila belum ada riwayat sama sekali, nilainya `null`.
+Default (tanpa `date`): memproyeksikan **7 hari ke depan** dimulai besok (`n_days = 7`, bisa diubah lewat query opsional `days=1..7`) dengan `as_of = hari ini`. Jika `date` disertakan dalam rentang 1–7 hari ke depan, `n_days` minimal mengikuti horizon `date` (`days` opsional untuk memperpanjang hingga 7). Jika riwayat 21 hari di PostgreSQL masih kosong, backend **tidak** memanggil FastAPI agar tidak memakai dataset bawaan (`default_csv`), dan bila FastAPI mengembalikan `data_source = "default_csv"` tetap ditolak ke fallback baseline rata-rata 4 hari yang sama sebelumnya (atau `null` bila belum ada riwayat).
 
 ```json
 {
@@ -642,11 +676,13 @@ Menerima 11 fitur perilaku pelanggan DS (`frequency`, `total_belanja_rp`, `rata_
 
 ### `POST /chat` (proxy chatbot website, publik)
 
-Menerima `{ "session_id": "…", "messages": [{ "role": "user" | "assistant", "content": "…" }] }` (atau `{ "message": "…", "session_id": "…" }`), meneruskannya ke `POST /api/v1/chat` FastAPI (UDRIL + Adaptive FAISS RAG + Server-Driven UI blocks), mencatat log intent ke `ai_parsing_logs`, serta mengembalikan balasan beserta `blocks`, `quick_replies`, `server_action`, `server_action_result`, dan fallback lokal bila layanan AI offline.
+Menerima `{ "session_id": "…", "messages": [{ "role": "user" | "assistant", "content": "…" }] }` (atau `{ "message": "…", "session_id": "…" }`), meneruskannya ke `POST /api/v1/chat` FastAPI (UDRIL + Adaptive FAISS RAG + Server-Driven UI blocks) dengan timeout khusus `FASTAPI_CHAT_TIMEOUT_MS` (default `9000` ms), mencatat log intent ke `ai_parsing_logs`, serta mengembalikan balasan beserta `blocks`, `quick_replies`, `server_action`, `server_action_result`, dan fallback lokal bila layanan AI offline.
+
+Pada fallback lokal: pertanyaan FAQ operasional (jam buka, lokasi/pick-up, metode pembayaran) dan sapaan dipetakan ke intent `INFO_FAQ`, sedangkan `TANYA_TARIF` memisahkan sub-tabel Kiloan, Setrika/Treatment, dan Satuan/Dry Clean.
 
 #### `server_action_result` untuk `LOOKUP_ORDER`
 
-Endpoint ini publik, jadi `LOOKUP_ORDER` dari FastAPI hanya dieksekusi dengan referensi pesanan yang exact di `server_action.order_id`, dan hasilnya maksimal satu pesanan. `server_action.customer_name` diabaikan: potongan nama tidak pernah dipakai untuk mencari pesanan, sehingga input generik atau parsial tidak mengembalikan data pelanggan lain.
+Endpoint ini publik, jadi `LOOKUP_ORDER` dari FastAPI hanya dieksekusi dengan referensi pesanan yang exact di `server_action.order_id` (atau diekstrak dari pesan user terakhir bila FastAPI mengirim `LOOKUP_ORDER` dengan `order_id` kosong), dan hasilnya maksimal satu pesanan. `server_action.customer_name` diabaikan: potongan nama tidak pernah dipakai untuk mencari pesanan, sehingga input generik atau parsial tidak mengembalikan data pelanggan lain.
 
 | `server_action.order_id` | Hasil |
 | --- | --- |
@@ -676,5 +712,5 @@ Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP)
 - `created_by` (order), `recorded_by` (transaksi), dan `requested_by` (log `POST /ai/parse-whatsapp`) diisi otomatis dari pengguna yang login. Log `POST /chat` publik tetap `null`.
 - `JWT_SECRET` wajib diisi (minimal 32 karakter). Atribut cookie sesi diatur lewat `AUTH_COOKIE_NAME`, `AUTH_COOKIE_SAMESITE`, `AUTH_COOKIE_SECURE`, dan `AUTH_COOKIE_DOMAIN` (lihat `backend/.env.example`).
 - Alamat tautan nota memakai `PUBLIC_WEB_URL` (default sama dengan `CLIENT_ORIGIN`); nama usaha di nota memakai `BUSINESS_NAME`.
-- Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`).
+- Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`), kecuali `POST /chat` yang memakai `FASTAPI_CHAT_TIMEOUT_MS` (default 9000 ms).
 - Migrasi `20261209101655_order_lifecycle_sla_snapshot` menambah `estimate_source` dan `status_reason`, tiga indeks `orders`, serta menormalkan `customer_phone` lama ke format `08…` sekali jalan. Jalankan `npx prisma migrate dev` (lokal) atau `npx prisma migrate deploy` setelah pull.

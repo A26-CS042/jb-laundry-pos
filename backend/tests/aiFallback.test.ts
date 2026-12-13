@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildChatFallback, buildChurnFallback, parseLocally3D } from '../src/services/aiFallback.service';
+import { enrichChatServerAction } from '../src/services/aiDsClient.service';
 import { normalizeChatMessages } from '../src/controllers/ai.controller';
 
 test('parseLocally3D extracts 3D laundry entities and flags manual review', () => {
@@ -94,4 +95,70 @@ test('normalizeChatMessages keeps messages[] or wraps shorthand message', () => 
   assert.deepEqual(normalizeChatMessages({ message: 'Cek tarif reguler' }), [
     { role: 'user', content: 'Cek tarif reguler' },
   ]);
+});
+
+test('buildChatFallback maps operational FAQ and greetings to INFO_FAQ without triggering TANYA_TARIF or OUT_OF_DOMAIN', () => {
+  const hours = buildChatFallback('s-faq-1', [{ role: 'user', content: 'Jam buka JB Laundry jam berapa?' }]);
+  assert.equal(hours.message.meta.classifier_top_intent, 'INFO_FAQ');
+  assert.match(hours.message.text, /07\.00–21\.00 WIB/);
+
+  const location = buildChatFallback('s-faq-2', [{ role: 'user', content: 'Alamat outlet dimana kak?' }]);
+  assert.equal(location.message.meta.classifier_top_intent, 'INFO_FAQ');
+  assert.match(location.message.text, /Form Pick-Up/);
+
+  const payment = buildChatFallback('s-faq-3', [{ role: 'user', content: 'Bisa bayar pakai QRIS atau transfer BCA?' }]);
+  assert.equal(payment.message.meta.classifier_top_intent, 'INFO_FAQ');
+  assert.match(payment.message.text, /QRIS/);
+
+  const greeting = buildChatFallback('s-faq-4', [{ role: 'user', content: 'Halo kak' }]);
+  assert.equal(greeting.message.meta.classifier_top_intent, 'INFO_FAQ');
+
+  const nightGreeting = buildChatFallback('s-faq-5', [{ role: 'user', content: 'Selamat malam admin!' }]);
+  assert.equal(nightGreeting.message.meta.classifier_top_intent, 'INFO_FAQ');
+
+  const unrelated = buildChatFallback('s-faq-6', [{ role: 'user', content: 'Buatkan resep nasi goreng' }]);
+  assert.equal(unrelated.message.meta.classifier_top_intent, 'OUT_OF_DOMAIN');
+});
+
+test('buildChatFallback splits price_table sub-tables for setrika, satuan, and kiloan queries', () => {
+  const setrika = buildChatFallback('s-price-1', [{ role: 'user', content: 'Berapa tarif setrika saja dan treatment noda?' }]);
+  const setrikaBlock = setrika.message.blocks[0] as { type: string; groups: Array<{ items: Array<{ label: string }> }> };
+  assert.equal(setrikaBlock.type, 'price_table');
+  assert.ok(setrikaBlock.groups[0].items.some((item) => item.label === 'Setrika Express'));
+  assert.ok(!setrikaBlock.groups[0].items.some((item) => item.label === 'Cuci Komplit Reguler'));
+
+  const satuan = buildChatFallback('s-price-2', [{ role: 'user', content: 'Harga cuci bed cover satuan dan dry clean berapa?' }]);
+  const satuanBlock = satuan.message.blocks[0] as { type: string; groups: Array<{ items: Array<{ label: string }> }> };
+  assert.equal(satuanBlock.type, 'price_table');
+  assert.ok(satuanBlock.groups[0].items.some((item) => item.label === 'Dry Clean'));
+
+  const kiloan = buildChatFallback('s-price-3', [{ role: 'user', content: 'Tarif cuci kiloan express berapa?' }]);
+  const kiloanBlock = kiloan.message.blocks[0] as { type: string; groups: Array<{ items: Array<{ label: string }> }> };
+  assert.equal(kiloanBlock.type, 'price_table');
+  assert.ok(kiloanBlock.groups[0].items.some((item) => item.label === 'Cuci Komplit Express'));
+});
+
+test('enrichChatServerAction fills missing LOOKUP_ORDER order_id from user message when valid', () => {
+  const orderId = '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
+
+  assert.deepEqual(
+    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: null }, 'Tolong cek #jbl-20261212-001 ya'),
+    { type: 'LOOKUP_ORDER', order_id: 'JBL-20261212-001' }
+  );
+  assert.deepEqual(
+    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: '' }, `Nota saya https://jblaundry.example/nota/${orderId}`),
+    { type: 'LOOKUP_ORDER', order_id: orderId }
+  );
+  assert.deepEqual(
+    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: 'JBL-20261212-009' }, 'Cek #jbl-20261212-001'),
+    { type: 'LOOKUP_ORDER', order_id: 'JBL-20261212-009' }
+  );
+  assert.deepEqual(
+    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: null }, 'Cek atas nama Demo JBL-20261212'),
+    { type: 'LOOKUP_ORDER', order_id: null }
+  );
+  assert.deepEqual(
+    enrichChatServerAction({ type: 'CREATE_COMPLAINT', complaint_summary: 'baju luntur' }, 'JBL-20261212-001 rusak'),
+    { type: 'CREATE_COMPLAINT', complaint_summary: 'baju luntur' }
+  );
 });

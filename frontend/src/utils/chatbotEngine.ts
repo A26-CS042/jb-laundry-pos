@@ -15,7 +15,13 @@ import {
   BackendChatUiBlock,
   BackendChatUiResponse,
 } from '../services/posApi';
-import { OUTLET_OWNER_NAME, OUTLET_WA_PHONE } from '../config/outlet';
+import {
+  OUTLET_ADDRESS,
+  OUTLET_HOURS,
+  OUTLET_NAME,
+  OUTLET_OWNER_NAME,
+  OUTLET_WA_PHONE,
+} from '../config/outlet';
 import { formatIndonesianDateInfo, formatRupiah, formatWeightId, toWhatsAppLink } from './format';
 import { DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from './pricing';
 
@@ -1070,12 +1076,15 @@ export function buildLocalChatReply(
 
   // 6. Info FAQ Operasional (Jam buka, alamat, metode pembayaran)
   if (isFaqIntent) {
+    const outletHoursText = /wib$/i.test(OUTLET_HOURS.trim())
+      ? OUTLET_HOURS.trim()
+      : `${OUTLET_HOURS.trim()} WIB`;
     const parts: string[] = [];
     if (/(?:jam|buka|tutup|operasional|minggu)/i.test(lower)) {
-      parts.push('JB Laundry buka setiap hari (Senin–Minggu) pukul 07.00–21.00 WIB.');
+      parts.push(`Jam operasional ${OUTLET_NAME}: ${outletHoursText} (setiap hari Senin–Minggu).`);
     }
     if (/(?:alamat|lokasi|dimana|di\s+mana|duren\s+sawit|outlet)/i.test(lower)) {
-      parts.push('Outlet berlokasi di Jl. Raya Duren Sawit No. 21, Jakarta Timur.');
+      parts.push(`Outlet berlokasi di ${OUTLET_ADDRESS}.`);
     }
     if (/(?:bayar|pembayaran|qris|transfer|bca|tunai|cash)/i.test(lower)) {
       parts.push('Pembayaran dapat menggunakan Tunai (Cash), QRIS, maupun Transfer BCA.');
@@ -1083,7 +1092,7 @@ export function buildLocalChatReply(
     const text =
       parts.length > 0
         ? `${parts.join(' ')} Ada lagi yang bisa saya bantu, Kak?`
-        : 'JB Laundry buka setiap hari pukul 07.00–21.00 WIB di Jl. Raya Duren Sawit No. 21 dan menerima pembayaran Tunai, QRIS, maupun Transfer BCA.';
+        : `${OUTLET_NAME} beroperasi setiap hari (${outletHoursText}) di ${OUTLET_ADDRESS} dan menerima pembayaran Tunai, QRIS, maupun Transfer BCA.`;
 
     return {
       botMessage: {

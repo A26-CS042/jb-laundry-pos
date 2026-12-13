@@ -146,12 +146,18 @@ export function CustomerHomePage(): JSX.Element {
   };
 
   const trackedStatusMeta = trackedOrder ? getTrackedStatusMeta(trackedOrder) : null;
+  const isTrackedOrderPaid = trackedOrder
+    ? (trackedOrder.payment?.status ?? trackedOrder.payment_status) === 'PAID'
+    : false;
   const trackedCreatedInfo = trackedOrder
     ? formatIndonesianDateInfo(new Date(trackedOrder.created_at))
     : null;
   const trackedEstimateInfo = trackedOrder?.estimated_completion_at
     ? formatCompletionEstimate(new Date(trackedOrder.estimated_completion_at), 0)
     : null;
+  const trackedEstimateDisplay = trackedEstimateInfo
+    ? `${trackedEstimateInfo.dateLabel} · ${trackedEstimateInfo.timeLabel.replace('pukul ', '')}`
+    : '-';
   const trackedServiceTitle = trackedOrder
     ? trackedOrder.service.laundry_type === 'KHUSUS'
       ? trackedOrder.service.additional_service_name
@@ -162,7 +168,7 @@ export function CustomerHomePage(): JSX.Element {
   const trackedPaymentLabel = trackedOrder
     ? trackedOrder.payment.methods.length > 0
       ? trackedOrder.payment.methods.map((m) => getPaymentMethodLabel(m)).join(' + ')
-      : trackedOrder.payment.status === 'PAID'
+      : isTrackedOrderPaid
       ? 'Lunas'
       : 'Bayar saat pengambilan'
     : '';
@@ -322,8 +328,8 @@ export function CustomerHomePage(): JSX.Element {
                     </div>
                     <div className="flex flex-wrap items-center justify-end gap-1.5">
                       <Badge variant={trackedStatusMeta.variant}>{trackedStatusMeta.label}</Badge>
-                      <Badge variant={trackedOrder.payment_status === 'PAID' ? 'success' : 'warning'}>
-                        {trackedOrder.payment_status === 'PAID' ? 'Lunas' : 'Belum Lunas'}
+                      <Badge variant={isTrackedOrderPaid ? 'success' : 'warning'}>
+                        {isTrackedOrderPaid ? 'Lunas' : 'Belum Lunas'}
                       </Badge>
                     </div>
                   </div>
@@ -393,12 +399,7 @@ export function CustomerHomePage(): JSX.Element {
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-slate-500">Estimasi selesai</span>
                       <span className="font-semibold text-slate-900 tabular-nums">
-                        {trackedEstimateInfo
-                          ? `${trackedEstimateInfo.dateLabel} · ${trackedEstimateInfo.timeLabel.replace(
-                              'pukul ',
-                              ''
-                            )}`
-                          : '-'}
+                        {trackedEstimateDisplay}
                       </span>
                     </div>
                   </div>
@@ -640,8 +641,8 @@ export function CustomerHomePage(): JSX.Element {
             </div>
             <div className="flex flex-col items-end gap-1.5">
               <Badge variant={trackedStatusMeta.variant}>{trackedStatusMeta.label}</Badge>
-              <Badge variant={trackedOrder.payment.status === 'PAID' ? 'success' : 'warning'}>
-                {trackedOrder.payment.status === 'PAID' ? 'Lunas' : 'Belum Lunas'}
+              <Badge variant={isTrackedOrderPaid ? 'success' : 'warning'}>
+                {isTrackedOrderPaid ? 'Lunas' : 'Belum Lunas'}
               </Badge>
             </div>
           </div>
@@ -723,11 +724,7 @@ export function CustomerHomePage(): JSX.Element {
             <div>
               <p className="text-xs text-slate-500">Estimasi selesai</p>
               <p className="font-semibold text-slate-900 mt-0.5 tabular-nums">
-                {trackedEstimateInfo
-                  ? `${trackedEstimateInfo.dateLabel} · ${trackedEstimateInfo.timeLabel
-                      .replace('pukul ', '')
-                      .replace(' WIB', '')}`
-                  : '-'}
+                {trackedEstimateDisplay}
               </p>
             </div>
           </div>
@@ -786,13 +783,6 @@ export function CustomerHomePage(): JSX.Element {
             )}
 
             <div className="border-t border-dashed border-slate-300 my-1" />
-
-            <div className="flex items-center justify-between text-sm text-slate-600">
-              <span>Subtotal</span>
-              <span className="tabular-nums">
-                {formatRupiah(trackedOrder.pricing.total_price)}
-              </span>
-            </div>
 
             <div className="rounded-xl bg-brand-50 px-4 py-3.5 flex items-center justify-between">
               <span className="text-base font-bold text-slate-900">Total</span>

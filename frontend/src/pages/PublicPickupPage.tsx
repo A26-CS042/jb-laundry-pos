@@ -22,7 +22,12 @@ import {
   PickupLocationType,
   PickupQueueItem,
 } from '../types/pos';
-import { formatIndonesianDateInfo, generateDraftOrderCode } from '../utils/format';
+import {
+  formatIndonesianDateInfo,
+  generateDraftOrderCode,
+  normalizePhone,
+  validateIndonesianPhone08,
+} from '../utils/format';
 import {
   formatChecklistSummary,
   parsePickupNoteLocally,
@@ -55,6 +60,7 @@ export function PublicPickupPage(): JSX.Element {
   const [bagType, setBagType] = useState<PickupBagType>('TOTEBAG_JB');
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [note, setNote] = useState<string>(chatPrefill?.note ?? '');
+  const [phoneError, setPhoneError] = useState<string | undefined>(undefined);
   const [submittedItem, setSubmittedItem] = useState<PickupQueueItem | null>(null);
 
   const totalPieces = useMemo(
@@ -79,7 +85,14 @@ export function PublicPickupPage(): JSX.Element {
 
   const handleSubmit = (e: React.FormEvent): void => {
     e.preventDefault();
-    if (!customerName.trim() || !customerPhone.trim()) {
+    const trimmedName = customerName.trim();
+    const phoneValidationError = validateIndonesianPhone08(customerPhone, 'final');
+
+    if (!trimmedName) {
+      if (phoneValidationError) {
+        setPhoneError(phoneValidationError);
+      }
+      document.getElementById('pickup-name')?.focus();
       pushToast(
         'error',
         'Data belum lengkap',
@@ -88,6 +101,18 @@ export function PublicPickupPage(): JSX.Element {
       return;
     }
 
+    if (phoneValidationError) {
+      setPhoneError(phoneValidationError);
+      const phoneInput = document.getElementById('pickup-phone');
+      phoneInput?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (phoneInput instanceof HTMLInputElement) {
+        phoneInput.focus({ preventScroll: true });
+      }
+      pushToast('error', 'Nomor WhatsApp tidak valid', phoneValidationError);
+      return;
+    }
+
+    setPhoneError(undefined);
     const now = new Date();
     const dateInfo = formatIndonesianDateInfo(now);
     const orderCode = generateDraftOrderCode(pickupQueue.length + 17, now);
@@ -108,8 +133,8 @@ export function PublicPickupPage(): JSX.Element {
       id: `pickup-${Date.now()}`,
       orderCode,
       receivedTime: dateInfo.timeWib.replace(' WIB', ''),
-      customerName: customerName.trim(),
-      customerPhone: customerPhone.trim(),
+      customerName: trimmedName,
+      customerPhone: normalizePhone(customerPhone),
       locationType,
       pickupLocation,
       bagType,
@@ -210,6 +235,7 @@ export function PublicPickupPage(): JSX.Element {
                   setSubmittedItem(null);
                   setQuantities({});
                   setNote('');
+                  setPhoneError(undefined);
                 }}
                 className="w-full"
               >
@@ -274,16 +300,14 @@ export function PublicPickupPage(): JSX.Element {
                   >
                     Nama customer
                   </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <Input
-                      id="pickup-name"
-                      value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
-                      placeholder="cth. Budi Santoso"
-                      className="pl-10"
-                    />
-                  </div>
+                  <Input
+                    id="pickup-name"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="cth. Budi Santoso"
+                    autoComplete="name"
+                    leadingIcon={<User className="w-4 h-4" />}
+                  />
                 </div>
 
                 <div>
@@ -293,17 +317,26 @@ export function PublicPickupPage(): JSX.Element {
                   >
                     No. WhatsApp
                   </label>
-                  <div className="relative">
-                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <Input
-                      id="pickup-phone"
-                      type="tel"
-                      value={customerPhone}
-                      onChange={(e) => setCustomerPhone(e.target.value)}
-                      placeholder="0812-0000-0001"
-                      className="pl-10"
-                    />
-                  </div>
+                  <Input
+                    id="pickup-phone"
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    value={customerPhone}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCustomerPhone(val);
+                      setPhoneError(validateIndonesianPhone08(val, 'live'));
+                    }}
+                    onBlur={() => {
+                      if (!customerPhone.trim()) return;
+                      setPhoneError(validateIndonesianPhone08(customerPhone, 'final'));
+                    }}
+                    placeholder="0812-0000-0001"
+                    leadingIcon={<Phone className="w-4 h-4" />}
+                    helperText="Wajib diawali 08 (contoh: 0812-3456-7890)."
+                    error={phoneError}
+                  />
                 </div>
               </div>
 

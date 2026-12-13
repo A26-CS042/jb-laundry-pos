@@ -165,8 +165,13 @@ export function validateLaundryWeight(
     return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
   }
 
-  if (parsed <= 0) {
-    if (mode === 'live' && trimmed === '0') {
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
+    return 'Berat cucian maksimal 2 angka di belakang koma (contoh: 3,25).';
+  }
+
+  const rounded = parseWeightInput(normalized);
+  if (!Number.isFinite(rounded) || rounded <= 0) {
+    if (mode === 'live' && (normalized === '0' || normalized === '0.0')) {
       return undefined;
     }
     return 'Berat cucian harus lebih dari 0 kg.';

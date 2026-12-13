@@ -22,5 +22,5 @@ export function getPublicPickupUrl(): string {
   if (typeof window !== 'undefined' && window.location?.origin) {
     return `${window.location.origin}${basePath}/pickup`;
   }
-  return 'http://localhost:5173/pickup';
+  return '/pickup';
 }

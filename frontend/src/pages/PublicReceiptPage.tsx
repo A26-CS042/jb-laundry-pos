@@ -52,9 +52,11 @@ function getActiveStepIndex(status: UiOrderStatus): number {
 
 export function PublicReceiptPage(): JSX.Element {
   const { orderId } = useParams<{ orderId?: string }>();
-  const { orders } = useApp();
+  const { isAuthenticated, orders } = useApp();
 
-  const localMatch = orders.find((o) => o.id === orderId || o.orderCode === orderId) || null;
+  const localMatch = orderId
+    ? orders.find((o) => o.id === orderId || o.orderCode === orderId) || null
+    : null;
   const lookupUuid =
     orderId && UUID_RE.test(orderId)
       ? orderId
@@ -200,15 +202,16 @@ export function PublicReceiptPage(): JSX.Element {
         <div className="max-w-sm bg-white border border-slate-200 rounded-2xl p-6 space-y-3 shadow-sm">
           <h1 className="text-lg font-bold text-slate-900">Nota Digital Tidak Ditemukan</h1>
           <p className="text-xs text-slate-600 leading-[18px]">
-            Pastikan tautan nota yang dibuka benar, atau kembali ke Daftar Pesanan untuk memilih
-            pesanan.
+            {isAuthenticated
+              ? 'Pastikan tautan nota yang dibuka benar, atau kembali ke Daftar Pesanan untuk memilih pesanan.'
+              : 'Pastikan tautan nota yang dibuka benar, atau kembali ke halaman utama untuk melacak status cucian.'}
           </p>
           <Link
-            to="/pesanan"
+            to={isAuthenticated ? '/pesanan' : '/'}
             className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-lg bg-brand-600 text-white text-sm font-semibold hover:bg-brand-800"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>Kembali ke Daftar Pesanan</span>
+            <span>{isAuthenticated ? 'Kembali ke Daftar Pesanan' : 'Kembali ke Halaman Utama'}</span>
           </Link>
         </div>
       </div>
@@ -232,11 +235,11 @@ export function PublicReceiptPage(): JSX.Element {
         {/* Back button (hidden saat print) */}
         <div className="no-print flex items-center justify-between gap-2 flex-wrap">
           <Link
-            to="/pesanan"
+            to={isAuthenticated ? '/pesanan' : '/'}
             className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-brand-600 transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Kembali ke Daftar Pesanan</span>
+            <span>{isAuthenticated ? 'Kembali ke Daftar Pesanan' : 'Kembali ke Beranda'}</span>
           </Link>
           <div className="flex items-center gap-3">
             {lookupUuid && (
@@ -536,7 +539,7 @@ export function PublicReceiptPage(): JSX.Element {
         <div className="no-print grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <a
             href={
-              order.customerPhone.includes('*')
+              !isAuthenticated || order.customerPhone.includes('*')
                 ? `https://wa.me/?text=${encodeURIComponent(shareText)}`
                 : toWhatsAppLink(order.customerPhone, shareText)
             }
@@ -545,7 +548,7 @@ export function PublicReceiptPage(): JSX.Element {
             className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg bg-brand-600 text-white hover:bg-brand-800 font-semibold text-sm transition-all"
           >
             <Send className="w-4 h-4" />
-            <span>Kirim / Bagikan via WhatsApp</span>
+            <span>{isAuthenticated ? 'Kirim / Bagikan via WhatsApp' : 'Bagikan via WhatsApp'}</span>
           </a>
 
           <Button
@@ -560,7 +563,9 @@ export function PublicReceiptPage(): JSX.Element {
         </div>
 
         <p className="no-print text-center text-xs text-slate-500 pb-4">
-          Akses khusus Kasir &amp; Pemilik · Nota #{order.orderCode}.
+          {isAuthenticated
+            ? `Mode Kasir & Pemilik · Nota #${order.orderCode}.`
+            : `Nota digital publik JB Laundry · Nota #${order.orderCode}.`}
         </p>
       </div>
     </div>

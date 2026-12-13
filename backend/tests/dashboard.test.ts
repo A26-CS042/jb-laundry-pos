@@ -10,8 +10,8 @@ import {
   toBusinessDateString,
   toUtcBounds,
 } from '../src/utils/dateRange';
-import { averageBaseline, buildTrendSeries } from '../src/services/dashboard.service';
-import { dateRangeQuery, revenueTrendQuery } from '../src/validations/dashboard.validation';
+import { averageBaseline, buildTrendSeries, isUsableModelPrediction, resolveDemandHorizon } from '../src/services/dashboard.service';
+import { dateRangeQuery, loadProjectionQuery, revenueTrendQuery } from '../src/validations/dashboard.validation';
 import AppError from '../src/utils/appError';
 
 const TZ = 'Asia/Jakarta';
@@ -120,4 +120,68 @@ test('baseline averages same-weekday samples, counting closed days as zero', () 
   );
   assert.equal(averageBaseline([{ date: '2026-11-20', orders: 0, weight_kg: 0 }]), null);
   assert.equal(averageBaseline([]), null);
+});
+
+test('loadProjectionQuery validates optional date and 1..7 days bounds', () => {
+  assert.equal(loadProjectionQuery.validate({}).error, undefined);
+  assert.equal(loadProjectionQuery.validate({ days: 7 }).error, undefined);
+  assert.equal(loadProjectionQuery.validate({ date: '2026-12-15', days: 3 }).error, undefined);
+  assert.ok(loadProjectionQuery.validate({ days: 0 }).error);
+  assert.ok(loadProjectionQuery.validate({ days: 8 }).error);
+  assert.ok(loadProjectionQuery.validate({ days: 2.5 }).error);
+});
+
+test('resolveDemandHorizon defaults to 7 days when date is omitted and keeps explicit date semantics', () => {
+  assert.deepEqual(resolveDemandHorizon({}, '2026-12-13'), {
+    target: '2026-12-14',
+    asOf: '2026-12-13',
+    nDays: 7,
+  });
+  assert.deepEqual(resolveDemandHorizon({ days: 5 }, '2026-12-13'), {
+    target: '2026-12-14',
+    asOf: '2026-12-13',
+    nDays: 5,
+  });
+  assert.deepEqual(resolveDemandHorizon({ date: '2026-12-14' }, '2026-12-13'), {
+    target: '2026-12-14',
+    asOf: '2026-12-13',
+    nDays: 1,
+  });
+  assert.deepEqual(resolveDemandHorizon({ date: '2026-12-16' }, '2026-12-13'), {
+    target: '2026-12-16',
+    asOf: '2026-12-13',
+    nDays: 3,
+  });
+  assert.deepEqual(resolveDemandHorizon({ date: '2026-12-14', days: 7 }, '2026-12-13'), {
+    target: '2026-12-14',
+    asOf: '2026-12-13',
+    nDays: 7,
+  });
+  assert.deepEqual(resolveDemandHorizon({ date: '2026-12-01' }, '2026-12-13'), {
+    target: '2026-12-01',
+    asOf: '2026-11-30',
+    nDays: 1,
+  });
+});
+
+test('isUsableModelPrediction rejects default_csv and fallback responses', () => {
+  const valid = {
+    predictedTotalKg: 42.5,
+    predictedOrders: 10,
+    predictedRevenueRp: 350000,
+    dataSource: 'database_payload',
+    forecasts: [],
+    isFallback: false,
+  };
+  assert.equal(isUsableModelPrediction(valid), true);
+  assert.equal(
+    isUsableModelPrediction({ ...valid, predictedTotalKg: 65.6, dataSource: 'default_csv' }),
+    false
+  );
+  assert.equal(isUsableModelPrediction({ ...valid, isFallback: true }), false);
+  assert.equal(
+    isUsableModelPrediction({ ...valid, predictedOrders: null, predictedTotalKg: null }),
+    false
+  );
+  assert.equal(isUsableModelPrediction(null), false);
 });

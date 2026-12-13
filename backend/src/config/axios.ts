@@ -43,7 +43,8 @@ fastApiClient.interceptors.response.use(
   },
   (error) => {
     if (error.code === 'ECONNABORTED' || error.message?.includes('timeout')) {
-      console.warn(`[WARN] [FastAPI Gateway] Layanan AI/DS timeout setelah ${FASTAPI_TIMEOUT_MS}ms. Mengaktifkan fallback response.`);
+      const timeoutMs = error.config?.timeout ?? FASTAPI_TIMEOUT_MS;
+      console.warn(`[WARN] [FastAPI Gateway] Layanan AI/DS timeout setelah ${timeoutMs}ms. Mengaktifkan fallback response.`);
     } else if (error.code === 'ECONNREFUSED') {
       console.warn('[WARN] [FastAPI Gateway] Microservice FastAPI tidak aktif atau unreachable. Mengaktifkan fallback response.');
     }

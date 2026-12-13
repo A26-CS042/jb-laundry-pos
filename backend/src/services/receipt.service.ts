@@ -7,15 +7,18 @@
  * tautan wa.me untuk kasir.
  */
 
-import { EstimateSource, Order, OrderStatus, Service, Transaction } from '@prisma/client';
+import { EstimateSource, Order, OrderStatus, Prisma, Service, Transaction } from '@prisma/client';
 import prisma from '../config/prisma';
 import { BUSINESS_NAME, PUBLIC_WEB_URL } from '../config/env';
 import AppError from '../utils/appError';
 import { formatDateTimeId, formatRupiah, formatWeightKg, PAYMENT_METHOD_LABELS } from '../utils/format';
+import { normalizeOrderCode } from '../utils/orderCode';
 import { maskPhone, toWaNumber } from '../utils/phone';
 import { IRONING_SERVICES, resolveSlaHours } from './pricing.service';
 
 const HOUR_MS = 3_600_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_TRACK_CODE_LENGTH = 80;
 
 type ServiceInfo = Pick<Service, 'name' | 'default_duration_hours'>;
 
@@ -184,13 +187,94 @@ export const buildWhatsAppText = (receipt: Receipt): string => {
 export const buildWaMeUrl = (waNumber: string, text: string): string =>
   `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`;
 
-const loadOrder = async (id: string): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> => {
+export type TrackOrderReference =
+  | { kind: 'ORDER_ID'; id: string }
+  | { kind: 'ORDER_CODE'; orderCode: string };
+
+/**
+ * Memvalidasi parameter pelacakan publik: hanya menerima UUID order atau kode nota utuh JBL-YYYYMMDD-NNN.
+ */
+export const resolveTrackReference = (rawCode: string): TrackOrderReference | null => {
+  const trimmed = typeof rawCode === 'string' ? rawCode.trim() : '';
+  if (!trimmed || trimmed.length > MAX_TRACK_CODE_LENGTH) {
+    return null;
+  }
+  if (UUID_RE.test(trimmed)) {
+    return { kind: 'ORDER_ID', id: trimmed.toLowerCase() };
+  }
+  const orderCode = normalizeOrderCode(trimmed);
+  return orderCode ? { kind: 'ORDER_CODE', orderCode } : null;
+};
+
+/**
+ * Menyusun payload pelacakan status publik bebas PII.
+ * Pencarian via ORDER_CODE tidak menyertakan id, receipt_url, nama, nomor HP, alamat, atau catatan.
+ */
+export const buildPublicOrderTrack = (
+  order: OrderWithTransactions,
+  info: ReceiptServiceInfo,
+  matchedBy: 'ORDER_CODE' | 'ORDER_ID',
+  baseUrl: string = PUBLIC_WEB_URL
+) => {
+  const amountPaid = order.transactions.reduce((total, t) => total + t.amount, 0);
+  const methods = [...new Set(order.transactions.map((t) => t.payment_method))];
+  const estimatedCompletion = estimateCompletion(order, info);
+
+  const base = {
+    matched_by: matchedBy,
+    order_code: order.order_code,
+    order_status: order.order_status,
+    order_source: order.order_source,
+    status_reason: order.status_reason ?? null,
+    payment_status: order.payment_status,
+    created_at: order.created_at.toISOString(),
+    estimated_completion_at: estimatedCompletion.at?.toISOString() ?? null,
+    service: {
+      clothing_type: order.clothing_type,
+      laundry_type: order.laundry_type,
+      laundry_type_name: info.laundry?.name ?? humanizeCode(order.laundry_type),
+      additional_service: order.additional_service,
+      additional_service_name: info.additional?.name ?? humanizeCode(order.additional_service),
+      weight_kg: Number(order.weight_kg),
+    },
+    pricing: {
+      price_per_kg: order.price_per_kg,
+      kiloan_subtotal: order.kiloan_subtotal,
+      additional_fee: order.additional_fee,
+      satuan_price: order.satuan_price,
+      total_price: order.total_price,
+    },
+    payment: {
+      status: order.payment_status,
+      amount_paid: amountPaid,
+      amount_due: Math.max(order.total_price - amountPaid, 0),
+      methods,
+    },
+  };
+
+  if (matchedBy === 'ORDER_ID') {
+    return {
+      ...base,
+      id: order.id,
+      receipt_url: `${baseUrl}/nota/${order.id}`,
+    };
+  }
+
+  return base;
+};
+
+export type PublicOrderTrack = ReturnType<typeof buildPublicOrderTrack>;
+
+const loadOrderByWhere = async (
+  where: Prisma.OrderWhereUniqueInput,
+  notFoundMessage: string
+): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> => {
   const order = await prisma.order.findUnique({
-    where: { id },
+    where,
     include: { transactions: { orderBy: { paid_at: 'asc' } } },
   });
   if (!order) {
-    throw new AppError(404, 'Nota tidak ditemukan. Periksa kembali tautan nota Anda.');
+    throw new AppError(404, notFoundMessage);
   }
 
   // Nama dibaca tanpa filter is_active agar nota lama tetap terbaca walau tarifnya sudah dinonaktifkan.
@@ -211,6 +295,29 @@ const loadOrder = async (id: string): Promise<{ order: OrderWithTransactions; in
       additional: services.find((s) => s.dimension === 'ADDITIONAL_SERVICE'),
     },
   };
+};
+
+const loadOrder = async (id: string): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> =>
+  loadOrderByWhere({ id }, 'Nota tidak ditemukan. Periksa kembali tautan nota Anda.');
+
+export const trackPublicOrder = async (rawCode: string): Promise<PublicOrderTrack> => {
+  const reference = resolveTrackReference(rawCode);
+  if (!reference) {
+    throw new AppError(
+      400,
+      'Format kode nota tidak valid. Gunakan kode nota lengkap (contoh: JBL-20261212-001) atau ID pesanan.',
+      [{ field: 'code', message: 'Kode nota harus berformat JBL-YYYYMMDD-NNN atau UUID yang valid.' }]
+    );
+  }
+
+  const where: Prisma.OrderWhereUniqueInput =
+    reference.kind === 'ORDER_ID' ? { id: reference.id } : { order_code: reference.orderCode };
+  const { order, info } = await loadOrderByWhere(
+    where,
+    'Pesanan tidak ditemukan. Periksa kembali kode nota Anda.'
+  );
+
+  return buildPublicOrderTrack(order, info, reference.kind);
 };
 
 export const getReceipt = async (id: string): Promise<Receipt> => {

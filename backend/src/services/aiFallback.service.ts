@@ -28,6 +28,39 @@ export const extractOrderReferenceFromText = (rawText: string): string | null =>
 const LAUNDRY_KEYWORDS_RE =
   /laundry|londri|cuci|setrika|gosok|jemput|antar|pos|totebag|sprei|bed\s*cover|bedcover|sepatu|jas|kemeja|kaos|celana|handuk|kg|kilo|reguler|express|ekspres|kilat|nota|pesanan|order|komplain|keluhan|rusak|noda|harga|tarif/;
 
+export type ChatFallbackIntent = WhatsAppIntent | 'INFO_FAQ';
+
+const FAQ_HOURS_RE = /jam\s*(?:buka|tutup|operasional|kerja)|buka\s*(?:jam|sampai|hari|tiap|setiap)|tutup\s*(?:jam|hari)/;
+const FAQ_LOCATION_RE = /alamat|lokasi|dimana|di\s*mana|maps|google\s*map|outlet/;
+const FAQ_PAYMENT_RE = /pembayaran|metode\s*bayar|bisa\s*bayar|cara\s*bayar|qris|transfer|\bbca\b|tunai|\bcash\b|\bdp\b/;
+const GREETING_ONLY_RE =
+  /^(?:halo+|hallo+|hai+|hi+|hei+|hey+|permisi|assalamu'?alaikum|selamat\s*(?:pagi|siang|sore|malam)|pagi+|siang+|sore+|malam+|tes+|test+)(?:\s+(?:kak|kakak|min|admin|mas|mbak|bang|bro|sis|jb|laundry|jb\s*laundry))?[\s!.,?]*$/i;
+
+export const detectChatFallbackIntent = (rawText: string): ChatFallbackIntent => {
+  const lower = rawText.toLowerCase();
+  if (/komplain|keluh|rusak|luntur|hilang|kecewa|bau|sobek/.test(lower)) {
+    return 'KELUHAN';
+  }
+  if (/status|sudah selesai|udah jadi|kapan selesai|jadi belum|lacak/.test(lower) || extractOrderReferenceFromText(rawText) !== null) {
+    return 'TANYA_STATUS';
+  }
+  if (
+    FAQ_HOURS_RE.test(lower) ||
+    FAQ_LOCATION_RE.test(lower) ||
+    FAQ_PAYMENT_RE.test(lower) ||
+    GREETING_ONLY_RE.test(rawText.trim())
+  ) {
+    return 'INFO_FAQ';
+  }
+  if (/harga|tarif|berapa|biaya|daftar layanan|bisa cuci/.test(lower)) {
+    return 'TANYA_TARIF';
+  }
+  if (LAUNDRY_KEYWORDS_RE.test(lower)) {
+    return 'PEMESANAN';
+  }
+  return 'OUT_OF_DOMAIN';
+};
+
 export const detectLocalIntent = (rawText: string): WhatsAppIntent => {
   const lower = rawText.toLowerCase();
   if (/komplain|keluh|rusak|luntur|hilang|kecewa|bau|sobek/.test(lower)) {
@@ -158,12 +191,108 @@ export const buildChurnFallback = (payload: PredictChurnRequest): PredictChurnRe
   };
 };
 
+const buildFaqReply = (rawText: string): string => {
+  const lower = rawText.toLowerCase();
+  const details: string[] = [];
+
+  if (FAQ_HOURS_RE.test(lower)) {
+    details.push('JB Laundry buka setiap hari pukul 07.00–21.00 WIB (termasuk akhir pekan).');
+  }
+  if (FAQ_LOCATION_RE.test(lower)) {
+    details.push(
+      'Outlet JB Laundry melayani antar-jemput maupun drop-off langsung; silakan isi Form Pick-Up atau hubungi admin untuk titik jemput terdekat.'
+    );
+  }
+  if (FAQ_PAYMENT_RE.test(lower)) {
+    details.push(
+      'Kami menerima pembayaran Tunai (Cash), QRIS, dan Transfer BCA. Pembayaran bisa dilakukan saat penyerahan cucian atau saat pesanan selesai/diambil.'
+    );
+  }
+
+  if (details.length > 0) {
+    return details.join(' ');
+  }
+
+  return 'Halo, Kak! Selamat datang di JB Laundry. Saya bisa bantu cek daftar tarif layanan, ajukan jemput cucian lewat Form Pick-Up, atau lacak status nota Anda.';
+};
+
+const KILOAN_TARIFF_GROUP = {
+  items: [
+    { label: 'Cuci Komplit Reguler', meta: '3 hari', price: 'Rp7.000/kg', highlighted: false },
+    { label: 'Cuci Komplit Express', meta: '24 jam', price: 'Rp10.000/kg', highlighted: true },
+    { label: 'Cuci Komplit Kilat', meta: '12 jam', price: 'Rp12.000/kg', highlighted: false },
+    { label: 'Treatment Noda / Khusus', meta: 'Per nota', price: '+Rp10.000', highlighted: false },
+  ],
+};
+
+const SETRIKA_TREATMENT_GROUP = {
+  items: [
+    { label: 'Setrika', meta: 'Per kg', price: 'Rp6.000/kg', highlighted: false },
+    { label: 'Setrika Express', meta: '24 jam', price: 'Rp8.000/kg', highlighted: true },
+    { label: 'Setrika Kilat', meta: '12 jam', price: 'Rp10.000/kg', highlighted: false },
+    { label: 'Treatment Noda / Khusus', meta: 'Per nota', price: '+Rp10.000', highlighted: false },
+  ],
+};
+
+const SATUAN_TARIFF_GROUP = {
+  items: [
+    { label: 'Bed Cover / Selimut', meta: 'Per pcs', price: 'Mulai Rp25.000', highlighted: false },
+    { label: 'Sprei', meta: 'Per pcs', price: 'Mulai Rp15.000', highlighted: false },
+    { label: 'Jas / Blazer / Gaun', meta: 'Per pcs', price: 'Mulai Rp25.000', highlighted: false },
+    { label: 'Dry Clean', meta: 'Per item', price: '+Rp14.000/item', highlighted: true },
+  ],
+};
+
+const buildTariffFallback = (rawText: string): { text: string; block: Record<string, unknown> } => {
+  const lower = rawText.toLowerCase();
+  const asksSetrika = /setrika|gosok|treatment|noda/.test(lower);
+  const asksSatuan = /satuan|dry\s*clean|bed\s*cover|bedcover|sprei|selimut|gorden|jas|blazer|sepatu|tas|boneka/.test(lower);
+  const asksKiloan = /kilo|kg|reguler|express|ekspres|kilat|komplit/.test(lower);
+
+  const groups: Array<{ items: Array<{ label: string; meta: string; price: string; highlighted: boolean }> }> = [];
+  let text =
+    'Berikut daftar tarif resmi JB Laundry. Harga kiloan final dihitung setelah cucian ditimbang di outlet ya, Kak.';
+  let footnote = 'Harga final setelah ditimbang di outlet.';
+
+  if (asksSetrika && !asksSatuan && !asksKiloan) {
+    groups.push(SETRIKA_TREATMENT_GROUP);
+    text = 'Berikut tarif layanan setrika (tanpa cuci) & treatment noda di JB Laundry ya, Kak.';
+    footnote = 'Khusus layanan setrika (non-cuci) & penanganan noda membandel.';
+  } else if (asksSatuan && !asksKiloan && !asksSetrika) {
+    groups.push(SATUAN_TARIFF_GROUP);
+    text = 'Berikut estimasi tarif layanan satuan & dry clean di JB Laundry ya, Kak.';
+    footnote = 'Tarif satuan menyesuaikan ukuran & bahan. Dry Clean tersedia +Rp14.000/item.';
+  } else {
+    if (asksKiloan || !asksSatuan) {
+      groups.push(KILOAN_TARIFF_GROUP);
+    }
+    if (asksSetrika) {
+      groups.push(SETRIKA_TREATMENT_GROUP);
+    }
+    if (asksSatuan) {
+      groups.push(SATUAN_TARIFF_GROUP);
+    }
+    if (groups.length === 0) {
+      groups.push(KILOAN_TARIFF_GROUP);
+    }
+  }
+
+  return {
+    text,
+    block: {
+      type: 'price_table',
+      groups,
+      footnote,
+    },
+  };
+};
+
 export const buildChatFallback = (
   sessionId: string | null,
   messages: WebsiteChatMessageInput[]
 ): WebsiteChatFastApiResponse => {
   const lastText = messages[messages.length - 1]?.content ?? '';
-  const intent = detectLocalIntent(lastText);
+  const intent = detectChatFallbackIntent(lastText);
 
   let text =
     'Maaf, layanan asisten sedang sibuk. Anda tetap bisa mengisi Form Pick-Up di /pickup atau mengecek nota di /nota.';
@@ -171,23 +300,13 @@ export const buildChatFallback = (
   let quickReplies = ['Buka Form Pick-Up', 'Daftar Tarif', 'Lacak Cucian'];
   let serverAction: WebsiteChatFastApiResponse['server_action'] = null;
 
-  if (intent === 'TANYA_TARIF') {
-    text =
-      'Berikut daftar tarif resmi JB Laundry. Harga kiloan final dihitung setelah cucian ditimbang di outlet ya, Kak.';
-    blocks.push({
-      type: 'price_table',
-      groups: [
-        {
-          items: [
-            { label: 'Cuci Komplit Reguler', meta: '3 hari', price: 'Rp7.000/kg', highlighted: false },
-            { label: 'Cuci Komplit Express', meta: '24 jam', price: 'Rp10.000/kg', highlighted: true },
-            { label: 'Cuci Komplit Kilat', meta: '12 jam', price: 'Rp12.000/kg', highlighted: false },
-            { label: 'Treatment Noda / Khusus', meta: 'Per nota', price: '+Rp10.000', highlighted: false },
-          ],
-        },
-      ],
-      footnote: 'Harga final setelah ditimbang di outlet.',
-    });
+  if (intent === 'INFO_FAQ') {
+    text = buildFaqReply(lastText);
+    quickReplies = ['Daftar Tarif', 'Buka Form Pick-Up', 'Lacak Cucian'];
+  } else if (intent === 'TANYA_TARIF') {
+    const tariff = buildTariffFallback(lastText);
+    text = tariff.text;
+    blocks.push(tariff.block);
     quickReplies = ['Mau pesan pick-up', 'Lacak cucian'];
   } else if (intent === 'PEMESANAN') {
     text = 'Siap, Kak! Supaya kasir bisa langsung jemput dan menimbang cucian, silakan isi Form Pick-Up berikut ya.';

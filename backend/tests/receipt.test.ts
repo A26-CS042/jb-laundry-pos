@@ -2,11 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Order, Prisma, Transaction } from '@prisma/client';
 import {
+  buildPublicOrderTrack,
   buildReceipt,
   buildWaMeUrl,
   buildWhatsAppText,
   estimateCompletion,
   ReceiptServiceInfo,
+  resolveTrackReference,
 } from '../src/services/receipt.service';
 import { maskPhone, toWaNumber } from '../src/utils/phone';
 
@@ -238,4 +240,73 @@ test('wa.me URL encodes the whole message', () => {
   assert.ok(!/\s/.test(url), 'URL must not contain raw whitespace');
   assert.deepEqual([...new URL(url).searchParams.keys()], ['text'], '& in the message must not create extra params');
   assert.equal(new URL(url).searchParams.get('text'), text);
+});
+
+test('resolveTrackReference accepts full order codes or UUIDs and rejects partial/name inputs', () => {
+  assert.deepEqual(resolveTrackReference('JBL-20261127-001'), {
+    kind: 'ORDER_CODE',
+    orderCode: 'JBL-20261127-001',
+  });
+  assert.deepEqual(resolveTrackReference(' #jbl - 20261127 - 001 '), {
+    kind: 'ORDER_CODE',
+    orderCode: 'JBL-20261127-001',
+  });
+  assert.deepEqual(resolveTrackReference('6F1C2D4E-1A2B-4C3D-8E9F-0A1B2C3D4E5F'), {
+    kind: 'ORDER_ID',
+    id: '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f',
+  });
+
+  for (const invalid of ['', '   ', 'JBL-20261127', 'Pelanggan Demo 1', 'JBL-%', 'x'.repeat(81)]) {
+    assert.equal(resolveTrackReference(invalid), null, `expected null for ${JSON.stringify(invalid)}`);
+  }
+});
+
+test('buildPublicOrderTrack omits PII and keeps id/receipt_url exclusive to ORDER_ID lookups', () => {
+  const trackedByCode = buildPublicOrderTrack(
+    {
+      ...order({ status_reason: 'Menunggu pelunasan' }),
+      transactions: [payment(15000, 'QRIS', '2026-11-27T04:00:00Z')],
+    },
+    info,
+    'ORDER_CODE',
+    BASE_URL
+  );
+  const codeJson = JSON.stringify(trackedByCode);
+
+  assert.equal(trackedByCode.matched_by, 'ORDER_CODE');
+  assert.equal(trackedByCode.order_code, 'JBL-20261127-001');
+  assert.equal(trackedByCode.status_reason, 'Menunggu pelunasan');
+  assert.equal(trackedByCode.estimated_completion_at, '2026-11-30T03:00:00.000Z');
+  assert.deepEqual(trackedByCode.payment, {
+    status: 'UNPAID',
+    amount_paid: 15000,
+    amount_due: 20000,
+    methods: ['QRIS'],
+  });
+  assert.ok(!('id' in trackedByCode));
+  assert.ok(!('receipt_url' in trackedByCode));
+  for (const secret of [
+    '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f',
+    'receipt_url',
+    'Pelanggan Demo 1',
+    '081200000001',
+    'Alamat Demo',
+    'catatan internal',
+    'chat mentah',
+    'PEMESANAN',
+  ]) {
+    assert.ok(!codeJson.includes(secret), `ORDER_CODE payload must not contain "${secret}"`);
+  }
+
+  const trackedById = buildPublicOrderTrack({ ...order(), transactions: [] }, info, 'ORDER_ID', BASE_URL);
+  const idJson = JSON.stringify(trackedById);
+  assert.equal(trackedById.matched_by, 'ORDER_ID');
+  assert.equal('id' in trackedById ? trackedById.id : undefined, '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f');
+  assert.equal(
+    'receipt_url' in trackedById ? trackedById.receipt_url : undefined,
+    `${BASE_URL}/nota/6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f`
+  );
+  for (const secret of ['Pelanggan Demo 1', '081200000001', 'Alamat Demo', 'catatan internal']) {
+    assert.ok(!idJson.includes(secret), `ORDER_ID track payload must not contain "${secret}"`);
+  }
 });

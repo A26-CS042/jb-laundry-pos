@@ -33,7 +33,12 @@ export const serviceDistribution = async (req: Request, res: Response): Promise<
 };
 
 export const loadProjection = async (req: Request, res: Response): Promise<void> => {
-  const data = await dashboardService.getLoadProjection(req.query as { date?: string });
+  const rawDays = req.query.days;
+  const days = rawDays !== undefined && rawDays !== '' ? Number(rawDays) : undefined;
+  const data = await dashboardService.getLoadProjection({
+    date: req.query.date as string | undefined,
+    ...(days !== undefined && Number.isFinite(days) ? { days } : {}),
+  });
   success(res, {
     statusCode: 200,
     message: data.source === 'MODEL' ? 'Proyeksi beban harian dari model prediksi.' : (data.warning ?? 'Proyeksi beban harian.'),

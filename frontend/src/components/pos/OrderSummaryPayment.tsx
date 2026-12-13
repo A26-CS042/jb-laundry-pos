@@ -28,6 +28,7 @@ export interface OrderSummaryPaymentProps {
   washModeLabel: string;
   packageLabel: string;
   weightKg: number;
+  isWeightOverLimit?: boolean;
   selectedSatuan: SelectedSatuanItem[];
   customSatuanPrice: number;
   selectedDryClean: SelectedSatuanItem[];
@@ -59,6 +60,7 @@ export function OrderSummaryPayment({
   washModeLabel,
   packageLabel,
   weightKg,
+  isWeightOverLimit = false,
   selectedSatuan,
   customSatuanPrice,
   selectedDryClean,
@@ -107,12 +109,14 @@ export function OrderSummaryPayment({
       ? `Perkiraan ${estimateWindowRange}, dihitung dari paket ${packageLabel} dan antrean ${orderCount} nota hari ini.`
       : `Perkiraan ${estimateWindowRange}, dihitung dari paket ${packageLabel} outlet hari ini.`;
 
+  const totalPriceFormatted = formatRupiah(pricing.totalPrice);
+
   return (
-    <div className="flex flex-col gap-4 lg:bg-white lg:border lg:border-slate-200 lg:rounded-xl lg:p-6 lg:gap-5 lg:sticky lg:top-[96px]">
+    <div className="min-w-0 flex flex-col gap-4 lg:bg-white lg:border lg:border-slate-200 lg:rounded-xl lg:p-6 lg:gap-5 lg:sticky lg:top-[96px]">
       {/* Ringkasan Nota */}
       <section
         aria-labelledby="heading-ringkasan-nota"
-        className="bg-white border border-slate-200 rounded-xl p-4 lg:bg-transparent lg:border-0 lg:rounded-none lg:p-0 flex flex-col gap-4 lg:gap-5"
+        className="min-w-0 bg-white border border-slate-200 rounded-xl p-4 lg:bg-transparent lg:border-0 lg:rounded-none lg:p-0 flex flex-col gap-4 lg:gap-5"
       >
         <div className="flex items-center justify-between gap-2">
           <h2
@@ -127,7 +131,16 @@ export function OrderSummaryPayment({
           </span>
         </div>
 
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-3 min-w-0">
+          {isWeightOverLimit && (
+            <div
+              role="alert"
+              className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700 leading-[18px]"
+            >
+              Berat cucian melebihi batas maksimal 50 kg. Ubah berat menjadi maksimal 50 kg agar tagihan kiloan dapat dihitung.
+            </div>
+          )}
+
           {!hasAnyLine ? (
             <p className="text-[13px] text-slate-400 py-2">
               {serviceTab === 'KILOAN'
@@ -137,7 +150,7 @@ export function OrderSummaryPayment({
           ) : (
             <>
               {hasKiloanLine && (
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-0.5 min-w-0">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 leading-[21px]">
                       {washModeLabel} · {packageLabel}
@@ -146,28 +159,28 @@ export function OrderSummaryPayment({
                       {formatWeightId(weightKg)} kg × {formatRupiah(pricing.pricePerKg)}
                     </p>
                   </div>
-                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums shrink-0">
+                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                     {formatRupiah(pricing.rawKiloanPrice)}
                   </p>
                 </div>
               )}
 
               {pricing.additionalFee > 0 && (
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-0.5 min-w-0">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 leading-[21px]">
                       Treatment Noda / Khusus
                     </p>
                     <p className="text-xs text-slate-500 leading-[18px]">Biaya flat per nota</p>
                   </div>
-                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums shrink-0">
+                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                     {formatRupiah(pricing.additionalFee)}
                   </p>
                 </div>
               )}
 
               {selectedSatuan.map((entry) => (
-                <div key={entry.item.id} className="flex items-start justify-between gap-3">
+                <div key={entry.item.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-0.5 min-w-0">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 leading-[21px]">
                       {entry.item.name}
@@ -176,28 +189,28 @@ export function OrderSummaryPayment({
                       {entry.quantity} × {formatRupiah(entry.item.price)}
                     </p>
                   </div>
-                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums shrink-0">
+                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                     {formatRupiah(entry.subtotal)}
                   </p>
                 </div>
               ))}
 
               {customSatuanPrice > 0 && (
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-0.5 min-w-0">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 leading-[21px]">
                       Item Satuan Lainnya
                     </p>
                     <p className="text-xs text-slate-500 leading-[18px]">Input nominal manual</p>
                   </div>
-                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums shrink-0">
+                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                     {formatRupiah(customSatuanPrice)}
                   </p>
                 </div>
               )}
 
               {selectedDryClean.map((entry) => (
-                <div key={`dc-${entry.item.id}`} className="flex items-start justify-between gap-3">
+                <div key={`dc-${entry.item.id}`} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-0.5 min-w-0">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 leading-[21px]">
                       Dry Clean · {entry.item.name}
@@ -206,21 +219,21 @@ export function OrderSummaryPayment({
                       {entry.quantity} × {formatRupiah(entry.item.price)}
                     </p>
                   </div>
-                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums shrink-0">
+                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                     {formatRupiah(entry.subtotal)}
                   </p>
                 </div>
               ))}
 
               {customDryCleanPrice > 0 && (
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-0.5 min-w-0">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 leading-[21px]">
                       Dry Clean Lainnya
                     </p>
                     <p className="text-xs text-slate-500 leading-[18px]">Input nominal manual</p>
                   </div>
-                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums shrink-0">
+                  <p className="text-sm font-semibold text-slate-900 leading-[21px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                     {formatRupiah(customDryCleanPrice)}
                   </p>
                 </div>
@@ -230,15 +243,19 @@ export function OrderSummaryPayment({
 
           <div className="border-t border-dashed border-slate-300 my-0.5" />
 
-          <div className="flex items-center justify-between gap-2 text-sm text-slate-600 leading-[21px]">
-            <span>Subtotal</span>
-            <span className="tabular-nums">{formatRupiah(pricing.subtotalRaw)}</span>
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-sm text-slate-600 leading-[21px] min-w-0">
+            <span className="shrink-0">Subtotal</span>
+            <span className="tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
+              {formatRupiah(pricing.subtotalRaw)}
+            </span>
           </div>
 
           {pricing.roundingDelta !== 0 && (
-            <div className="flex items-center justify-between gap-2 text-sm text-slate-600 leading-[21px]">
-              <span>{roundingLabel}</span>
-              <span className="tabular-nums">{formatRupiah(pricing.roundingDelta)}</span>
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-sm text-slate-600 leading-[21px] min-w-0">
+              <span className="shrink-0">{roundingLabel}</span>
+              <span className="tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
+                {formatRupiah(pricing.roundingDelta)}
+              </span>
             </div>
           )}
 
@@ -249,12 +266,23 @@ export function OrderSummaryPayment({
             </div>
           )}
 
-          <div className="flex items-end justify-between gap-3 pt-1">
-            <span className="text-base font-semibold text-slate-900 leading-6">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 pt-1 min-w-0">
+            <span className="text-base font-semibold text-slate-900 leading-6 shrink-0">
               Total bayar
             </span>
-            <span className="text-[32px] font-bold text-slate-900 leading-[1.2] tracking-[-0.01em] tabular-nums">
-              {formatRupiah(pricing.totalPrice)}
+            <span
+              className={cn(
+                'font-bold text-slate-900 leading-[1.2] tracking-[-0.01em] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]',
+                totalPriceFormatted.length <= 10
+                  ? 'text-[32px]'
+                  : totalPriceFormatted.length <= 13
+                  ? 'text-[26px]'
+                  : totalPriceFormatted.length <= 16
+                  ? 'text-[22px]'
+                  : 'text-lg'
+              )}
+            >
+              {totalPriceFormatted}
             </span>
           </div>
         </div>
@@ -287,7 +315,7 @@ export function OrderSummaryPayment({
       <section
         id="section-pembayaran"
         aria-labelledby="heading-metode-pembayaran"
-        className="bg-white border border-slate-200 rounded-xl p-4 lg:bg-transparent lg:border-0 lg:rounded-none lg:p-0 flex flex-col gap-3"
+        className="min-w-0 bg-white border border-slate-200 rounded-xl p-4 lg:bg-transparent lg:border-0 lg:rounded-none lg:p-0 flex flex-col gap-3"
       >
         <h2
           id="heading-metode-pembayaran"
@@ -385,7 +413,7 @@ export function OrderSummaryPayment({
                     type="button"
                     onClick={() => onQuickCashSelect(denom)}
                     className={cn(
-                      'h-9 px-3.5 rounded-full border text-[13px] tabular-nums transition-all active:scale-[0.98]',
+                      'h-9 px-3.5 rounded-full border text-[13px] tabular-nums max-w-full break-all transition-all active:scale-[0.98]',
                       isSelected
                         ? 'bg-brand-600 border-brand-600 text-white font-semibold'
                         : 'bg-white border-slate-300 text-slate-600 font-medium hover:bg-slate-50'
@@ -398,22 +426,22 @@ export function OrderSummaryPayment({
             </div>
 
             {pricing.totalPrice > 0 && cashReceived >= pricing.totalPrice && (
-              <div className="bg-green-100 rounded-lg px-3.5 py-3 flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-green-700 leading-[21px]">
+              <div className="bg-green-100 rounded-lg px-3.5 py-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
+                <span className="text-sm font-semibold text-green-700 leading-[21px] shrink-0">
                   Kembalian
                 </span>
-                <span className="text-xl font-bold text-green-700 leading-[30px] tabular-nums">
+                <span className="text-xl font-bold text-green-700 leading-[30px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                   {formatRupiah(cashChange)}
                 </span>
               </div>
             )}
 
             {pricing.totalPrice > 0 && cashReceived > 0 && cashReceived < pricing.totalPrice && (
-              <div className="bg-rose-100 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <span className="text-sm font-semibold text-rose-700 leading-[21px]">
+              <div className="bg-rose-100 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
+                <span className="text-sm font-semibold text-rose-700 leading-[21px] shrink-0">
                   Kurang bayar
                 </span>
-                <span className="text-base font-bold text-rose-700 tabular-nums">
+                <span className="text-base font-bold text-rose-700 tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                   {formatRupiah(pricing.totalPrice - cashReceived)}
                 </span>
               </div>

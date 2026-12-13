@@ -11,7 +11,6 @@ import {
   Loader2,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Send,
   ShieldAlert,
@@ -49,6 +48,14 @@ type SortKey = 'created_desc' | 'created_asc' | 'estimate_asc' | 'total_desc';
 
 const PAGE_SIZE = 10;
 
+const ALL_ORDER_STATUSES: readonly BackendOrderStatus[] = [
+  'RECEIVED',
+  'PROCESSING',
+  'READY',
+  'COMPLETED',
+  'CANCELLED',
+];
+
 const ORDER_STATUS_TRANSITIONS: Record<BackendOrderStatus, readonly BackendOrderStatus[]> = {
   RECEIVED: ['PROCESSING', 'READY', 'CANCELLED'],
   PROCESSING: ['RECEIVED', 'READY', 'COMPLETED', 'CANCELLED'],
@@ -62,11 +69,21 @@ const BACKEND_STATUS_META: Record<
   { label: string; variant: BadgeVariant }
 > = {
   RECEIVED: { label: 'Diterima', variant: 'neutral' },
-  PROCESSING: { label: 'Diproses', variant: 'warning' },
-  READY: { label: 'Siap Ambil/Antar', variant: 'info' },
+  PROCESSING: { label: 'Sedang Dicuci', variant: 'warning' },
+  READY: { label: 'Siap Diambil / Diantar', variant: 'info' },
   COMPLETED: { label: 'Selesai', variant: 'success' },
   CANCELLED: { label: 'Dibatalkan', variant: 'danger' },
 };
+
+function getStatusLabelForOrder(
+  order: Pick<OrderRecord, 'orderSource'>,
+  status: BackendOrderStatus
+): string {
+  if (status === 'READY') {
+    return order.orderSource === 'WHATSAPP' ? 'Siap Diantar' : 'Siap Diambil';
+  }
+  return BACKEND_STATUS_META[status].label;
+}
 
 function toLocalIsoDate(d: Date): string {
   const yyyy = d.getFullYear();
@@ -92,20 +109,10 @@ function getBackendStatus(order: OrderRecord): BackendOrderStatus {
 
 function getStatusBadgeForOrder(order: OrderRecord): { label: string; variant: BadgeVariant } {
   const status = getBackendStatus(order);
-  if (status === 'READY') {
-    return {
-      label: order.orderSource === 'WHATSAPP' ? 'Siap Antar' : 'Siap Ambil',
-      variant: 'info',
-    };
-  }
-  return BACKEND_STATUS_META[status];
-}
-
-function isUndoTransition(current: BackendOrderStatus, next: BackendOrderStatus): boolean {
-  return (
-    (current === 'PROCESSING' && next === 'RECEIVED') ||
-    (current === 'READY' && next === 'PROCESSING')
-  );
+  return {
+    label: getStatusLabelForOrder(order, status),
+    variant: BACKEND_STATUS_META[status].variant,
+  };
 }
 
 export function OrdersPage(): JSX.Element {
@@ -232,9 +239,11 @@ export function OrdersPage(): JSX.Element {
 
   const openStatusModal = (order: OrderRecord): void => {
     const current = getBackendStatus(order);
+    const currentIdx = ALL_ORDER_STATUSES.indexOf(current);
     const allowed = ORDER_STATUS_TRANSITIONS[current];
     const defaultNext =
-      allowed.find((s) => s !== 'CANCELLED' && !isUndoTransition(current, s)) ?? current;
+      allowed.find((s) => s !== 'CANCELLED' && ALL_ORDER_STATUSES.indexOf(s) > currentIdx) ??
+      current;
 
     setEditingOrder(order);
     setModalStatus(defaultNext);
@@ -269,7 +278,7 @@ export function OrdersPage(): JSX.Element {
       }. Hubungi kami bila ada pertanyaan.`;
     }
     return `Halo Kak ${order.customerName}, status cucian #${order.orderCode} saat ini: ${
-      BACKEND_STATUS_META[targetStatus].label
+      getStatusLabelForOrder(order, targetStatus)
     }. Total: ${formatRupiah(order.totalPrice)} (${paymentText}).\nNota digital: ${receiptLink}`;
   };
 
@@ -606,8 +615,8 @@ export function OrdersPage(): JSX.Element {
               [
                 { key: 'ALL', label: 'Semua' },
                 { key: 'RECEIVED', label: 'Diterima' },
-                { key: 'PROCESSING', label: 'Diproses' },
-                { key: 'READY', label: 'Siap Ambil/Antar' },
+                { key: 'PROCESSING', label: 'Sedang Dicuci' },
+                { key: 'READY', label: 'Siap Diambil / Diantar' },
                 { key: 'COMPLETED', label: 'Selesai' },
                 { key: 'CANCELLED', label: 'Dibatalkan' },
               ] as const
@@ -902,7 +911,7 @@ export function OrdersPage(): JSX.Element {
                 <p className="text-xs text-slate-500 mt-0.5">
                   {editingOrder.customerName} · Status saat ini:{' '}
                   <strong className="text-slate-700">
-                    {BACKEND_STATUS_META[editingCurrentStatus].label}
+                    {getStatusLabelForOrder(editingOrder, editingCurrentStatus)}
                   </strong>
                 </p>
               </div>
@@ -943,49 +952,37 @@ export function OrdersPage(): JSX.Element {
               {editingIsFinal ? (
                 <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-600">
                   Pesanan sudah berstatus final (
-                  <strong>{BACKEND_STATUS_META[editingCurrentStatus].label}</strong>) sehingga
+                  <strong>{getStatusLabelForOrder(editingOrder, editingCurrentStatus)}</strong>) sehingga
                   status cucian tidak dapat diubah lagi.
                 </div>
               ) : (
                 <div className="flex flex-wrap gap-2">
-                  {/* Tetap di status sekarang (berguna bila hanya ingin mencatat pelunasan) */}
-                  <button
-                    type="button"
-                    disabled={isSavingModal}
-                    onClick={() => {
-                      setModalStatus(editingCurrentStatus);
-                      setModalError(null);
-                    }}
-                    className={cn(
-                      'h-9 px-3.5 rounded-full border text-[13px] font-semibold inline-flex items-center gap-1.5 transition-all',
-                      modalStatus === editingCurrentStatus
-                        ? 'bg-slate-800 border-slate-800 text-white'
-                        : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'
-                    )}
-                  >
-                    <span>Tetap: {BACKEND_STATUS_META[editingCurrentStatus].label}</span>
-                  </button>
-
-                  {editingAllowedNext.map((nextStatus) => {
-                    const active = modalStatus === nextStatus;
-                    const undo = isUndoTransition(editingCurrentStatus, nextStatus);
-                    const isCancel = nextStatus === 'CANCELLED';
+                  {ALL_ORDER_STATUSES.map((status) => {
+                    const isCurrent = status === editingCurrentStatus;
+                    const isAllowed = isCurrent || editingAllowedNext.includes(status);
+                    const isCancel = status === 'CANCELLED';
                     const disabledCancel = isCancel && !canCancelEditing;
+                    const active = modalStatus === status;
+                    const disabledTitle = disabledCancel
+                      ? 'Pesanan yang sudah dibayar tidak dapat dibatalkan.'
+                      : !isAllowed
+                      ? status === 'COMPLETED'
+                        ? 'Ubah ke Sedang Dicuci atau Siap Diambil/Diantar terlebih dahulu sebelum menandai Selesai.'
+                        : status === 'RECEIVED'
+                        ? 'Ubah ke Sedang Dicuci terlebih dahulu sebelum kembali ke Diterima.'
+                        : 'Transisi status ini tidak tersedia dari status saat ini.'
+                      : undefined;
 
                     return (
                       <button
-                        key={nextStatus}
+                        key={status}
                         type="button"
-                        disabled={isSavingModal || disabledCancel}
-                        title={
-                          disabledCancel
-                            ? 'Pesanan yang sudah dibayar tidak dapat dibatalkan.'
-                            : undefined
-                        }
+                        disabled={isSavingModal || !isAllowed || disabledCancel}
+                        title={disabledTitle}
                         onClick={() => {
-                          setModalStatus(nextStatus);
+                          setModalStatus(status);
                           setModalError(null);
-                          if (nextStatus === 'READY') setSendStatusWa(true);
+                          if (status === 'READY') setSendStatusWa(true);
                           if (isCancel) setMarkPaidInModal(false);
                         }}
                         className={cn(
@@ -993,26 +990,22 @@ export function OrdersPage(): JSX.Element {
                           active
                             ? isCancel
                               ? 'bg-rose-600 border-rose-600 text-white'
+                              : isCurrent
+                              ? 'bg-slate-800 border-slate-800 text-white'
                               : 'bg-brand-600 border-brand-600 text-white'
                             : isCancel
                             ? 'bg-white border-rose-300 text-rose-700 hover:bg-rose-50'
+                            : isCurrent
+                            ? 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200/70'
                             : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                         )}
                       >
                         {isCancel ? (
                           <XCircle className="w-3.5 h-3.5" />
-                        ) : undo ? (
-                          <RotateCcw className="w-3.5 h-3.5" />
                         ) : (
-                          <Check className="w-3.5 h-3.5" />
+                          active && <Check className="w-3.5 h-3.5" />
                         )}
-                        <span>
-                          {undo
-                            ? `Undo -> ${BACKEND_STATUS_META[nextStatus].label}`
-                            : isCancel
-                            ? 'Batalkan'
-                            : BACKEND_STATUS_META[nextStatus].label}
-                        </span>
+                        <span>{getStatusLabelForOrder(editingOrder, status)}</span>
                       </button>
                     );
                   })}
@@ -1025,7 +1018,7 @@ export function OrdersPage(): JSX.Element {
 
               {!editingIsFinal && !canCancelEditing && (
                 <p className="text-[11px] text-slate-500">
-                  Opsi Batalkan dinonaktifkan karena pesanan sudah menerima pembayaran{' '}
+                  Opsi Dibatalkan dinonaktifkan karena pesanan sudah menerima pembayaran{' '}
                   {formatRupiah(editingAmountPaid)}.
                 </p>
               )}

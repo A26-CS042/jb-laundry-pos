@@ -27,6 +27,11 @@ export function ChatSourceMetaBadge({ intent }: { intent: ChatMetaIntent }): JSX
       colorClass: 'text-slate-500',
       Icon: Database,
     },
+    INFO_FAQ: {
+      label: 'Info layanan · dijawab otomatis dari FAQ',
+      colorClass: 'text-slate-500',
+      Icon: Info,
+    },
     PEMESANAN: {
       label: 'Pemesanan · dijawab otomatis',
       colorClass: 'text-slate-500',
@@ -43,7 +48,7 @@ export function ChatSourceMetaBadge({ intent }: { intent: ChatMetaIntent }): JSX
       Icon: AlertTriangle,
     },
     FALLBACK: {
-      label: 'Mode cadangan · ringkasan daftar harga',
+      label: 'Mode cadangan · dijawab otomatis',
       colorClass: 'text-sky-700',
       Icon: Info,
     },

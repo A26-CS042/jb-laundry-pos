@@ -11,6 +11,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Scale,
   Send,
   Shirt,
@@ -38,9 +39,11 @@ import {
   formatIndonesianDateInfo,
   formatRupiah,
   formatWeightId,
+  MAX_LAUNDRY_WEIGHT_KG,
   normalizePhone,
   parseWeightInput,
   toWhatsAppLink,
+  validateLaundryWeight,
 } from '../utils/format';
 import { formatChecklistSummary } from '../utils/pickupAi';
 import {
@@ -68,6 +71,7 @@ export function AntreanPickUpPage(): JSX.Element {
     user,
     pickupQueue,
     aiInbox,
+    updatePickupStatus,
     completePickupItem,
     addOrder,
     pushToast,
@@ -75,7 +79,8 @@ export function AntreanPickUpPage(): JSX.Element {
 
   const [tariffCatalog, setTariffCatalog] = useState<TariffCatalog>(DEFAULT_TARIFF_CATALOG);
   const [selectedId, setSelectedId] = useState<string>(() => pickupQueue[0]?.id ?? '');
-  const [weightInput, setWeightInput] = useState<string>('3,5');
+  const [weightInput, setWeightInput] = useState<string>('');
+  const [weightError, setWeightError] = useState<string | undefined>(undefined);
   const [speedPackage, setSpeedPackage] = useState<SpeedPackage>('REGULER');
   const [additionalOption, setAdditionalOption] = useState<AdditionalOption>('TIDAK_ADA');
   const [satuanDraft, setSatuanDraft] = useState<
@@ -107,7 +112,8 @@ export function AntreanPickUpPage(): JSX.Element {
   useEffect(() => {
     if (!selectedItem) return;
     setSatuanDraft(selectedItem.detectedSatuan);
-    setWeightInput(selectedItem.status === 'MENUNGGU_TIMBANG' ? '3,5' : '');
+    setWeightInput('');
+    setWeightError(undefined);
     setSpeedPackage('REGULER');
     const hasStain = selectedItem.aiTags.some((t) =>
       /noda/i.test(t.label)
@@ -123,8 +129,60 @@ export function AntreanPickUpPage(): JSX.Element {
     }
   };
 
+  const handleTogglePickupStatus = (item: PickupQueueItem): void => {
+    if (item.status === 'MENUNGGU_JEMPUT') {
+      updatePickupStatus(item.id, 'MENUNGGU_TIMBANG');
+      pushToast(
+        'success',
+        'Pesanan sudah dijemput',
+        `${item.customerName} (${item.orderCode}) berstatus Menunggu Timbang.`
+      );
+    } else {
+      updatePickupStatus(item.id, 'MENUNGGU_JEMPUT');
+      pushToast(
+        'info',
+        'Status jemput dibatalkan',
+        `${item.customerName} (${item.orderCode}) dikembalikan ke Menunggu Jemput.`
+      );
+    }
+  };
+
   const parsedWeight = useMemo(() => parseWeightInput(weightInput), [weightInput]);
-  const validWeightKg = Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : 0;
+  const isWeightOverLimit = useMemo(() => {
+    const rawNormalized = weightInput.trim().replace(/\s+/g, '').replace(',', '.');
+    const numericCandidate = /^\d+\.$/.test(rawNormalized)
+      ? rawNormalized.slice(0, -1)
+      : rawNormalized;
+    if (!/^\d+(\.\d+)?$/.test(numericCandidate)) return false;
+    const rawNumeric = Number(numericCandidate);
+    return !Number.isFinite(rawNumeric) || rawNumeric > MAX_LAUNDRY_WEIGHT_KG;
+  }, [weightInput]);
+
+  const validWeightKg =
+    !isWeightOverLimit &&
+    Number.isFinite(parsedWeight) &&
+    parsedWeight > 0 &&
+    parsedWeight <= MAX_LAUNDRY_WEIGHT_KG
+      ? parsedWeight
+      : 0;
+
+  const handleWeightInputChange = (raw: string): void => {
+    setWeightInput(raw);
+    setWeightError(validateLaundryWeight(raw, 'live'));
+  };
+
+  const handleWeightBlur = (): void => {
+    if (!weightInput.trim()) return;
+    setWeightError(validateLaundryWeight(weightInput, 'final'));
+  };
+
+  const focusWeightInput = (): void => {
+    const el = document.getElementById('pickup-weight-input');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (el instanceof HTMLInputElement) {
+      el.focus({ preventScroll: true });
+    }
+  };
 
   const selectedSatuanEntries: SelectedSatuanItem[] = useMemo(
     () =>
@@ -157,6 +215,9 @@ export function AntreanPickUpPage(): JSX.Element {
   const handleAddSatuanItem = (): void => {
     const found = SATUAN_CATALOG.find((item) => item.id === pickerItemId);
     if (!found) return;
+    if (!weightInput.trim()) {
+      setWeightError(undefined);
+    }
     setSatuanDraft((prev) => {
       const existing = prev.find((p) => p.itemId === found.id);
       if (existing) {
@@ -175,7 +236,18 @@ export function AntreanPickUpPage(): JSX.Element {
   const handleSaveAndSendNota = async (): Promise<void> => {
     if (!selectedItem || isSaving) return;
 
-    if (validWeightKg <= 0 && selectedSatuanEntries.length === 0) {
+    if (weightInput.trim()) {
+      const err = validateLaundryWeight(weightInput, 'final');
+      if (err) {
+        setWeightError(err);
+        focusWeightInput();
+        pushToast('error', 'Berat tidak valid', err);
+        return;
+      }
+    } else if (selectedSatuanEntries.length === 0) {
+      const err = validateLaundryWeight(weightInput, 'final');
+      setWeightError(err);
+      focusWeightInput();
       pushToast(
         'error',
         'Berat belum diisi',
@@ -183,6 +255,8 @@ export function AntreanPickUpPage(): JSX.Element {
       );
       return;
     }
+
+    setWeightError(undefined);
 
     setIsSaving(true);
     const est = formatCompletionEstimate(now, pricing.durationHours);
@@ -363,10 +437,7 @@ export function AntreanPickUpPage(): JSX.Element {
       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px] gap-5 lg:gap-6 items-start">
         {/* Kolom Kiri: Daftar Antrean Pick-Up */}
         <section aria-label="Daftar antrean pick-up" className="flex flex-col gap-3 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[13px] text-slate-600">
-              {pickupQueue.length} pesanan menunggu dijemput / ditimbang · urut paling lama
-            </p>
+          <div className="flex items-center justify-end gap-2">
             <button
               type="button"
               onClick={() =>
@@ -494,17 +565,26 @@ export function AntreanPickUpPage(): JSX.Element {
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleSelectCard(item);
+                        handleTogglePickupStatus(item);
                       }}
                       className={cn(
                         'h-9 px-3 rounded-lg border text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ml-auto shrink-0',
-                        isSelected
-                          ? 'bg-white border-brand-600 text-brand-600 hover:bg-brand-50'
-                          : 'bg-white border-slate-300 text-slate-900 hover:bg-slate-50'
+                        item.status === 'MENUNGGU_JEMPUT'
+                          ? 'bg-brand-50 border-brand-600 text-brand-700 hover:bg-brand-100'
+                          : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                       )}
                     >
-                      <Scale className="w-4 h-4" />
-                      <span>Timbang &amp; Proses</span>
+                      {item.status === 'MENUNGGU_JEMPUT' ? (
+                        <>
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Sudah Dijemput</span>
+                        </>
+                      ) : (
+                        <>
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Batalkan Jemput</span>
+                        </>
+                      )}
                     </button>
                   </div>
                 </article>
@@ -525,11 +605,21 @@ export function AntreanPickUpPage(): JSX.Element {
             </div>
           ) : (
             <>
-              <div>
-                <p className="text-xs text-slate-500 tabular-nums">{selectedItem.orderCode}</p>
-                <h2 className="text-base font-semibold text-slate-900 leading-[22.4px]">
-                  Konfirmasi &amp; Timbang ({selectedItem.customerName})
-                </h2>
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-xs text-slate-500 tabular-nums">{selectedItem.orderCode}</p>
+                  <h2 className="text-base font-semibold text-slate-900 leading-[22.4px]">
+                    Konfirmasi &amp; Timbang ({selectedItem.customerName})
+                  </h2>
+                </div>
+                <Badge
+                  variant={selectedItem.status === 'MENUNGGU_TIMBANG' ? 'warning' : 'info'}
+                  className="shrink-0"
+                >
+                  {selectedItem.status === 'MENUNGGU_TIMBANG'
+                    ? 'Menunggu Timbang'
+                    : 'Menunggu Jemput'}
+                </Badge>
               </div>
 
               {/* Info pelanggan */}
@@ -564,60 +654,93 @@ export function AntreanPickUpPage(): JSX.Element {
               </div>
 
               {/* Berat & Jenis layanan */}
-              <div className="grid grid-cols-[140px_minmax(0,1fr)] gap-3 items-start">
-                <div>
-                  <label
-                    htmlFor="pickup-weight-input"
-                    className="text-[13px] font-semibold text-slate-600 block mb-1.5"
-                  >
-                    Berat (kg)
-                  </label>
-                  <div className="h-11 px-3 rounded-lg border border-brand-600 bg-white shadow-[0_0_0_3px_#dbeafe] flex items-center gap-2">
-                    <Scale className="w-4 h-4 text-brand-600 shrink-0" />
-                    <input
-                      id="pickup-weight-input"
-                      type="text"
-                      inputMode="decimal"
-                      value={weightInput}
-                      onChange={(e) => setWeightInput(e.target.value)}
-                      placeholder="0,0"
-                      className="w-full min-w-0 text-[15px] font-semibold text-slate-900 focus:outline-none tabular-nums"
-                    />
-                    <span className="text-sm font-medium text-slate-500 shrink-0">kg</span>
+              <div>
+                <div className="grid grid-cols-[140px_minmax(0,1fr)] gap-3 items-start">
+                  <div>
+                    <label
+                      htmlFor="pickup-weight-input"
+                      className="text-[13px] font-semibold text-slate-600 block mb-1.5"
+                    >
+                      Berat (kg)
+                    </label>
+                    <div
+                      className={cn(
+                        'h-11 px-3 rounded-lg border flex items-center gap-2 transition-all',
+                        weightError
+                          ? 'border-rose-500 bg-rose-50/40 ring-[3px] ring-rose-100 focus-within:border-rose-600 focus-within:ring-rose-200'
+                          : 'border-brand-600 bg-white shadow-[0_0_0_3px_#dbeafe]'
+                      )}
+                    >
+                      <Scale
+                        className={cn(
+                          'w-4 h-4 shrink-0',
+                          weightError ? 'text-rose-500' : 'text-brand-600'
+                        )}
+                      />
+                      <input
+                        id="pickup-weight-input"
+                        type="text"
+                        inputMode="decimal"
+                        value={weightInput}
+                        onChange={(e) => handleWeightInputChange(e.target.value)}
+                        onBlur={handleWeightBlur}
+                        placeholder="0,0"
+                        aria-invalid={Boolean(weightError) || undefined}
+                        className="w-full min-w-0 bg-transparent text-[15px] font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none tabular-nums"
+                      />
+                      <span
+                        className={cn(
+                          'text-sm font-medium shrink-0 select-none',
+                          weightError ? 'text-rose-600' : 'text-slate-500'
+                        )}
+                      >
+                        kg
+                      </span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="text-[13px] font-semibold text-slate-600 block mb-1.5">
+                      Jenis layanan
+                    </span>
+                    <div className="bg-slate-100 p-1 rounded-lg grid grid-cols-3 gap-1 h-11">
+                      {(
+                        [
+                          { code: 'REGULER', label: 'Reguler' },
+                          { code: 'EXPRESS', label: 'Express' },
+                          { code: 'KILAT', label: 'Kilat' },
+                        ] as const
+                      ).map((pkg) => {
+                        const active = speedPackage === pkg.code;
+                        return (
+                          <button
+                            key={pkg.code}
+                            type="button"
+                            onClick={() => setSpeedPackage(pkg.code)}
+                            className={cn(
+                              'rounded-[6px] text-[13px] transition-all',
+                              active
+                                ? 'bg-white text-slate-900 font-semibold shadow-xs'
+                                : 'text-slate-600 font-medium hover:text-slate-900'
+                            )}
+                          >
+                            {pkg.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
 
-                <div>
-                  <span className="text-[13px] font-semibold text-slate-600 block mb-1.5">
-                    Jenis layanan
-                  </span>
-                  <div className="bg-slate-100 p-1 rounded-lg grid grid-cols-3 gap-1 h-11">
-                    {(
-                      [
-                        { code: 'REGULER', label: 'Reguler' },
-                        { code: 'EXPRESS', label: 'Express' },
-                        { code: 'KILAT', label: 'Kilat' },
-                      ] as const
-                    ).map((pkg) => {
-                      const active = speedPackage === pkg.code;
-                      return (
-                        <button
-                          key={pkg.code}
-                          type="button"
-                          onClick={() => setSpeedPackage(pkg.code)}
-                          className={cn(
-                            'rounded-[6px] text-[13px] transition-all',
-                            active
-                              ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                              : 'text-slate-600 font-medium hover:text-slate-900'
-                          )}
-                        >
-                          {pkg.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                {weightError ? (
+                  <p className="text-xs text-rose-600 mt-1.5" role="alert">
+                    {weightError}
+                  </p>
+                ) : (
+                  <p className="text-xs text-slate-500 mt-1.5">
+                    Lebih dari 0 kg hingga maksimal {MAX_LAUNDRY_WEIGHT_KG} kg (opsional bila hanya satuan).
+                  </p>
+                )}
               </div>
 
               {/* Layanan tambahan */}

@@ -11,6 +11,7 @@ import {
   OrderRecord,
   PaymentMethod,
   PickupQueueItem,
+  PickupQueueStatus,
   ToastItem,
   ToastType,
   UiOrderStatus,
@@ -116,6 +117,7 @@ export interface SendCustomerChatParams {
   text: string;
   intent: AiIntentType;
   confidence: number;
+  isFallback?: boolean;
   botReply?: LiveChatThreadMessage;
   routeLabel?: string;
   suggestedReply?: string;
@@ -137,10 +139,12 @@ interface AppContextValue {
   markOrderPaid: (orderId: string, method: PaymentMethod) => void;
   pickupQueue: PickupQueueItem[];
   addPickupQueueItem: (item: PickupQueueItem) => void;
+  updatePickupStatus: (pickupId: string, status: PickupQueueStatus) => void;
   completePickupItem: (pickupId: string) => void;
   aiInbox: AiInboxMessage[];
   addAiInboxMessage: (item: AiInboxMessage) => void;
   updateAiInboxStatus: (inboxId: string, status: AiInboxStatus) => void;
+  markOwnerNotified: (inboxId: string) => void;
   sendCustomerChatMessage: (params: SendCustomerChatParams) => void;
   sendAdminReplyToChat: (inboxId: string, replyText: string) => void;
   markAdminInboxRead: (inboxId: string) => void;
@@ -234,7 +238,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     setToasts((prev) => [...prev, { id, type, title, description }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4500);
+    }, 3000);
   }, []);
 
   const dismissToast = useCallback((id: string) => {
@@ -435,6 +439,16 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     });
   }, []);
 
+  const updatePickupStatus = useCallback((pickupId: string, status: PickupQueueStatus) => {
+    setPickupQueue((prev) => {
+      const next = prev.map((item) =>
+        item.id === pickupId ? { ...item, status } : item
+      );
+      writeStoredArray(PICKUP_QUEUE_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
+
   const addAiInboxMessage = useCallback((item: AiInboxMessage) => {
     setAiInbox((prev) => {
       const next = [item, ...prev];
@@ -446,6 +460,16 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
   const updateAiInboxStatus = useCallback((inboxId: string, status: AiInboxStatus) => {
     setAiInbox((prev) => {
       const next = prev.map((item) => (item.id === inboxId ? { ...item, status } : item));
+      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const markOwnerNotified = useCallback((inboxId: string) => {
+    setAiInbox((prev) => {
+      const next = prev.map((item) =>
+        item.id === inboxId ? { ...item, ownerNotified: true } : item
+      );
       writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
       return next;
     });
@@ -489,6 +513,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
           rawText: params.text,
           intent: params.intent,
           confidence: params.confidence,
+          isFallback: Boolean(params.isFallback),
           status: 'MENUNGGU_ADMIN',
           routeLabel: params.routeLabel ?? existing.routeLabel,
           suggestedReply: params.suggestedReply ?? existing.suggestedReply,
@@ -506,7 +531,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
           rawText: params.text,
           intent: params.intent,
           confidence: params.confidence,
-          isFallback: false,
+          isFallback: Boolean(params.isFallback),
           status: 'MENUNGGU_ADMIN',
           routeLabel: params.routeLabel ?? 'Web Chat Pelanggan -> Dibalas Admin di Web',
           suggestedReply: params.suggestedReply ?? '',
@@ -627,10 +652,12 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         markOrderPaid,
         pickupQueue,
         addPickupQueueItem,
+        updatePickupStatus,
         completePickupItem,
         aiInbox,
         addAiInboxMessage,
         updateAiInboxStatus,
+        markOwnerNotified,
         sendCustomerChatMessage,
         sendAdminReplyToChat,
         markAdminInboxRead,

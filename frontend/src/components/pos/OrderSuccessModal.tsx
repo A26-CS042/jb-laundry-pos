@@ -180,9 +180,9 @@ export function OrderSuccessModal({
               </div>
             )}
 
-            <div className="border-t border-dashed border-slate-300 pt-2 flex items-center justify-between">
-              <span className="font-semibold text-slate-900">Total Tagihan</span>
-              <span className="text-lg font-bold text-slate-900 tabular-nums">
+            <div className="border-t border-dashed border-slate-300 pt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
+              <span className="font-semibold text-slate-900 shrink-0">Total Tagihan</span>
+              <span className="text-lg font-bold text-slate-900 tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                 {formatRupiah(receipt.totalPrice)}
               </span>
             </div>

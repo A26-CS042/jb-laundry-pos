@@ -15,6 +15,7 @@ export interface CustomerCardProps {
   phoneError?: string;
   onNameChange: (value: string) => void;
   onPhoneChange: (value: string) => void;
+  onPhoneBlur?: () => void;
   onApplySuggestedName?: (name: string) => void;
 }
 
@@ -35,6 +36,7 @@ export function CustomerCard({
   phoneError,
   onNameChange,
   onPhoneChange,
+  onPhoneBlur,
   onApplySuggestedName,
 }: CustomerCardProps): JSX.Element {
   const showRepeatBadge = repeatOrderCount > 0;
@@ -138,10 +140,11 @@ export function CustomerCard({
             inputMode="tel"
             value={customerPhone}
             onChange={(e) => onPhoneChange(e.target.value)}
+            onBlur={onPhoneBlur}
             placeholder="0812-0000-0001"
             autoComplete="tel"
             leadingIcon={<Phone className="w-[18px] h-[18px]" />}
-            helperText="Nota dikirim lewat tautan wa.me, tanpa biaya."
+            helperText="Wajib diawali 08 (contoh: 0812-3456-7890). Nota dikirim lewat wa.me."
             error={phoneError}
           />
         </div>

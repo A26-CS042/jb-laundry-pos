@@ -33,7 +33,7 @@ function AuthCheckingScreen(): JSX.Element {
 /**
  * Halaman operasional (Kasir, Antrean Pick-Up, AI Intent, Pesanan)
  * hanya bisa diakses setelah Kasir / Pemilik login.
- * Pelanggan tetap dapat mengakses /, /pickup, /nota, dan chat bubble tanpa login.
+ * Pelanggan tetap dapat mengakses /, /pickup, /nota/:orderId, dan chat bubble tanpa login.
  */
 function RequireAdmin({ children }: { children: JSX.Element }): JSX.Element {
   const { isAuthenticated, isAuthChecking } = useApp();

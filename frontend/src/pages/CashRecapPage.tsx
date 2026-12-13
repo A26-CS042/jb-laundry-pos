@@ -1581,7 +1581,7 @@ export function CashRecapPage(): JSX.Element {
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <UserX className="w-4 h-4 text-rose-600" />
-              <span>Indikator Risiko Churn Pelanggan (Prioritas Retensi)</span>
+              <span>Pelanggan Berisiko Berhenti Langganan</span>
             </h2>
             <div className="flex items-center gap-3">
               {(() => {
@@ -1633,9 +1633,41 @@ export function CashRecapPage(): JSX.Element {
             </div>
           </div>
 
-          {/* Filter risiko & minimum recency */}
+          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600">
+            <p className="font-medium text-slate-700 mb-2">
+              Keterangan tingkat risiko pelanggan berhenti langganan:
+            </p>
+            <ul className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              <li className="flex items-start gap-2">
+                <Badge variant="success" className="shrink-0">
+                  LOW
+                </Badge>
+                <span className="leading-[18px]">
+                  Masih rutin mencuci dan kecil kemungkinan berhenti.
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <Badge variant="warning" className="shrink-0">
+                  MEDIUM
+                </Badge>
+                <span className="leading-[18px]">
+                  Mulai jarang datang, sebaiknya mulai disapa agar tetap ingat.
+                </span>
+              </li>
+              <li className="flex items-start gap-2">
+                <Badge variant="danger" className="shrink-0">
+                  HIGH
+                </Badge>
+                <span className="leading-[18px]">
+                  Lama tidak kembali dan berisiko pindah ke laundry lain, prioritaskan untuk dihubungi.
+                </span>
+              </li>
+            </ul>
+          </div>
+
+          {/* Filter tingkat risiko & lama absen */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
-            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter level risiko churn">
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter tingkat risiko pelanggan">
               {(
                 [
                   { value: 'ALL', label: 'Semua' },
@@ -1647,9 +1679,10 @@ export function CashRecapPage(): JSX.Element {
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={churnRiskFilter === opt.value}
                   onClick={() => setChurnRiskFilter(opt.value)}
                   className={cn(
-                    'h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors border',
+                    'h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1',
                     churnRiskFilter === opt.value
                       ? 'bg-slate-900 text-white border-slate-900'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -1660,20 +1693,21 @@ export function CashRecapPage(): JSX.Element {
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter minimum recency pelanggan">
+            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter lama absen pelanggan">
               {(
                 [
-                  { value: 0, label: 'Semua recency' },
-                  { value: 14, label: '≥ 14 hari' },
-                  { value: 30, label: '≥ 30 hari' },
+                  { value: 0, label: 'Semua Pelanggan' },
+                  { value: 14, label: 'Absen 14 hari' },
+                  { value: 30, label: 'Absen 30 hari' },
                 ] as const
               ).map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
+                  aria-pressed={churnMinRecency === opt.value}
                   onClick={() => setChurnMinRecency(opt.value)}
                   className={cn(
-                    'h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors border',
+                    'h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1',
                     churnMinRecency === opt.value
                       ? 'bg-brand-600 text-white border-brand-600'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -1698,7 +1732,7 @@ export function CashRecapPage(): JSX.Element {
             <div className="rounded-xl border border-slate-200 bg-slate-50/70 py-10 px-4 flex flex-col items-center justify-center gap-2 text-center">
               <Loader2 className="w-5 h-5 animate-spin text-brand-600" />
               <p className="text-xs font-medium text-slate-600">
-                Menghitung profil RFM &amp; risiko churn pelanggan dari riwayat transaksi...
+                Memeriksa pola kunjungan pelanggan dari riwayat transaksi...
               </p>
             </div>
           ) : churnError ? (
@@ -1709,7 +1743,7 @@ export function CashRecapPage(): JSX.Element {
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
                 <div className="text-xs">
-                  <p className="font-semibold text-rose-900">Gagal memuat analisis risiko churn</p>
+                  <p className="font-semibold text-rose-900">Gagal memuat daftar pelanggan berisiko</p>
                   <p className="text-rose-700 mt-0.5">{churnError}</p>
                 </div>
               </div>
@@ -1732,12 +1766,12 @@ export function CashRecapPage(): JSX.Element {
                 <p className="text-sm font-semibold text-slate-800">
                   {churnRiskFilter !== 'ALL' || churnMinRecency > 0
                     ? 'Tidak ada pelanggan sesuai filter'
-                    : 'Belum ada data risiko churn pelanggan'}
+                    : 'Belum ada data pantauan pelanggan'}
                 </p>
                 <p className="text-xs text-slate-500 leading-[18px]">
                   {churnRiskFilter !== 'ALL' || churnMinRecency > 0
-                    ? 'Coba ubah atau reset filter level risiko dan rentang recency untuk melihat kandidat pelanggan lainnya.'
-                    : 'Profil retensi pelanggan akan muncul otomatis setelah ada riwayat pesanan aktif atau selesai yang tercatat di database.'}
+                    ? 'Coba ubah atau reset filter tingkat risiko dan lama absen untuk melihat pelanggan lainnya.'
+                    : 'Daftar pelanggan akan muncul otomatis setelah ada riwayat pesanan aktif atau selesai yang tercatat.'}
                 </p>
               </div>
               {churnRiskFilter !== 'ALL' || churnMinRecency > 0 ? (
@@ -1792,7 +1826,7 @@ export function CashRecapPage(): JSX.Element {
                                 : 'success'
                             }
                           >
-                            {cust.riskLevel} · {Math.round(cust.churnProbability * 100)}%
+                            {cust.riskLevel}
                           </Badge>
                           {cust.isFallback && (
                             <span className="text-[10px] font-medium text-amber-700">

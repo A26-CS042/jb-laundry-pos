@@ -61,11 +61,13 @@ export function parseWeightInput(raw: string): number {
   return Math.round(value * 100) / 100;
 }
 
+export const MAX_LAUNDRY_WEIGHT_KG = 50;
+
 /**
- * Mengurai input nominal uang Rupiah menjadi bilangan bulat.
+ * Mengurai input nominal uang Rupiah menjadi bilangan bulat aman (maks 12 digit).
  */
 export function parseRupiahInput(raw: string): number {
-  const digits = raw.replace(/\D/g, '');
+  const digits = raw.replace(/\D/g, '').slice(0, 12);
   if (!digits) return 0;
   return Number.parseInt(digits, 10);
 }
@@ -78,11 +80,104 @@ export function normalizePhone(raw: string): string {
 }
 
 /**
- * Memvalidasi format nomor telepon Indonesia sesuai kontrak backend (/^(?:\+62|62|0)[0-9]{8,15}$/).
+ * Memvalidasi format nomor telepon Indonesia wajib berawalan 08 (10-15 digit).
  */
 export function isValidIndonesianPhone(raw: string): boolean {
   const normalized = normalizePhone(raw);
-  return /^(?:\+62|62|0)[0-9]{8,15}$/.test(normalized);
+  return /^08[0-9]{8,13}$/.test(normalized);
+}
+
+const PHONE_08_FORMAT_ERROR =
+  'Nomor telepon harus diawali dengan 08 (contoh: 0812-3456-7890).';
+
+/**
+ * Memvalidasi nomor HP Indonesia berawalan 08 untuk mode mengetik langsung (live) atau submit/blur (final).
+ */
+export function validateIndonesianPhone08(
+  raw: string,
+  mode: 'live' | 'final' = 'final'
+): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return mode === 'final'
+      ? 'Nomor WhatsApp pelanggan wajib diisi untuk nota digital.'
+      : undefined;
+  }
+
+  const cleaned = normalizePhone(trimmed);
+  if (!cleaned) {
+    return PHONE_08_FORMAT_ERROR;
+  }
+
+  if (cleaned.length === 1) {
+    if (cleaned !== '0') {
+      return PHONE_08_FORMAT_ERROR;
+    }
+    return mode === 'final' ? PHONE_08_FORMAT_ERROR : undefined;
+  }
+
+  if (!cleaned.startsWith('08')) {
+    return PHONE_08_FORMAT_ERROR;
+  }
+
+  if (/[^0-9]/.test(cleaned)) {
+    return 'Nomor telepon hanya boleh berisi angka dan diawali 08.';
+  }
+
+  if (cleaned.length > 15) {
+    return 'Nomor telepon maksimal 15 digit.';
+  }
+
+  if (mode === 'final' && cleaned.length < 10) {
+    return 'Nomor telepon minimal 10 digit (contoh: 0812-3456-7890).';
+  }
+
+  return undefined;
+}
+
+/**
+ * Memvalidasi berat cucian kiloan (maksimal 50 kg) untuk mode live atau final.
+ */
+export function validateLaundryWeight(
+  raw: string,
+  mode: 'live' | 'final' = 'final'
+): string | undefined {
+  const trimmed = raw.trim().replace(/\s+/g, '');
+  if (!trimmed) {
+    return mode === 'final' ? 'Berat cucian wajib diisi dan lebih dari 0 kg.' : undefined;
+  }
+
+  const normalized = trimmed.replace(',', '.');
+  if (mode === 'live' && /^\d+\.$/.test(normalized)) {
+    const intPart = Number(normalized.slice(0, -1));
+    if (!Number.isFinite(intPart) || intPart > MAX_LAUNDRY_WEIGHT_KG) {
+      return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
+    }
+    return undefined;
+  }
+
+  if (!/^\d+(\.\d+)?$/.test(normalized)) {
+    return 'Masukkan angka berat yang valid (contoh: 3,5).';
+  }
+
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed > MAX_LAUNDRY_WEIGHT_KG) {
+    return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
+  }
+
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
+    return 'Berat cucian maksimal 2 angka di belakang koma (contoh: 3,25).';
+  }
+
+  const rounded = parseWeightInput(normalized);
+  if (!Number.isFinite(rounded) || rounded <= 0) {
+    if (mode === 'live' && (normalized === '0' || normalized === '0.0')) {
+      return undefined;
+    }
+    return 'Berat cucian harus lebih dari 0 kg.';
+  }
+
+  return undefined;
 }
 
 /**

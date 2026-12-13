@@ -19,6 +19,7 @@ export interface ServiceSelectionCardProps {
   onWashModeChange: (mode: KiloanWashMode) => void;
   onSpeedPackageChange: (pkg: SpeedPackage) => void;
   onWeightInputChange: (raw: string) => void;
+  onWeightBlur?: () => void;
   onHasTreatmentChange: (checked: boolean) => void;
 }
 
@@ -59,6 +60,7 @@ export function ServiceSelectionCard({
   onWashModeChange,
   onSpeedPackageChange,
   onWeightInputChange,
+  onWeightBlur,
   onHasTreatmentChange,
 }: ServiceSelectionCardProps): JSX.Element {
   const activeTariffMap = getTariffMapForMode(catalog, washMode);
@@ -260,10 +262,11 @@ export function ServiceSelectionCard({
                 inputMode="decimal"
                 value={weightInput}
                 onChange={(e) => onWeightInputChange(e.target.value)}
+                onBlur={onWeightBlur}
                 placeholder="0,0"
                 trailingAddon="kg"
                 className="tabular-nums"
-                helperText="Wajib diisi, lebih dari 0 kg."
+                helperText="Wajib diisi, lebih dari 0 kg hingga maksimal 50 kg."
                 error={weightError}
               />
             </div>

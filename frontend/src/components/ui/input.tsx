@@ -30,11 +30,21 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
           className={cn(
             'flex h-11 w-full items-center gap-2 rounded-lg border border-slate-300 bg-white px-3.5 transition-all',
             'focus-within:border-brand-600 focus-within:ring-[3px] focus-within:ring-brand-100',
-            error && 'border-rose-500 ring-[3px] ring-rose-100 focus-within:border-rose-500 focus-within:ring-rose-100',
+            error &&
+              'border-rose-500 bg-rose-50/40 ring-[3px] ring-rose-100 focus-within:border-rose-600 focus-within:ring-rose-200',
             disabled && 'bg-slate-50 opacity-60 cursor-not-allowed'
           )}
         >
-          {leadingIcon && <span className="shrink-0 text-slate-400 flex items-center">{leadingIcon}</span>}
+          {leadingIcon && (
+            <span
+              className={cn(
+                'shrink-0 flex items-center',
+                error ? 'text-rose-500' : 'text-slate-400'
+              )}
+            >
+              {leadingIcon}
+            </span>
+          )}
           <input
             type={type}
             ref={ref}
@@ -47,7 +57,14 @@ export const Input = React.forwardRef<HTMLInputElement, InputProps>(
             {...props}
           />
           {trailingAddon && (
-            <span className="shrink-0 text-sm font-medium text-slate-500 select-none">{trailingAddon}</span>
+            <span
+              className={cn(
+                'shrink-0 text-sm font-medium select-none',
+                error ? 'text-rose-600' : 'text-slate-500'
+              )}
+            >
+              {trailingAddon}
+            </span>
           )}
         </div>
         {error ? (

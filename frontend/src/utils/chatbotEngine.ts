@@ -914,55 +914,64 @@ export function buildLocalChatReply(
       !/(?:kilo|reguler|express|kilat|cuci\s+saja|setrika)/i.test(lower);
 
     if (mentionsSetrikaOrTreatment) {
-      const rows: ChatPriceRow[] = [
-        {
-          label: 'Setrika Reguler',
+      const rows: ChatPriceRow[] = [];
+      if (catalog.ironOnly.REGULER.isActive) {
+        rows.push({
+          label: `Setrika Reguler · ${catalog.ironOnly.REGULER.durationLabel}`,
           price: `${formatRupiah(catalog.ironOnly.REGULER.pricePerKg)}/kg`,
           highlighted: /reguler|setrika/i.test(lower) && !/express|kilat/i.test(lower),
-        },
-        {
-          label: 'Setrika Express',
+        });
+      }
+      if (catalog.ironOnly.EXPRESS.isActive) {
+        rows.push({
+          label: `Setrika Express · ${catalog.ironOnly.EXPRESS.durationLabel}`,
           price: `${formatRupiah(catalog.ironOnly.EXPRESS.pricePerKg)}/kg`,
           highlighted: /express|ekspres/i.test(lower),
-        },
-        {
-          label: 'Setrika Kilat',
+        });
+      }
+      if (catalog.ironOnly.KILAT.isActive) {
+        rows.push({
+          label: `Setrika Kilat · ${catalog.ironOnly.KILAT.durationLabel}`,
           price: `${formatRupiah(catalog.ironOnly.KILAT.pricePerKg)}/kg`,
           highlighted: /kilat/i.test(lower),
-        },
-        {
+        });
+      }
+      if (catalog.treatmentActive) {
+        rows.push({
           label: 'Treatment Noda',
           price: `+${formatRupiah(catalog.treatmentFee)}/nota`,
           highlighted: /treatment|noda/i.test(lower),
-          dividerBefore: true,
-        },
-      ];
+          dividerBefore: rows.length > 0,
+        });
+      }
 
-      return {
-        botMessage: {
-          id: msgId,
-          role: 'bot',
-          state: 'text',
-          text: 'Berikut tarif layanan setrika saja dan penanganan noda khusus:',
-          timeLabel,
-          sourceMeta: 'INFO_LAYANAN',
-          richBlock: {
-            kind: 'price_table',
-            mode: 'setrika_treatment',
-            rows,
-            footnote: 'Khusus layanan setrika (non-cuci) & penanganan noda membandel.',
+      if (rows.length > 0) {
+        return {
+          botMessage: {
+            id: msgId,
+            role: 'bot',
+            state: 'text',
+            text: 'Berikut tarif layanan setrika saja dan penanganan noda khusus:',
+            timeLabel,
+            sourceMeta: 'INFO_LAYANAN',
+            richBlock: {
+              kind: 'price_table',
+              mode: 'setrika_treatment',
+              rows,
+              footnote: 'Khusus layanan setrika (non-cuci) & penanganan noda membandel.',
+            },
           },
-        },
-        quickChips: [
-          ...DEFAULT_QUICK_CHIPS.slice(0, 3),
-          {
-            id: 'chip-pickup-after-price',
-            label: 'Buka Form Pick-Up',
-            variant: 'contextual',
-            action: 'OPEN_PICKUP',
-          },
-        ],
-      };
+          quickChips: [
+            ...DEFAULT_QUICK_CHIPS.slice(0, 3),
+            {
+              id: 'chip-pickup-after-price',
+              label: 'Buka Form Pick-Up',
+              variant: 'contextual',
+              action: 'OPEN_PICKUP',
+            },
+          ],
+        };
+      }
     }
 
     if (mentionsSatuanOnly) {
@@ -1029,29 +1038,34 @@ export function buildLocalChatReply(
     const activeKiloanMap = asksCuciSaja ? catalog.washOnly : catalog.complete;
     const bedCoverPrice = SATUAN_CATALOG.find((i) => i.id === 'bed-cover')?.price ?? 45000;
 
-    const rows: ChatPriceRow[] = [
-      {
-        label: 'Reguler · 3 hari',
+    const rows: ChatPriceRow[] = [];
+    if (activeKiloanMap.REGULER.isActive) {
+      rows.push({
+        label: `${activeKiloanMap.REGULER.label} · ${activeKiloanMap.REGULER.durationLabel}`,
         price: `${formatRupiah(activeKiloanMap.REGULER.pricePerKg)}/kg`,
         highlighted: /reguler|3\s*hari/i.test(lower),
-      },
-      {
-        label: 'Express · 24 jam',
+      });
+    }
+    if (activeKiloanMap.EXPRESS.isActive) {
+      rows.push({
+        label: `${activeKiloanMap.EXPRESS.label} · ${activeKiloanMap.EXPRESS.durationLabel}`,
         price: `${formatRupiah(activeKiloanMap.EXPRESS.pricePerKg)}/kg`,
         highlighted: /express|ekspres|24\s*jam/i.test(lower),
-      },
-      {
-        label: 'Kilat · 12 jam',
+      });
+    }
+    if (activeKiloanMap.KILAT.isActive) {
+      rows.push({
+        label: `${activeKiloanMap.KILAT.label} · ${activeKiloanMap.KILAT.durationLabel}`,
         price: `${formatRupiah(activeKiloanMap.KILAT.pricePerKg)}/kg`,
         highlighted: /kilat|12\s*jam/i.test(lower),
-      },
-      {
-        label: 'Bed cover',
-        price: `${formatRupiah(bedCoverPrice)}/pcs`,
-        highlighted: /bed\s*cover|bedcover/i.test(lower),
-        dividerBefore: true,
-      },
-    ];
+      });
+    }
+    rows.push({
+      label: 'Bed cover',
+      price: `${formatRupiah(bedCoverPrice)}/pcs`,
+      highlighted: /bed\s*cover|bedcover/i.test(lower),
+      dividerBefore: rows.length > 0,
+    });
 
     return {
       botMessage: {
@@ -1067,7 +1081,7 @@ export function buildLocalChatReply(
           kind: 'price_table',
           mode: 'kiloan',
           rows,
-          footnote: 'Cuci saja Reguler Rp6.000/kg. Harga final setelah ditimbang di outlet.',
+          footnote: `Cuci saja Reguler ${formatRupiah(catalog.washOnly.REGULER.pricePerKg)}/kg. Harga final setelah ditimbang di outlet.`,
         },
       },
       quickChips: [

@@ -23,6 +23,7 @@ import {
   PredictChurnRequest,
   PredictChurnResponse,
   RoundingMode,
+  RoundingRule,
   SpeedPackage,
   TariffCatalog,
   UpdateOrderStatusPayload,
@@ -113,11 +114,14 @@ export async function fetchCurrentUser(): Promise<BackendAuthUser | null> {
 // ---------------------------------------------------------------------------
 
 interface BackendService3DItem {
+  id?: string;
+  dimension?: string;
   code: string;
   name?: string;
   pricing_unit?: string;
   price: number;
   default_duration_hours?: number | null;
+  is_active?: boolean;
 }
 
 interface BackendServices3DData {
@@ -161,6 +165,7 @@ function cloneDefaultCatalog(): TariffCatalog {
       KILAT: { ...DEFAULT_TARIFF_CATALOG.complete.KILAT },
     },
     treatmentFee: DEFAULT_TARIFF_CATALOG.treatmentFee,
+    treatmentActive: DEFAULT_TARIFF_CATALOG.treatmentActive,
     rounding: { ...DEFAULT_TARIFF_CATALOG.rounding },
     source: 'fallback',
   };
@@ -204,19 +209,37 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
       return catalog;
     }
 
+    const hasKhususEntry = Array.isArray(payload.laundry_types)
+      ? payload.laundry_types.some((item) => item.code === 'KHUSUS')
+      : false;
+    const isKhususActive = hasKhususEntry
+      ? payload.laundry_types!.some((item) => item.code === 'KHUSUS' && item.is_active !== false)
+      : true;
+
     if (Array.isArray(payload.laundry_types)) {
+      const pkgs: SpeedPackage[] = ['REGULER', 'EXPRESS', 'KILAT'];
+      for (const pkg of pkgs) {
+        catalog.complete[pkg].isActive = false;
+        catalog.washOnly[pkg].isActive = false;
+      }
+
       for (const item of payload.laundry_types) {
+        if (item.is_active === false) continue;
         if (item.code === 'REGULER' || item.code === 'EXPRESS' || item.code === 'KILAT') {
           const pkg: SpeedPackage = item.code;
           const hours = item.default_duration_hours || catalog.complete[pkg].durationHours;
           catalog.complete[pkg] = {
             ...catalog.complete[pkg],
+            id: item.id,
+            isActive: true,
             pricePerKg: item.price > 0 ? item.price : catalog.complete[pkg].pricePerKg,
             durationHours: hours,
             durationLabel: formatDurationHours(hours),
           };
           catalog.washOnly[pkg] = {
             ...catalog.washOnly[pkg],
+            id: item.id,
+            isActive: true,
             pricePerKg:
               pkg === 'REGULER'
                 ? 6000
@@ -228,6 +251,12 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
           };
         }
       }
+
+      const anyLaundryActive = pkgs.some((pkg) => catalog.complete[pkg].isActive);
+      if (!anyLaundryActive) {
+        catalog.complete.REGULER.isActive = true;
+        catalog.washOnly.REGULER.isActive = true;
+      }
     }
 
     if (Array.isArray(payload.additional_services)) {
@@ -236,16 +265,34 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
         SETRIKA_EXPRESS: 'EXPRESS',
         SETRIKA_KILAT: 'KILAT',
       };
+      for (const pkg of ['REGULER', 'EXPRESS', 'KILAT'] as const) {
+        catalog.ironOnly[pkg].isActive = false;
+      }
+      catalog.treatmentActive = false;
+
       for (const item of payload.additional_services) {
+        if (item.is_active === false) continue;
         const pkg = ironMap[item.code];
-        if (pkg && item.price > 0) {
+        if (pkg) {
+          const hasValidHours =
+            typeof item.default_duration_hours === 'number' && item.default_duration_hours > 0;
+          const hours = hasValidHours
+            ? item.default_duration_hours!
+            : catalog.ironOnly[pkg].durationHours;
           catalog.ironOnly[pkg] = {
             ...catalog.ironOnly[pkg],
-            pricePerKg: item.price,
+            id: item.id,
+            isActive: isKhususActive,
+            pricePerKg: item.price > 0 ? item.price : catalog.ironOnly[pkg].pricePerKg,
+            durationHours: hours,
+            durationLabel: formatDurationHours(hours),
           };
         }
-        if (item.code === 'TREATMENT' && item.price > 0) {
-          catalog.treatmentFee = item.price;
+        if (item.code === 'TREATMENT') {
+          catalog.treatmentActive = true;
+          if (typeof item.price === 'number' && item.price >= 0) {
+            catalog.treatmentFee = item.price;
+          }
         }
       }
     }
@@ -263,6 +310,142 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
   } catch {
     return cloneDefaultCatalog();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Manajemen Tarif Layanan & Pengaturan Pembulatan Khusus OWNER (CS042-124)
+// ---------------------------------------------------------------------------
+
+export type ServiceDimension = 'LAUNDRY_TYPE' | 'ADDITIONAL_SERVICE';
+export type ServicePricingUnit = 'PER_KG' | 'PER_ORDER';
+export type RoundingUnitOption = 1 | 100 | 500 | 1000;
+
+export interface ManagedServiceItem {
+  id: string;
+  dimension: ServiceDimension;
+  code: string;
+  name: string;
+  pricing_unit: ServicePricingUnit;
+  price: number;
+  default_duration_hours: number | null;
+  is_active: boolean;
+}
+
+export interface ManagedServicesResult {
+  laundryTypes: ManagedServiceItem[];
+  additionalServices: ManagedServiceItem[];
+  rounding: RoundingRule;
+}
+
+export interface UpdateServiceTariffPayload {
+  name?: string;
+  price?: number;
+  default_duration_hours?: number | null;
+  is_active?: boolean;
+}
+
+export interface RoundingSettingsData {
+  price_rounding_mode: RoundingMode;
+  price_rounding_unit: RoundingUnitOption;
+}
+
+export interface UpdateRoundingSettingsPayload {
+  price_rounding_mode?: RoundingMode;
+  price_rounding_unit?: RoundingUnitOption;
+}
+
+function normalizeManagedService(item: ManagedServiceItem): ManagedServiceItem {
+  return {
+    id: item.id,
+    dimension: item.dimension,
+    code: item.code,
+    name: item.name,
+    pricing_unit: item.pricing_unit,
+    price: item.price,
+    default_duration_hours: item.default_duration_hours ?? null,
+    is_active: item.is_active !== false,
+  };
+}
+
+export async function fetchManagedServices(): Promise<ManagedServicesResult> {
+  const res = (await apiClient.get('/services', {
+    params: { include_inactive: true },
+  })) as unknown as ApiEnvelope<{
+    laundry_types?: ManagedServiceItem[];
+    additional_services?: ManagedServiceItem[];
+    rounding?: { mode?: string; unit?: number };
+  }>;
+
+  const payload = res?.data;
+  const laundryTypes = Array.isArray(payload?.laundry_types)
+    ? payload.laundry_types.map(normalizeManagedService)
+    : [];
+  const additionalServices = Array.isArray(payload?.additional_services)
+    ? payload.additional_services.map(normalizeManagedService)
+    : [];
+  const rawMode = payload?.rounding?.mode;
+  const rawUnit = payload?.rounding?.unit;
+  const rounding: RoundingRule = {
+    mode: rawMode === 'FLOOR' ? 'FLOOR' : 'NEAREST',
+    unit:
+      typeof rawUnit === 'number' && rawUnit > 0
+        ? rawUnit
+        : DEFAULT_TARIFF_CATALOG.rounding.unit,
+  };
+
+  return { laundryTypes, additionalServices, rounding };
+}
+
+export async function updateServiceTariff(
+  serviceId: string,
+  payload: UpdateServiceTariffPayload
+): Promise<{ data: ManagedServiceItem; message: string }> {
+  const res = (await apiClient.patch(
+    `/services/${encodeURIComponent(serviceId)}`,
+    payload
+  )) as unknown as ApiEnvelope<ManagedServiceItem>;
+  return {
+    data: normalizeManagedService(res.data),
+    message: res.message || `Tarif layanan ${res.data.name} berhasil diperbarui.`,
+  };
+}
+
+export async function fetchRoundingSettings(): Promise<RoundingSettingsData> {
+  const res = (await apiClient.get('/settings')) as unknown as ApiEnvelope<{
+    price_rounding_mode?: string;
+    price_rounding_unit?: number;
+  }>;
+  const rawMode = res?.data?.price_rounding_mode;
+  const rawUnit = res?.data?.price_rounding_unit;
+  const validUnits: readonly RoundingUnitOption[] = [1, 100, 500, 1000];
+  const unit = validUnits.includes(rawUnit as RoundingUnitOption)
+    ? (rawUnit as RoundingUnitOption)
+    : 1000;
+  return {
+    price_rounding_mode: rawMode === 'FLOOR' ? 'FLOOR' : 'NEAREST',
+    price_rounding_unit: unit,
+  };
+}
+
+export async function updateRoundingSettings(
+  payload: UpdateRoundingSettingsPayload
+): Promise<{ data: RoundingSettingsData; message: string }> {
+  const res = (await apiClient.patch(
+    '/settings',
+    payload
+  )) as unknown as ApiEnvelope<RoundingSettingsData>;
+  return {
+    data: {
+      price_rounding_mode:
+        res.data?.price_rounding_mode === 'FLOOR' ? 'FLOOR' : 'NEAREST',
+      price_rounding_unit: ([1, 100, 500, 1000] as const).includes(
+        res.data?.price_rounding_unit as RoundingUnitOption
+      )
+        ? (res.data.price_rounding_unit as RoundingUnitOption)
+        : 1000,
+    },
+    message: res.message || 'Pengaturan pembulatan harga berhasil diperbarui.',
+  };
 }
 
 // ---------------------------------------------------------------------------

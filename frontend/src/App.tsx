@@ -7,7 +7,6 @@ import { Wordmark } from './components/brand/Wordmark';
 import { FeedbackToast } from './components/pos/FeedbackToast';
 import { AsistenChatWidget } from './components/chat/AsistenChatWidget';
 import { CustomerHomePage } from './pages/CustomerHomePage';
-import { PortalPage } from './pages/PortalPage';
 import { LoginPage } from './pages/LoginPage';
 import { CashierPosPage } from './pages/CashierPosPage';
 import { AntreanPickUpPage } from './pages/AntreanPickUpPage';
@@ -16,6 +15,7 @@ import { PublicPickupPage } from './pages/PublicPickupPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { PublicReceiptPage } from './pages/PublicReceiptPage';
 import { CashRecapPage } from './pages/CashRecapPage';
+import { TariffSettingsPage } from './pages/TariffSettingsPage';
 
 function GlobalToasts(): JSX.Element {
   const { toasts, dismissToast } = useApp();
@@ -64,7 +64,7 @@ function OwnerOnlyRedirect(): JSX.Element {
     pushToast(
       'error',
       'Akses khusus Pemilik',
-      'Halaman Rekap Kas hanya dapat diakses oleh Pemilik (Owner).'
+      'Halaman ini hanya dapat diakses oleh Pemilik (Owner).'
     );
   }, [pushToast]);
 
@@ -109,8 +109,7 @@ export default function App(): JSX.Element {
             <Route path="/nota" element={<PublicReceiptPage />} />
             <Route path="/nota/:orderId" element={<PublicReceiptPage />} />
 
-            {/* Rute Portal & Login Internal (Kasir / Pemilik) */}
-            <Route path="/portal" element={<PortalPage />} />
+            {/* Rute Login Internal (Kasir / Pemilik) */}
             <Route path="/login" element={<LoginPage />} />
 
             {/* Rute Operasional Kasir & Pemilik */}
@@ -154,6 +153,14 @@ export default function App(): JSX.Element {
               element={
                 <RequireOwner>
                   <CashRecapPage />
+                </RequireOwner>
+              }
+            />
+            <Route
+              path="/pengaturan-tarif"
+              element={
+                <RequireOwner>
+                  <TariffSettingsPage />
                 </RequireOwner>
               }
             />

@@ -242,7 +242,7 @@ export function AsistenChatWidget(): JSX.Element | null {
     }
   }, [messages, isSending, isChatOpen]);
 
-  // Sembunyikan chat head / widget pada rute operasional kasir & pemilik, form pick-up, portal internal, & login
+  // Sembunyikan chat head / widget pada rute operasional kasir & pemilik, form pick-up, & login
   if (isHiddenRoute) {
     return null;
   }

@@ -50,6 +50,8 @@ import {
   DRY_CLEAN_CATALOG,
   getTariffMapForMode,
   getWashModeLabel,
+  isWashModeAvailable,
+  resolveSafeSpeedPackage,
   SATUAN_CATALOG,
 } from '../utils/pricing';
 import {
@@ -146,6 +148,23 @@ export function CashierPosPage(): JSX.Element {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    const modeAvailable =
+      serviceTab !== 'KILOAN' || isWashModeAvailable(tariffCatalog, washMode);
+    if (!modeAvailable) {
+      setWashMode('COMPLETE');
+    }
+    const effectiveMode: KiloanWashMode =
+      serviceTab === 'KILOAN' && modeAvailable ? washMode : 'COMPLETE';
+    const safePkg = resolveSafeSpeedPackage(tariffCatalog, effectiveMode, speedPackage);
+    if (safePkg !== speedPackage) {
+      setSpeedPackage(safePkg);
+    }
+    if (hasTreatment && !tariffCatalog.treatmentActive) {
+      setHasTreatment(false);
+    }
+  }, [tariffCatalog, serviceTab, washMode, speedPackage, hasTreatment]);
 
   useEffect(() => {
     if (appliedPrefillRef.current || !routeState?.prefillDraft) return;
@@ -515,16 +534,24 @@ export function CashierPosPage(): JSX.Element {
       clothingType = 'BIASA_SATUAN';
     }
 
+    const safeWashMode: KiloanWashMode = isWashModeAvailable(tariffCatalog, washMode)
+      ? washMode
+      : 'COMPLETE';
+    const safePackage: SpeedPackage =
+      clothingType === 'SATUAN'
+        ? resolveSafeSpeedPackage(tariffCatalog, 'COMPLETE', speedPackage)
+        : resolveSafeSpeedPackage(tariffCatalog, safeWashMode, speedPackage);
+
     const laundryType: LaundryType =
-      serviceTab === 'KILOAN' && washMode === 'IRON_ONLY' ? 'KHUSUS' : speedPackage;
+      clothingType !== 'SATUAN' && safeWashMode === 'IRON_ONLY' ? 'KHUSUS' : safePackage;
 
     let additionalService: AdditionalService = 'TIDAK_ADA';
-    if (serviceTab === 'KILOAN') {
-      if (washMode === 'IRON_ONLY') {
-        additionalService = mapIroningAdditionalService(speedPackage);
-      } else if (hasTreatment) {
+    if (clothingType !== 'SATUAN') {
+      if (safeWashMode === 'IRON_ONLY') {
+        additionalService = mapIroningAdditionalService(safePackage);
+      } else if (hasTreatment && tariffCatalog.treatmentActive) {
         additionalService = 'TREATMENT';
-      } else if (washMode === 'WASH_ONLY') {
+      } else if (safeWashMode === 'WASH_ONLY') {
         additionalService = 'LAINNYA';
       }
     }

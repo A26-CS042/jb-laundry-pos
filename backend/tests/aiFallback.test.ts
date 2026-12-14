@@ -44,18 +44,18 @@ test('buildChatFallback aligns action_card action and server_action across inten
   assert.equal(pricing.message.blocks[0]?.type, 'price_table');
 });
 
-test('buildChatFallback extracts full order code or UUID on TANYA_STATUS without widening partial/name queries', () => {
+test('buildChatFallback extracts 8-char tracking code or UUID on TANYA_STATUS without extracting sequential order codes', () => {
   const orderId = '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
 
-  const withCode = buildChatFallback('s-5', [
-    { role: 'user', content: 'Kak, cek status cucian #jbl - 20261208 - 002 ya' },
+  const withTrackingCode = buildChatFallback('s-5', [
+    { role: 'user', content: 'Kak, cek status cucian #jbl7k9m2 ya' },
   ]);
-  assert.equal(withCode.message.meta.classifier_top_intent, 'TANYA_STATUS');
-  assert.deepEqual(withCode.server_action, { type: 'LOOKUP_ORDER', order_id: 'JBL-20261208-002' });
+  assert.equal(withTrackingCode.message.meta.classifier_top_intent, 'TANYA_STATUS');
+  assert.deepEqual(withTrackingCode.server_action, { type: 'LOOKUP_ORDER', order_id: 'JBL7K9M2' });
 
-  const bareCode = buildChatFallback('s-6', [{ role: 'user', content: '#jbl  20261208  002' }]);
-  assert.equal(bareCode.message.meta.classifier_top_intent, 'TANYA_STATUS');
-  assert.deepEqual(bareCode.server_action, { type: 'LOOKUP_ORDER', order_id: 'JBL-20261208-002' });
+  const bareTrackingCode = buildChatFallback('s-6', [{ role: 'user', content: 'Cek JBL7K9M2' }]);
+  assert.equal(bareTrackingCode.message.meta.classifier_top_intent, 'TANYA_STATUS');
+  assert.deepEqual(bareTrackingCode.server_action, { type: 'LOOKUP_ORDER', order_id: 'JBL7K9M2' });
 
   const withUuid = buildChatFallback('s-7', [
     { role: 'user', content: `Cek nota https://jblaundry.example/nota/${orderId.toUpperCase()}` },
@@ -66,11 +66,13 @@ test('buildChatFallback extracts full order code or UUID on TANYA_STATUS without
   const nameOnly = buildChatFallback('s-8', [{ role: 'user', content: 'Cek status cucian atas nama Demo' }]);
   assert.deepEqual(nameOnly.server_action, { type: 'LOOKUP_ORDER' });
 
-  const partialCode = buildChatFallback('s-9', [{ role: 'user', content: 'Cek status JBL-20261208' }]);
-  assert.deepEqual(partialCode.server_action, { type: 'LOOKUP_ORDER' });
+  const sequentialCode = buildChatFallback('s-9', [{ role: 'user', content: 'Cek status JBL-20261208-002' }]);
+  assert.equal(sequentialCode.message.meta.classifier_top_intent, 'TANYA_STATUS');
+  assert.deepEqual(sequentialCode.server_action, { type: 'LOOKUP_ORDER' });
+  assert.match(sequentialCode.message.text, /JBL7K9M2/);
 
   const complaintWithCode = buildChatFallback('s-10', [
-    { role: 'user', content: 'Baju rusak di nota JBL-20261208-002' },
+    { role: 'user', content: 'Baju rusak di pesanan JBL7K9M2' },
   ]);
   assert.equal(complaintWithCode.message.meta.classifier_top_intent, 'KELUHAN');
   assert.equal(complaintWithCode.server_action?.type, 'CREATE_COMPLAINT');
@@ -142,23 +144,23 @@ test('enrichChatServerAction fills missing LOOKUP_ORDER order_id from user messa
   const orderId = '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
 
   assert.deepEqual(
-    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: null }, 'Tolong cek #jbl-20261212-001 ya'),
-    { type: 'LOOKUP_ORDER', order_id: 'JBL-20261212-001' }
+    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: null }, 'Tolong cek #jbl7k9m2 ya'),
+    { type: 'LOOKUP_ORDER', order_id: 'JBL7K9M2' }
   );
   assert.deepEqual(
     enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: '' }, `Nota saya https://jblaundry.example/nota/${orderId}`),
     { type: 'LOOKUP_ORDER', order_id: orderId }
   );
   assert.deepEqual(
-    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: 'JBL-20261212-009' }, 'Cek #jbl-20261212-001'),
-    { type: 'LOOKUP_ORDER', order_id: 'JBL-20261212-009' }
+    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: 'JBL8P3Q4' }, 'Cek #jbl7k9m2'),
+    { type: 'LOOKUP_ORDER', order_id: 'JBL8P3Q4' }
   );
   assert.deepEqual(
-    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: null }, 'Cek atas nama Demo JBL-20261212'),
+    enrichChatServerAction({ type: 'LOOKUP_ORDER', order_id: null }, 'Cek nota JBL-20261212-001'),
     { type: 'LOOKUP_ORDER', order_id: null }
   );
   assert.deepEqual(
-    enrichChatServerAction({ type: 'CREATE_COMPLAINT', complaint_summary: 'baju luntur' }, 'JBL-20261212-001 rusak'),
+    enrichChatServerAction({ type: 'CREATE_COMPLAINT', complaint_summary: 'baju luntur' }, 'JBL7K9M2 rusak'),
     { type: 'CREATE_COMPLAINT', complaint_summary: 'baju luntur' }
   );
 });

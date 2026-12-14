@@ -3,9 +3,9 @@
  *
  * Siapa pun bisa mengirim chat, jadi pesanan hanya dicari dengan referensi exact:
  * - UUID order (rahasia tautan nota publik): ringkasan nota + receipt_url, isinya sama dengan nota.
- * - Kode nota utuh JBL-YYYYMMDD-NNN: status saja. Kode nota berurutan per hari sehingga mudah
- *   ditebak, maka UUID, tautan nota, nama pelanggan, dan nominal tagihan tidak ikut dikirim.
- * customer_name dari FastAPI sengaja diabaikan: potongan nama cukup untuk menebak pesanan orang lain.
+ * - Kode lacak 8 karakter JBLXXXXX (mis. JBL7K9M2): status saja. Kode acak bebas ambigu mencegah enumerasi,
+ *   dan tetap tidak membocorkan UUID, tautan nota, nama pelanggan, maupun nominal tagihan.
+ * order_code sekuensial (JBL-YYYYMMDD-NNN) dan customer_name sengaja ditolak/diabaikan pada lookup publik.
  */
 
 import { Prisma } from '@prisma/client';
@@ -18,13 +18,13 @@ import {
   WebsiteChatServerAction,
   WebsiteChatServerActionResult,
 } from '../types/aiDs.types';
-import { normalizeOrderCode } from '../utils/orderCode';
+import { normalizeTrackingCode } from '../utils/orderCode';
 
 export type ChatOrderLookupResult = Extract<WebsiteChatServerActionResult, { type: 'LOOKUP_ORDER' }>;
 
 export type ChatOrderReference =
   | { kind: 'ORDER_ID'; id: string }
-  | { kind: 'ORDER_CODE'; orderCode: string }
+  | { kind: 'TRACKING_CODE'; trackingCode: string }
   | { kind: 'MISSING' }
   | { kind: 'INVALID' };
 
@@ -39,6 +39,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CHAT_ORDER_SELECT = {
   id: true,
   order_code: true,
+  tracking_code: true,
   customer_name: true,
   order_status: true,
   payment_status: true,
@@ -48,7 +49,7 @@ const CHAT_ORDER_SELECT = {
 
 export type ChatOrderRow = Prisma.OrderGetPayload<{ select: typeof CHAT_ORDER_SELECT }>;
 
-/** Pencarian order lewat kolom unik (id / order_code); diganti stub di unit test. */
+/** Pencarian order lewat kolom unik (id / tracking_code); diganti stub di unit test. */
 export type ChatOrderFinder = (where: Prisma.OrderWhereUniqueInput) => Promise<ChatOrderRow | null>;
 
 export const resolveOrderReference = (action: WebsiteChatServerAction): ChatOrderReference => {
@@ -59,12 +60,13 @@ export const resolveOrderReference = (action: WebsiteChatServerAction): ChatOrde
   if (UUID_RE.test(ref)) {
     return { kind: 'ORDER_ID', id: ref.toLowerCase() };
   }
-  const orderCode = normalizeOrderCode(ref);
-  return orderCode ? { kind: 'ORDER_CODE', orderCode } : { kind: 'INVALID' };
+  const trackingCode = normalizeTrackingCode(ref);
+  return trackingCode ? { kind: 'TRACKING_CODE', trackingCode } : { kind: 'INVALID' };
 };
 
 export const toChatOrderStatusItem = (row: ChatOrderRow): ChatOrderStatusItem => ({
   order_code: row.order_code,
+  tracking_code: row.tracking_code,
   order_status: row.order_status,
   payment_status: row.payment_status,
   created_at: row.created_at.toISOString(),
@@ -99,7 +101,9 @@ export const lookupOrderForChat = async (
 
   let row: ChatOrderRow | null;
   try {
-    row = await findOrder(reference.kind === 'ORDER_ID' ? { id: reference.id } : { order_code: reference.orderCode });
+    row = await findOrder(
+      reference.kind === 'ORDER_ID' ? { id: reference.id } : { tracking_code: reference.trackingCode }
+    );
   } catch (dbError: unknown) {
     const dbErrorMessage = dbError instanceof Error ? dbError.message : String(dbError);
     console.warn(`[WARN] [AI Chat Order Lookup] Gagal membaca status pesanan: ${dbErrorMessage}`);

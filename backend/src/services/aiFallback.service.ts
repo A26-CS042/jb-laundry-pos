@@ -12,17 +12,17 @@ import {
   WebsiteChatMessageInput,
   WhatsAppIntent,
 } from '../types/aiDs.types';
-import { extractOrderCodeFromText } from '../utils/orderCode';
+import { extractTrackingCodeFromText } from '../utils/orderCode';
 
 const EMBEDDED_UUID_RE = /(?<![0-9a-fA-F])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-fA-F])/i;
 
-/** Mengekstrak UUID order atau kode nota utuh dari pesan pelanggan untuk fallback lokal. */
+/** Mengekstrak UUID order atau kode lacak 8 karakter dari pesan pelanggan untuk lookup publik. */
 export const extractOrderReferenceFromText = (rawText: string): string | null => {
   const uuidMatch = EMBEDDED_UUID_RE.exec(rawText);
   if (uuidMatch) {
     return uuidMatch[1].toLowerCase();
   }
-  return extractOrderCodeFromText(rawText);
+  return extractTrackingCodeFromText(rawText);
 };
 
 const LAUNDRY_KEYWORDS_RE =
@@ -36,12 +36,16 @@ const FAQ_PAYMENT_RE = /pembayaran|metode\s*bayar|bisa\s*bayar|cara\s*bayar|qris
 const GREETING_ONLY_RE =
   /^(?:halo+|hallo+|hai+|hi+|hei+|hey+|permisi|assalamu'?alaikum|selamat\s*(?:pagi|siang|sore|malam)|pagi+|siang+|sore+|malam+|tes+|test+)(?:\s+(?:kak|kakak|min|admin|mas|mbak|bang|bro|sis|jb|laundry|jb\s*laundry))?[\s!.,?]*$/i;
 
+const isStatusTrackingQuery = (rawText: string, lower: string): boolean =>
+  /status|sudah selesai|udah jadi|kapan selesai|jadi belum|lacak|kode\s*lacak|jbl-\d{8}-\d{3,6}/.test(lower) ||
+  extractOrderReferenceFromText(rawText) !== null;
+
 export const detectChatFallbackIntent = (rawText: string): ChatFallbackIntent => {
   const lower = rawText.toLowerCase();
   if (/komplain|keluh|rusak|luntur|hilang|kecewa|bau|sobek/.test(lower)) {
     return 'KELUHAN';
   }
-  if (/status|sudah selesai|udah jadi|kapan selesai|jadi belum|lacak/.test(lower) || extractOrderReferenceFromText(rawText) !== null) {
+  if (isStatusTrackingQuery(rawText, lower)) {
     return 'TANYA_STATUS';
   }
   if (
@@ -66,7 +70,7 @@ export const detectLocalIntent = (rawText: string): WhatsAppIntent => {
   if (/komplain|keluh|rusak|luntur|hilang|kecewa|bau|sobek/.test(lower)) {
     return 'KELUHAN';
   }
-  if (/status|sudah selesai|udah jadi|kapan selesai|jadi belum|lacak/.test(lower) || extractOrderReferenceFromText(rawText) !== null) {
+  if (isStatusTrackingQuery(rawText, lower)) {
     return 'TANYA_STATUS';
   }
   if (/harga|tarif|berapa|biaya|daftar layanan|bisa cuci/.test(lower)) {
@@ -324,7 +328,7 @@ export const buildChatFallback = (
     const orderRef = extractOrderReferenceFromText(lastText);
     text = orderRef
       ? 'Layanan asisten AI sedang sibuk. Berikut hasil pengecekan status pesanan berdasarkan referensi yang Anda kirim.'
-      : 'Untuk mengecek status cucian, silakan buka halaman Nota Digital (/nota) atau masukkan kode nota Anda.';
+      : 'Untuk mengecek status cucian secara aman, silakan masukkan Kode Lacak 8 karakter dari nota/WhatsApp Anda (contoh: JBL7K9M2) atau tautan Nota Digital Anda.';
     serverAction = orderRef ? { type: 'LOOKUP_ORDER', order_id: orderRef } : { type: 'LOOKUP_ORDER' };
     quickReplies = ['Buka Form Pick-Up', 'Daftar Tarif'];
   } else if (intent === 'KELUHAN') {

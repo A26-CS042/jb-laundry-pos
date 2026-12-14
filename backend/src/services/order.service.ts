@@ -12,7 +12,13 @@ import {
 import prisma from '../config/prisma';
 import AppError from '../utils/appError';
 import { resolveRange, toUtcBounds } from '../utils/dateRange';
-import { nextOrderCode, normalizeOrderCode, orderCodePrefix } from '../utils/orderCode';
+import {
+  generateTrackingCode,
+  nextOrderCode,
+  normalizeOrderCode,
+  normalizeTrackingCode,
+  orderCodePrefix,
+} from '../utils/orderCode';
 import { normalizePhoneLocal } from '../utils/phone';
 import { calculateOrderPrice, resolveSlaHours } from './pricing.service';
 import { getPricingConfig } from './tariff.service';
@@ -83,10 +89,13 @@ export const serializeOrderDetail = (order: OrderWithPayments) => ({
 
 const emptyToNull = (value: string | null | undefined): string | null => (value ? value : null);
 
-const isOrderCodeConflict = (err: unknown): boolean =>
-  err instanceof Prisma.PrismaClientKnownRequestError &&
-  err.code === 'P2002' &&
-  String(err.meta?.target ?? '').includes('order_code');
+const isUniqueCodeConflict = (err: unknown): boolean => {
+  if (!(err instanceof Prisma.PrismaClientKnownRequestError) || err.code !== 'P2002') {
+    return false;
+  }
+  const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target ?? '');
+  return target.includes('order_code') || target.includes('tracking_code');
+};
 
 export const createOrder = async (input: CreateOrderInput, createdBy: string | null) => {
   const { tariffs, rounding } = await getPricingConfig();
@@ -124,6 +133,7 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
       const order = await prisma.order.create({
         data: {
           order_code: nextOrderCode(prefix, last?.order_code ?? null),
+          tracking_code: generateTrackingCode(),
           customer_name: input.customer_name,
           customer_phone: normalizePhoneLocal(input.customer_phone),
           pickup_address: emptyToNull(input.pickup_address),
@@ -146,7 +156,7 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
       });
       return serializeOrderSummary({ ...order, transactions: [] });
     } catch (err: unknown) {
-      if (isOrderCodeConflict(err) && attempt < MAX_ORDER_CODE_ATTEMPTS) continue;
+      if (isUniqueCodeConflict(err) && attempt < MAX_ORDER_CODE_ATTEMPTS) continue;
       throw err;
     }
   }
@@ -166,14 +176,18 @@ const buildSearchFilter = (q: string | undefined): Prisma.OrderWhereInput[] | un
   const term = q?.trim();
   if (!term) return undefined;
 
+  const cleanCodeTerm = term.replace(/^#\s*/, '');
   const conditions: Prisma.OrderWhereInput[] = [
-    { order_code: { contains: term.replace(/^#\s*/, ''), mode: 'insensitive' } },
+    { order_code: { contains: cleanCodeTerm, mode: 'insensitive' } },
+    { tracking_code: { contains: cleanCodeTerm, mode: 'insensitive' } },
     { customer_name: { contains: term, mode: 'insensitive' } },
     ...phoneSearchTerms(term).map((digits) => ({ customer_phone: { contains: digits } })),
   ];
   // Kode nota utuh berspasi (mis. "#jbl 20261127 001") tidak tertangkap `contains`.
   const fullCode = normalizeOrderCode(term);
   if (fullCode) conditions.push({ order_code: fullCode });
+  const fullTrackingCode = normalizeTrackingCode(term);
+  if (fullTrackingCode) conditions.push({ tracking_code: fullTrackingCode });
   return conditions;
 };
 

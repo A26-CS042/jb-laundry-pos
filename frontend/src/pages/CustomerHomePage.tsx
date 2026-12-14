@@ -655,7 +655,13 @@ export function CustomerHomePage(): JSX.Element {
                 <button
                   type="button"
                   disabled={isTracking}
-                  onClick={() => void fetchLiveTrack(trackedOrder.tracking_code || trackedOrder.order_code)}
+                  onClick={() =>
+                    void fetchLiveTrack(
+                      trackedOrder.matched_by === 'ORDER_ID' && trackedOrder.id
+                        ? trackedOrder.id
+                        : trackedOrder.tracking_code || trackedOrder.order_code
+                    )
+                  }
                   className="inline-flex h-10 items-center gap-1.5 rounded-full bg-white px-4 text-[13px] font-semibold text-brand-700 shadow-ring transition-colors duration-150 ease-out hover:bg-brand-50 disabled:opacity-55 [&_svg]:size-4"
                 >
                   <RefreshCw aria-hidden="true" className={cn(isTracking && 'motion-safe:animate-spin')} />

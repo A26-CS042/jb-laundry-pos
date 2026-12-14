@@ -50,6 +50,7 @@ erDiagram
     orders {
         String id PK "UUID"
         String order_code UK "Kode Order Unik (JBL-YYYYMMDD-XXX)"
+        String tracking_code UK "Kode Lacak 8 Karakter Publik (JBLXXXXX)"
         String customer_name "Nama Pelanggan"
         String customer_phone "No. WhatsApp Pelanggan"
         String pickup_address "Alamat Jemput / Antar (opsional)"
@@ -189,6 +190,7 @@ Tabel inti pesanan laundry, menyimpan 3 dimensi layanan, snapshot rincian harga,
 | :--- | :--- | :---: | :---: | :--- |
 | `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key |
 | `order_code` | `VARCHAR(30)` | Tidak | - | Kode nota unik `JBL-YYYYMMDD-XXX` (tanggal WIB) |
+| `tracking_code` | `VARCHAR(16)` | Tidak | - | Kode lacak unik 8 karakter `JBLXXXXX` (huruf/angka bebas ambigu) untuk pelacakan publik |
 | `customer_name` | `VARCHAR(100)` | Tidak | - | Nama pelanggan |
 | `customer_phone` | `VARCHAR(25)` | Tidak | - | Nomor WhatsApp untuk nota digital |
 | `pickup_address` | `TEXT` | Ya | `NULL` | Alamat antar-jemput |

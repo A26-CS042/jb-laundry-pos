@@ -2,6 +2,7 @@ import { after, before, beforeEach, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Prisma } from '@prisma/client';
 import { addDays, startOfBusinessDay, toBusinessDateString } from '../../src/utils/dateRange';
+import { generateTrackingCode } from '../../src/utils/orderCode';
 import { Api, bearerFor, CHURN_OK, createFastApiStub, prisma, RawRequest, resetDatabase, startApp, STUB_SLOW_MS } from './helpers';
 
 // FASTAPI_TIMEOUT_MS = 500 ms (diset oleh run.ts); stub "slow" menjawab setelah 1500 ms.
@@ -46,6 +47,7 @@ const seedOrder = async ({ phone: customerPhone, daysAgo, hourWib = 10, weight_k
   return prisma.order.create({
     data: {
       order_code: `TST-CUST-${String(seq).padStart(5, '0')}`,
+      tracking_code: generateTrackingCode(),
       customer_name: 'Pelanggan Demo',
       customer_phone: customerPhone,
       clothing_type: 'BIASA',

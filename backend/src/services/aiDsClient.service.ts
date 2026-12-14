@@ -31,8 +31,8 @@ import { buildChatFallback, buildChurnFallback, extractOrderReferenceFromText, p
 import { lookupOrderForChat } from './chatOrderLookup.service';
 
 /**
- * Jika upstream mengembalikan LOOKUP_ORDER tanpa order_id, coba ekstrak kode nota / UUID
- * yang utuh dari pesan user terakhir sebelum lookup dijalankan.
+ * Jika upstream mengembalikan LOOKUP_ORDER tanpa order_id, coba ekstrak kode lacak 8 karakter
+ * (JBLXXXXX) atau UUID dari pesan user terakhir sebelum lookup dijalankan.
  */
 export const enrichChatServerAction = (
   serverAction: WebsiteChatServerAction | null,

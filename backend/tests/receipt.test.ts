@@ -18,6 +18,7 @@ const createdAt = new Date('2026-11-27T03:00:00Z');
 const order = (overrides: Partial<Order> = {}): Order => ({
   id: '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f',
   order_code: 'JBL-20261127-001',
+  tracking_code: 'JBL7K9M2',
   customer_name: 'Pelanggan Demo 1',
   customer_phone: '081200000001',
   pickup_address: 'Alamat Demo No. 1',
@@ -144,6 +145,7 @@ test('WhatsApp text has the order summary and no phone, address or notes', () =>
 
   assert.match(text, /^Halo Kak Pelanggan Demo 1,/);
   assert.ok(text.includes('No. Nota: JBL-20261127-001'));
+  assert.ok(text.includes('Kode Lacak: JBL7K9M2'));
   assert.ok(text.includes('Layanan: Cuci Komplit Reguler (3,5 kg)'));
   assert.ok(text.includes('Tambahan: Treatment Noda / Khusus'));
   assert.ok(text.includes('Total: Rp35.000'));
@@ -194,6 +196,7 @@ test('WhatsApp text for a RECEIVED order is unchanged by the status lifecycle', 
       'terima kasih sudah mempercayakan cucian ke JB Laundry.',
       '',
       'No. Nota: JBL-20261127-001',
+      'Kode Lacak: JBL7K9M2',
       'Layanan: Cuci Komplit Reguler (3,5 kg)',
       'Tambahan: Treatment Noda / Khusus',
       'Total: Rp35.000',
@@ -242,21 +245,35 @@ test('wa.me URL encodes the whole message', () => {
   assert.equal(new URL(url).searchParams.get('text'), text);
 });
 
-test('resolveTrackReference accepts full order codes or UUIDs and rejects partial/name inputs', () => {
-  assert.deepEqual(resolveTrackReference('JBL-20261127-001'), {
-    kind: 'ORDER_CODE',
-    orderCode: 'JBL-20261127-001',
+test('resolveTrackReference accepts 8-char tracking codes or UUIDs and rejects sequential/partial/name inputs', () => {
+  assert.deepEqual(resolveTrackReference('JBL7K9M2'), {
+    kind: 'TRACKING_CODE',
+    trackingCode: 'JBL7K9M2',
   });
-  assert.deepEqual(resolveTrackReference(' #jbl - 20261127 - 001 '), {
-    kind: 'ORDER_CODE',
-    orderCode: 'JBL-20261127-001',
+  assert.deepEqual(resolveTrackReference(' #jbl7k9m2 '), {
+    kind: 'TRACKING_CODE',
+    trackingCode: 'JBL7K9M2',
+  });
+  assert.deepEqual(resolveTrackReference('jbl-7k9m2'), {
+    kind: 'TRACKING_CODE',
+    trackingCode: 'JBL7K9M2',
   });
   assert.deepEqual(resolveTrackReference('6F1C2D4E-1A2B-4C3D-8E9F-0A1B2C3D4E5F'), {
     kind: 'ORDER_ID',
     id: '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f',
   });
 
-  for (const invalid of ['', '   ', 'JBL-20261127', 'Pelanggan Demo 1', 'JBL-%', 'x'.repeat(81)]) {
+  for (const invalid of [
+    '',
+    '   ',
+    'JBL-20261127-001',
+    '#jbl - 20261127 - 001',
+    'JBL-20261127',
+    'JBL0K9M2',
+    'Pelanggan Demo 1',
+    'JBL-%',
+    'x'.repeat(81),
+  ]) {
     assert.equal(resolveTrackReference(invalid), null, `expected null for ${JSON.stringify(invalid)}`);
   }
 });
@@ -268,13 +285,14 @@ test('buildPublicOrderTrack omits PII and keeps id/receipt_url exclusive to ORDE
       transactions: [payment(15000, 'QRIS', '2026-11-27T04:00:00Z')],
     },
     info,
-    'ORDER_CODE',
+    'TRACKING_CODE',
     BASE_URL
   );
   const codeJson = JSON.stringify(trackedByCode);
 
-  assert.equal(trackedByCode.matched_by, 'ORDER_CODE');
+  assert.equal(trackedByCode.matched_by, 'TRACKING_CODE');
   assert.equal(trackedByCode.order_code, 'JBL-20261127-001');
+  assert.equal(trackedByCode.tracking_code, 'JBL7K9M2');
   assert.equal(trackedByCode.status_reason, 'Menunggu pelunasan');
   assert.equal(trackedByCode.estimated_completion_at, '2026-11-30T03:00:00.000Z');
   assert.deepEqual(trackedByCode.payment, {
@@ -295,12 +313,13 @@ test('buildPublicOrderTrack omits PII and keeps id/receipt_url exclusive to ORDE
     'chat mentah',
     'PEMESANAN',
   ]) {
-    assert.ok(!codeJson.includes(secret), `ORDER_CODE payload must not contain "${secret}"`);
+    assert.ok(!codeJson.includes(secret), `TRACKING_CODE payload must not contain "${secret}"`);
   }
 
   const trackedById = buildPublicOrderTrack({ ...order(), transactions: [] }, info, 'ORDER_ID', BASE_URL);
   const idJson = JSON.stringify(trackedById);
   assert.equal(trackedById.matched_by, 'ORDER_ID');
+  assert.equal(trackedById.tracking_code, 'JBL7K9M2');
   assert.equal('id' in trackedById ? trackedById.id : undefined, '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f');
   assert.equal(
     'receipt_url' in trackedById ? trackedById.receipt_url : undefined,

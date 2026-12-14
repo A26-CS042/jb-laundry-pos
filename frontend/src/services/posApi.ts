@@ -418,7 +418,7 @@ export interface BackendPublicReceipt {
 }
 
 export interface BackendPublicOrderTrack {
-  matched_by: 'TRACKING_CODE' | 'ORDER_CODE' | 'ORDER_ID';
+  matched_by: 'TRACKING_CODE' | 'ORDER_ID';
   order_code: string;
   tracking_code?: string | null;
   order_status: BackendOrderStatus | string;
@@ -921,7 +921,7 @@ export type ChatServerActionResult =
   | {
       type: 'LOOKUP_ORDER';
       found: boolean;
-      matched_by: 'TRACKING_CODE' | 'ORDER_ID' | 'ORDER_CODE' | null;
+      matched_by: 'TRACKING_CODE' | 'ORDER_ID' | null;
       reason:
         | 'ORDER_REFERENCE_REQUIRED'
         | 'INVALID_ORDER_REFERENCE'

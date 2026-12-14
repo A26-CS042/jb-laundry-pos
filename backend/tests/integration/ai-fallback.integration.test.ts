@@ -114,6 +114,7 @@ describe('GET /dashboard/load-projection', () => {
     await prisma.order.create({
       data: {
         order_code: 'JBL-20261128-001',
+        tracking_code: 'JBL2A3B4',
         customer_name: 'Pelanggan Demo',
         customer_phone: '081200000011',
         clothing_type: 'BIASA',

@@ -620,7 +620,7 @@ function extractPickupPrefill(rawText: string): ChatPrefillData {
 
 function extractOrderCodeReference(rawText: string): string | null {
   const trackingMatch = rawText.match(
-    /#?\b(JBL[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5})\b/i
+    /(?<![A-Za-z0-9_#])#?(JBL[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5})(?![A-Za-z0-9_%-])/i
   );
   if (trackingMatch) {
     return trackingMatch[1].toUpperCase();

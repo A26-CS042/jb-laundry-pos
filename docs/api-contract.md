@@ -68,7 +68,7 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 | Akses | Endpoint |
 | --- | --- |
 | Publik | `GET /health`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
-| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp`, `GET /customers`, `GET /customers/:phone/churn-risk` |
+| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `GET /transactions`, `POST /transactions`, `POST /ai/parse-whatsapp`, `GET /customers`, `GET /customers/:phone/churn-risk` |
 | Pemilik (`OWNER`) | `GET /services?include_inactive=true`, `PATCH /services/:id`, `PATCH /settings`, `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
 
 Tanpa token `401`, peran tidak sesuai `403`. Autentikasi dicek sebelum validasi Joi, jadi request anonim tidak menerima detail validasi.
@@ -324,7 +324,22 @@ Respons `200`:
 
 Penolakan: `400` ID/body tidak valid, `401` belum login, `403` `STAFF` memakai `allow_unpaid_completion`, `404` pesanan tidak ada, `409` status sudah final, transisi tidak ada di tabel (dengan `errors[0].field = "order_status"` berisi daftar tujuan yang diizinkan), pembatalan pesanan yang sudah dibayar, penyelesaian pesanan belum lunas, atau bentrok dengan kasir lain (coba lagi).
 
+### `GET /transactions` (`STAFF` & `OWNER`)
+
+Ledger pembayaran terpaginasi untuk memeriksa riwayat kas masuk (`Cache-Control: no-store`), diurutkan `paid_at DESC, created_at DESC`.
+
+Query opsional:
+- `page` (default `1`), `limit` (default `20`, maks `100`)
+- `from`, `to` (`YYYY-MM-DD` WIB pada `paid_at`, rentang maks 366 hari)
+- `payment_method` (`CASH`, `QRIS`, `BCA_TRANSFER`), `order_id` (UUID), `recorded_by` (UUID)
+- `q` (pencarian teks di `order_code`, `customer_name`, atau `notes`, maks 100 karakter)
+- `include_cancelled` (boolean, default `false` — menyembunyikan transaksi dari order `CANCELLED`)
+
+Setiap item mengembalikan transaksi beserta ringkasan `order` (`id`, `order_code`, `tracking_code`, `customer_name`, `order_status`, `payment_status`, `total_price`) dan `recorder` (`id`, `name`, `role`), serta `meta: { page, limit, total, total_pages, total_amount }` (`total_amount` menjumlahkan seluruh item yang cocok di semua halaman).
+
 ### `POST /transactions`
+
+Header opsional: `Idempotency-Key` (`^[A-Za-z0-9_-]{8,100}$`, diizinkan di CORS `allowedHeaders`; `400` bila diisi namun format tidak valid).
 
 | Field | Tipe | Aturan |
 | --- | --- | --- |
@@ -333,22 +348,22 @@ Penolakan: `400` ID/body tidak valid, `401` belum login, `403` `STAFF` memakai `
 | `amount` | integer | wajib `> 0`, tidak boleh melebihi sisa tagihan |
 | `notes` | string \| null | opsional, maks 255 |
 
-Pembayaran boleh dicicil. Order berubah menjadi `PAID` saat total pembayaran = `total_price`. Kembalian tunai tidak dicatat; kirim nominal tagihan, bukan uang yang diterima.
+Pembayaran boleh dicicil. Order berubah menjadi `PAID` saat total pembayaran = `total_price`. Kembalian tunai tidak dicatat; kirim nominal tagihan, bukan uang yang diterima. Bila `Idempotency-Key` sudah pernah dipakai untuk `(order_id, payment_method, amount)` yang identik (termasuk saat retry sekuensial atau race condition `P2002`), server mengembalikan `200 OK` dengan header `Idempotency-Replayed: true` (diekspos via CORS `exposedHeaders`) dan payload transaksi yang sama tanpa mencatat pembayaran ganda; bila payload berbeda, server mengembalikan `409 Conflict`.
 
-Respons `201`:
+Respons `201` (atau `200` bila replayed):
 
 ```json
 {
   "status": "success",
   "message": "Pembayaran tercatat. Pesanan JBL-20261127-001 lunas.",
   "data": {
-    "transaction": { "id": "uuid", "order_id": "uuid", "payment_method": "CASH", "amount": 35000, "paid_at": "…" },
+    "transaction": { "id": "uuid", "order_id": "uuid", "payment_method": "CASH", "amount": 35000, "idempotency_key": null, "paid_at": "…" },
     "order": { "id": "uuid", "order_code": "JBL-20261127-001", "total_price": 35000, "amount_paid": 35000, "amount_due": 0, "payment_status": "PAID" }
   }
 }
 ```
 
-Penolakan: `409` bila order sudah lunas atau dibatalkan, `422` bila `amount` melebihi sisa tagihan.
+Penolakan: `400` jika payload atau `Idempotency-Key` tidak valid, `409` bila order sudah lunas/dibatalkan atau `Idempotency-Key` bentrok dengan payload berbeda, `422` bila `amount` melebihi sisa tagihan.
 
 ### `GET /orders/track/:code` (publik)
 

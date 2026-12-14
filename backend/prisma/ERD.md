@@ -14,7 +14,6 @@ erDiagram
     users |o--o{ ai_parsing_logs : "meminta (requested_by)"
     orders ||--o{ transactions : "memiliki (order_id)"
     orders |o--o{ ai_parsing_logs : "dihasilkan_dari (order_id)"
-    daily_cash_recap |o--o{ transactions : "mengelompokkan (daily_recap_id)"
 
     users {
         String id PK "UUID"
@@ -79,26 +78,13 @@ erDiagram
     transactions {
         String id PK "UUID"
         String order_id FK "Referensi ke orders.id"
-        String daily_recap_id FK "Referensi ke daily_cash_recap.id"
         PaymentMethod payment_method "CASH | QRIS | BCA_TRANSFER"
         Int amount "Jumlah uang dibayar"
         DateTime paid_at "Waktu Pembayaran Diterima"
+        String idempotency_key UK "Kunci idempotensi pembayaran opsional"
         String recorded_by FK "Referensi ke users.id (opsional)"
         String notes "Keterangan Pembayaran"
         DateTime created_at "Waktu Transaksi Masuk"
-    }
-
-    daily_cash_recap {
-        String id PK "UUID"
-        DateTime recap_date UK "Tanggal Rekapitulasi (Date)"
-        Int total_orders "Akumulasi Jumlah Order Hari Ini"
-        Int total_cash "Total Pemasukan Tunai"
-        Int total_qris "Total Pemasukan QRIS"
-        Int total_bca_transfer "Total Pemasukan Transfer BCA"
-        Int total_revenue "Total Keseluruhan Kas Masuk"
-        Float predicted_demand_next_day "Prediksi Beban Permintaan Besok (Model DS)"
-        DateTime created_at "Waktu Dibuat"
-        DateTime updated_at "Waktu Diperbarui"
     }
 
     ai_parsing_logs {
@@ -223,35 +209,18 @@ Pencatatan pembayaran kasir (boleh dicicil).
 | :--- | :--- | :---: | :---: | :--- |
 | `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key |
 | `order_id` | `TEXT` | Tidak | - | FK `orders(id)` (ter-index) |
-| `daily_recap_id` | `TEXT` | Ya | `NULL` | FK `daily_cash_recap(id)` |
 | `payment_method` | `ENUM ('CASH', 'QRIS', 'BCA_TRANSFER')` | Tidak | - | Metode pembayaran |
 | `amount` | `INTEGER` | Tidak | - | Nominal yang diterima, maks sisa tagihan |
 | `paid_at` | `TIMESTAMP(3)` | Tidak | `CURRENT_TIMESTAMP` | Waktu pembayaran (ter-index untuk rekap) |
+| `idempotency_key` | `VARCHAR(100)` | Ya | `NULL` | Kunci idempotensi opsional (`UNIQUE`) untuk mencegah pembayaran ganda saat retry |
 | `recorded_by` | `TEXT` | Ya | `NULL` | FK `users(id)`; terisi setelah modul autentikasi tersedia |
 | `notes` | `TEXT` | Ya | `NULL` | Keterangan tambahan |
 | `created_at` | `TIMESTAMP(3)` | Tidak | `CURRENT_TIMESTAMP` | Waktu record dibuat |
 
 ---
 
-### 2.6. Tabel `daily_cash_recap`
-Agregasi kas harian per tanggal agar pemilik dapat memantau omzet tanpa rekap buku fisik.
-
-| Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
-| :--- | :--- | :---: | :---: | :--- |
-| `id` | `TEXT` (UUID) | Tidak | `uuid()` | Primary Key |
-| `recap_date` | `DATE` | Tidak | - | Tanggal rekapitulasi (unik per hari) |
-| `total_orders` | `INTEGER` | Tidak | `0` | Jumlah order hari tersebut |
-| `total_cash` | `INTEGER` | Tidak | `0` | Total tunai |
-| `total_qris` | `INTEGER` | Tidak | `0` | Total QRIS |
-| `total_bca_transfer` | `INTEGER` | Tidak | `0` | Total Transfer BCA |
-| `total_revenue` | `INTEGER` | Tidak | `0` | Total kas masuk |
-| `predicted_demand_next_day` | `DOUBLE PRECISION` | Ya | `NULL` | Prediksi beban esok hari (Model DS) |
-| `created_at` / `updated_at` | `TIMESTAMP(3)` | Tidak | - | Audit waktu |
-
----
-
-### 2.7. Tabel `ai_parsing_logs`
-Riwayat inferensi model Gen AI (Parser WhatsApp), memenuhi kriteria *"Riwayat hasil layanan Gen AI tersimpan secara persisten di database"*.
+### 2.6. Tabel `ai_parsing_logs`
+Riwayat inferensi model Gen AI (Parser WhatsApp), memenuhi kriteria *"Riwayat hasil layanan Gen AI tersimpan secara persisten di database"*. Ter-index pada `order_id` dan `created_at`.
 
 | Kolom | Tipe PostgreSQL | Nullable | Default | Keterangan |
 | :--- | :--- | :---: | :---: | :--- |
@@ -261,9 +230,9 @@ Riwayat inferensi model Gen AI (Parser WhatsApp), memenuhi kriteria *"Riwayat ha
 | `confidence_score` | `DOUBLE PRECISION` | Ya | `NULL` | Skor keyakinan model |
 | `extracted_entities` | `JSONB` | Tidak | - | Entitas NER |
 | `is_fallback` | `BOOLEAN` | Tidak | `false` | True jika memakai fallback lokal |
-| `order_id` | `TEXT` | Ya | `NULL` | Pesanan yang tercipta dari chat |
+| `order_id` | `TEXT` | Ya | `NULL` | Pesanan yang tercipta dari chat (ter-index) |
 | `requested_by` | `TEXT` | Ya | `NULL` | Staf pemohon inferensi |
-| `created_at` | `TIMESTAMP(3)` | Tidak | `CURRENT_TIMESTAMP` | Waktu inferensi dicatat |
+| `created_at` | `TIMESTAMP(3)` | Tidak | `CURRENT_TIMESTAMP` | Waktu inferensi dicatat (ter-index) |
 
 ---
 
@@ -271,5 +240,4 @@ Riwayat inferensi model Gen AI (Parser WhatsApp), memenuhi kriteria *"Riwayat ha
 1. **`orders` tidak lagi ber-FK ke `services`:** order menyimpan nilai enum 3 dimensi dan snapshot harga, sehingga tarif di `services` bebas diubah tanpa mengubah nota lama.
 2. **`orders/transactions -> users`:** `SET NULL`. Menghapus akun staf tidak menghapus riwayat pesanan atau kas.
 3. **`transactions -> orders`:** `CASCADE`. Menghapus pesanan ikut menghapus riwayat pembayarannya.
-4. **`transactions -> daily_cash_recap`:** `SET NULL`. Pembukuan tetap aman saat siklus rekap harian disesuaikan.
-5. **`ai_parsing_logs -> orders`:** `SET NULL`. Log tetap tersimpan untuk audit/evaluasi model meskipun order dihapus.
+4. **`ai_parsing_logs -> orders`:** `SET NULL`. Log tetap tersimpan untuk audit/evaluasi model meskipun order dihapus.

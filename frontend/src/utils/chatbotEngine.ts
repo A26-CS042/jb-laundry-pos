@@ -44,8 +44,8 @@ export const DEFAULT_QUICK_CHIPS: ChatQuickChipItem[] = [
   },
   {
     id: 'chip-lacak-cucian',
-    label: 'Lacak Status (Kode Nota)',
-    prompt: 'Saya mau cek status cucian, bagaimana format kode notanya?',
+    label: 'Lacak Status (Kode Lacak)',
+    prompt: 'Saya mau cek status cucian, bagaimana format kode lacaknya?',
     variant: 'default',
     action: 'SEND_PROMPT',
   },
@@ -69,7 +69,7 @@ export function createWelcomeMessage(date: Date = new Date()): ChatWidgetMessage
     id: `bot-welcome-${date.getTime()}`,
     role: 'bot',
     state: 'text',
-    text: 'Halo Kak! Saya Asisten JB Laundry. Mau cek harga, jadwalkan pick-up, atau lacak cucian? Untuk cek status, cukup ketik kode nota Anda (contoh: JBL-20261210-001).',
+    text: 'Halo Kak! Saya Asisten JB Laundry. Mau cek harga, jadwalkan pick-up, atau lacak cucian? Untuk cek status, cukup ketik kode lacak 8 karakter Anda (contoh: JBL7K9M2).',
     timeLabel: formatChatClock(date),
   };
 }
@@ -329,18 +329,18 @@ export function buildRichBlockFromServerAction(
       if (action.reason === 'ORDER_REFERENCE_REQUIRED') {
         return {
           overrideReply:
-            'Demi keamanan privasi pelanggan, cek status publik memerlukan kode nota lengkap (contoh: JBL-20261210-001). Silakan ketik kode nota Anda ya Kak.',
+            'Demi keamanan privasi pelanggan, cek status publik memerlukan kode lacak 8 karakter (contoh: JBL7K9M2). Silakan ketik kode lacak Anda ya Kak.',
         };
       }
       if (action.reason === 'INVALID_ORDER_REFERENCE') {
         return {
           overrideReply:
-            'Format kode nota belum sesuai. Silakan ketik kode nota lengkap dengan format JBL-YYYYMMDD-NNN (contoh: JBL-20261210-001) ya Kak.',
+            'Format kode lacak belum sesuai. Silakan ketik kode lacak 8 karakter dengan format JBLXXXXX (contoh: JBL7K9M2) ya Kak.',
           richBlock: {
             kind: 'order_status',
             variant: 'not_found',
             noteText:
-              'Format kode nota tidak dikenali. Ketik kode nota lengkap seperti JBL-20261210-001.',
+              'Format kode lacak tidak dikenali. Ketik kode lacak 8 karakter seperti JBL7K9M2.',
             waUrl,
           },
         };
@@ -360,12 +360,12 @@ export function buildRichBlockFromServerAction(
       }
       return {
         overrideReply:
-          'Maaf Kak, pesanan dengan kode nota tersebut belum ditemukan. Pastikan kode nota sesuai format JBL-YYYYMMDD-NNN atau hubungi admin via WhatsApp.',
+          'Maaf Kak, pesanan dengan kode lacak tersebut belum ditemukan. Pastikan kode lacak 8 karakter sesuai format JBLXXXXX (contoh: JBL7K9M2) atau hubungi admin via WhatsApp.',
         richBlock: {
           kind: 'order_status',
           variant: 'not_found',
           noteText:
-            'Pastikan kode nota sesuai format (contoh: JBL-20261210-001). Demi keamanan, cek status publik hanya melayani pencarian dengan kode nota.',
+            'Pastikan kode lacak sesuai format 8 karakter (contoh: JBL7K9M2). Demi keamanan, cek status publik hanya melayani pencarian dengan kode lacak.',
           waUrl,
         },
       };
@@ -388,6 +388,7 @@ export function buildRichBlockFromServerAction(
         variant,
         orderId: item.id,
         orderCode: `#${item.order_code}`,
+        trackingCode: item.tracking_code ?? undefined,
         statusLabel: getReadableBackendOrderStatus(item.order_status),
         serviceText: item.customer_name ? `Atas nama ${item.customer_name}` : undefined,
         timeLabelKey: 'Masuk',
@@ -618,9 +619,11 @@ function extractPickupPrefill(rawText: string): ChatPrefillData {
 }
 
 function extractOrderCodeReference(rawText: string): string | null {
-  const codeMatch = rawText.match(/#?((?:JBL|ORD)[\s-]?\d{6,8}[\s-]?\d{3,4})/i);
-  if (codeMatch) {
-    return codeMatch[1].replace(/\s+/g, '-').toUpperCase();
+  const trackingMatch = rawText.match(
+    /(?<![A-Za-z0-9_#])#?(JBL[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5})(?![A-Za-z0-9_%-])/i
+  );
+  if (trackingMatch) {
+    return trackingMatch[1].toUpperCase();
   }
   const uuidMatch = rawText.match(
     /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i
@@ -630,14 +633,17 @@ function extractOrderCodeReference(rawText: string): string | null {
 }
 
 /**
- * Mitigasi IDOR (CS042-120): pencarian status publik HANYA mengizinkan kode nota
- * (`JBL-YYYYMMDD-NNN`) atau UUID order — dilarang mencocokkan berdasarkan nama pelanggan.
+ * Mitigasi IDOR (CS042-120 & CS042-135): pencarian status publik HANYA mengizinkan
+ * kode lacak 8 karakter (`JBLXXXXX`) atau UUID order — dilarang mencocokkan nama
+ * maupun `order_code` sekuensial.
  */
 function findOrderFromQuery(rawText: string, orders: OrderRecord[]): OrderRecord | undefined {
   const ref = extractOrderCodeReference(rawText);
   if (!ref) return undefined;
   return orders.find(
-    (o) => o.orderCode.toUpperCase() === ref.toUpperCase() || o.id.toLowerCase() === ref.toLowerCase()
+    (o) =>
+      o.trackingCode?.toUpperCase() === ref.toUpperCase() ||
+      o.id.toLowerCase() === ref.toLowerCase()
   );
 }
 
@@ -676,7 +682,7 @@ export function buildLocalChatReply(
       lower
     );
   const isTrackingIntent =
-    /(?:lacak|status|nota|sudah\s+selesai|udah\s+selesai|kapan\s+selesai|ord-\d+|jbl-\d+)/i.test(
+    /(?:lacak|kode\s+lacak|status|nota|sudah\s+selesai|udah\s+selesai|kapan\s+selesai|ord-\d+|jbl-\d+|\bjbl[a-z0-9]{5}\b)/i.test(
       lower
     );
   const isPriceIntent =
@@ -774,7 +780,7 @@ export function buildLocalChatReply(
     };
   }
 
-  // 3. Lacak Status Nota (wajib kode nota JBL-YYYYMMDD-NNN demi keamanan IDOR CS042-120)
+  // 3. Lacak Status Pesanan (wajib kode lacak 8 karakter JBLXXXXX demi keamanan IDOR CS042-135)
   if (isTrackingIntent) {
     const orderRef = extractOrderCodeReference(trimmed);
     if (!orderRef) {
@@ -783,7 +789,7 @@ export function buildLocalChatReply(
           id: msgId,
           role: 'bot',
           state: 'text',
-          text: 'Untuk melacak status cucian secara aman, silakan ketik kode nota Anda dengan format JBL-YYYYMMDD-NNN (contoh: JBL-20261210-001). Pencarian menggunakan nama tidak diaktifkan demi privasi pelanggan.',
+          text: 'Untuk melacak status cucian secara aman, silakan ketik kode lacak 8 karakter Anda pada nota atau pesan WhatsApp (contoh: JBL7K9M2). Pencarian menggunakan nama atau nomor nota tidak diaktifkan demi privasi pelanggan.',
           timeLabel,
           sourceMeta: 'LACAK_STATUS',
         },
@@ -795,14 +801,14 @@ export function buildLocalChatReply(
     if (!matchedOrder) {
       const waUrl = toWhatsAppLink(
         OUTLET_WA_PHONE,
-        `Halo Admin JB Laundry, saya ingin mengecek status cucian dengan kode nota: ${orderRef}`
+        `Halo Admin JB Laundry, saya ingin mengecek status cucian dengan kode lacak: ${orderRef}`
       );
       return {
         botMessage: {
           id: msgId,
           role: 'bot',
           state: 'text',
-          text: `Maaf Kak, kode nota ${orderRef} belum ditemukan. Pastikan kode nota sesuai format JBL-YYYYMMDD-NNN atau hubungi admin via WhatsApp.`,
+          text: `Maaf Kak, pesanan dengan kode lacak ${orderRef} belum ditemukan. Pastikan kode lacak 8 karakter sesuai format JBLXXXXX (contoh: JBL7K9M2) atau hubungi admin via WhatsApp.`,
           timeLabel,
           sourceMeta: 'LACAK_STATUS',
           richBlock: {
@@ -821,6 +827,7 @@ export function buildLocalChatReply(
       matchedOrder.status === 'COMPLETED';
     const isCancelled = matchedOrder.status === 'CANCELLED';
     const payLabel = matchedOrder.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas';
+    const displayRef = matchedOrder.trackingCode || `#${matchedOrder.orderCode}`;
 
     return {
       botMessage: {
@@ -828,18 +835,19 @@ export function buildLocalChatReply(
         role: 'bot',
         state: 'text',
         text: isCancelled
-          ? `Pesanan #${matchedOrder.orderCode} berstatus dibatalkan.`
+          ? `Pesanan ${displayRef} berstatus dibatalkan.`
           : isReadyOrDone
-          ? `Kabar baik Kak! Pesanan #${matchedOrder.orderCode} sudah ${getReadableOrderStatus(
+          ? `Kabar baik Kak! Pesanan ${displayRef} sudah ${getReadableOrderStatus(
               matchedOrder.status
             ).toLowerCase()}.`
-          : `Berikut status terbaru pesanan #${matchedOrder.orderCode}:`,
+          : `Berikut status terbaru pesanan ${displayRef}:`,
         timeLabel,
         sourceMeta: 'LACAK_STATUS',
         richBlock: {
           kind: 'order_status',
           variant: isCancelled ? 'cancelled' : isReadyOrDone ? 'ready' : 'in_progress',
           orderCode: `#${matchedOrder.orderCode}`,
+          trackingCode: matchedOrder.trackingCode ?? undefined,
           statusLabel: getReadableOrderStatus(matchedOrder.status),
           timeLabelKey: isReadyOrDone ? 'Selesai' : 'Estimasi',
           timeText: `${matchedOrder.estimateShortLabel} WIB`,

@@ -17,7 +17,6 @@ import {
   ClothingType,
   CreatedOrderData,
   CreateOrderPayload,
-  CustomerPhoneChurnRiskData,
   KiloanWashMode,
   LaundryType,
   PaymentMethod,
@@ -37,11 +36,11 @@ import {
   formatWeightId,
   generateDraftOrderCode,
   getPaymentMethodLabel,
-  isValidIndonesianPhone,
   MAX_LAUNDRY_WEIGHT_KG,
   normalizePhone,
   parseRupiahInput,
   parseWeightInput,
+  sanitizeWeightInput,
   validateIndonesianPhone08,
   validateLaundryWeight,
 } from '../utils/format';
@@ -56,7 +55,6 @@ import {
 import {
   createOrder,
   createTransaction,
-  fetchCustomerChurnRiskByPhone,
   fetchOrderCount,
   fetchTariffCatalog,
 } from '../services/posApi';
@@ -94,12 +92,9 @@ export function CashierPosPage(): JSX.Element {
     pickupAddress?: string;
   } | null>(null);
 
-  // Data Pelanggan & Lookup Risiko Churn (CS042-123)
+  // Data Pelanggan
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
-  const [customerChurnProfile, setCustomerChurnProfile] =
-    useState<CustomerPhoneChurnRiskData | null>(null);
-  const [isCheckingCustomerChurn, setIsCheckingCustomerChurn] = useState<boolean>(false);
 
   // Layanan & Item Satuan
   const [serviceTab, setServiceTab] = useState<ServiceTab>('KILOAN');
@@ -124,9 +119,7 @@ export function CashierPosPage(): JSX.Element {
   // Katalog & State API
   const [tariffCatalog, setTariffCatalog] = useState<TariffCatalog>(DEFAULT_TARIFF_CATALOG);
   const [isLoadingTariffs, setIsLoadingTariffs] = useState<boolean>(true);
-  const [orderCount, setOrderCount] = useState<number | null>(null);
   const [orderSequence, setOrderSequence] = useState<number>(() => orders.length + 1);
-  const [sessionCustomers, setSessionCustomers] = useState<Record<string, number>>({});
 
   // State Interaksi & Feedback
   const [fieldErrors, setFieldErrors] = useState<PosFormErrors>({});
@@ -145,7 +138,6 @@ export function CashierPosPage(): JSX.Element {
       setTariffCatalog(catalog);
       setIsLoadingTariffs(false);
       if (count !== null) {
-        setOrderCount(count);
         setOrderSequence(count + 1);
       }
     }
@@ -180,7 +172,7 @@ export function CashierPosPage(): JSX.Element {
     setSpeedPackage(draft.speedPackage);
     setHasTreatment(draft.hasTreatment);
     if (draft.estimatedWeightKg > 0) {
-      const rawWeight = String(draft.estimatedWeightKg).replace('.', ',');
+      const rawWeight = sanitizeWeightInput(String(draft.estimatedWeightKg).replace('.', ','));
       setWeightInput(rawWeight);
       const weightErr = validateLaundryWeight(rawWeight, 'live');
       if (weightErr) {
@@ -311,42 +303,6 @@ export function CashierPosPage(): JSX.Element {
   const activeTariffMap = getTariffMapForMode(tariffCatalog, washMode);
   const packageLabel = activeTariffMap[speedPackage].label;
 
-  const normalizedPhone = normalizePhone(customerPhone);
-  const repeatOrderCount = normalizedPhone
-    ? (sessionCustomers[normalizedPhone] ?? 0) +
-      orders.filter((o) => normalizePhone(o.customerPhone) === normalizedPhone).length
-    : 0;
-
-  useEffect(() => {
-    if (!isValidIndonesianPhone(normalizedPhone)) {
-      setCustomerChurnProfile(null);
-      setIsCheckingCustomerChurn(false);
-      return;
-    }
-
-    let active = true;
-    const timer = window.setTimeout(() => {
-      setIsCheckingCustomerChurn(true);
-      fetchCustomerChurnRiskByPhone(normalizedPhone)
-        .then((res) => {
-          if (!active) return;
-          setCustomerChurnProfile(res.data);
-        })
-        .catch(() => {
-          if (!active) return;
-          setCustomerChurnProfile(null);
-        })
-        .finally(() => {
-          if (active) setIsCheckingCustomerChurn(false);
-        });
-    }, 450);
-
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [normalizedPhone]);
-
   const clearFieldError = (key: PosFieldErrorKey): void => {
     setFieldErrors((prev) => {
       if (!prev[key]) return prev;
@@ -373,8 +329,6 @@ export function CashierPosPage(): JSX.Element {
     (showFeedbackToast = false) => {
       setCustomerName('');
       setCustomerPhone('');
-      setCustomerChurnProfile(null);
-      setIsCheckingCustomerChurn(false);
       setServiceTab('KILOAN');
       setWashMode('COMPLETE');
       setSpeedPackage('REGULER');
@@ -510,6 +464,7 @@ export function CashierPosPage(): JSX.Element {
   const handleCopyDraftReceipt = async (): Promise<void> => {
     const text = buildWhatsAppReceiptText({
       orderCode: draftOrderCode,
+      trackingCode: pendingPaymentOrder?.tracking_code ?? null,
       customerName: customerName || 'Pelanggan Walk-in',
       serviceTab,
       washModeLabel,
@@ -619,6 +574,10 @@ export function CashierPosPage(): JSX.Element {
       return;
     }
 
+    if (serviceTab === 'KILOAN' && validWeightKg > 0) {
+      setWeightInput(formatWeightId(validWeightKg));
+    }
+
     setIsSubmitting(true);
     setSubmitError(null);
     setFieldErrors({});
@@ -671,6 +630,7 @@ export function CashierPosPage(): JSX.Element {
       const receiptObj: SubmittedReceipt = {
         orderId: activeOrder.id,
         orderCode: activeOrder.order_code,
+        trackingCode: activeOrder.tracking_code ?? null,
         customerName: customerName.trim(),
         customerPhone: normalizePhone(customerPhone),
         serviceTab,
@@ -714,6 +674,7 @@ export function CashierPosPage(): JSX.Element {
       addOrder({
         id: activeOrder.id,
         orderCode: activeOrder.order_code,
+        trackingCode: activeOrder.tracking_code ?? null,
         customerName: receiptObj.customerName,
         customerPhone: receiptObj.customerPhone,
         orderSource: 'WALK_IN',
@@ -748,13 +709,6 @@ export function CashierPosPage(): JSX.Element {
       setSubmittedReceipt(receiptObj);
       setPendingPaymentOrder(null);
       setOrderSequence((prev) => prev + 1);
-      setOrderCount((prev) => (prev !== null ? prev + 1 : 1));
-      if (normalizedPhone) {
-        setSessionCustomers((prev) => ({
-          ...prev,
-          [normalizedPhone]: (prev[normalizedPhone] ?? 0) + 1,
-        }));
-      }
 
       pushToast(
         'success',
@@ -878,9 +832,6 @@ export function CashierPosPage(): JSX.Element {
             <CustomerCard
               customerName={customerName}
               customerPhone={customerPhone}
-              repeatOrderCount={repeatOrderCount}
-              customerChurnProfile={customerChurnProfile}
-              isCheckingCustomer={isCheckingCustomerChurn}
               nameError={fieldErrors.customer_name}
               phoneError={fieldErrors.customer_phone}
               onNameChange={(val) => {
@@ -897,10 +848,6 @@ export function CashierPosPage(): JSX.Element {
                   'customer_phone',
                   validateIndonesianPhone08(customerPhone, 'final')
                 );
-              }}
-              onApplySuggestedName={(name) => {
-                clearFieldError('customer_name');
-                setCustomerName(name);
               }}
             />
 
@@ -924,8 +871,9 @@ export function CashierPosPage(): JSX.Element {
               }}
               onSpeedPackageChange={setSpeedPackage}
               onWeightInputChange={(raw) => {
-                setWeightInput(raw);
-                setOrClearFieldError('weight_kg', validateLaundryWeight(raw, 'live'));
+                const sanitized = sanitizeWeightInput(raw);
+                setWeightInput(sanitized);
+                setOrClearFieldError('weight_kg', validateLaundryWeight(sanitized, 'live'));
               }}
               onWeightBlur={() => {
                 if (!weightInput.trim()) return;
@@ -987,8 +935,6 @@ export function CashierPosPage(): JSX.Element {
             roundingRule={tariffCatalog.rounding}
             estimateDateLabel={estimate.dateLabel}
             estimateTimeLabel={estimate.timeLabel}
-            estimateWindowRange={estimate.windowRange}
-            orderCount={orderCount ?? orders.length}
             paymentMethod={paymentMethod}
             cashInputText={cashInputText}
             cashReceived={cashReceived}

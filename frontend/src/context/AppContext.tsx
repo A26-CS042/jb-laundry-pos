@@ -42,6 +42,12 @@ const DEFAULT_STAFF_USER: AuthUser = {
   shiftLabel: 'Shift Aktif',
 };
 
+const LAUNDRY_TYPE_LABEL: Record<string, string> = {
+  REGULER: 'Reguler',
+  EXPRESS: 'Express',
+  KILAT: 'Kilat',
+};
+
 export function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
   const created = new Date(o.created_at);
   const dateInfo = formatIndonesianDateInfo(created);
@@ -61,7 +67,7 @@ export function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
   const serviceSummary =
     o.clothing_type === 'SATUAN'
       ? 'Satuan · Sesuai rincian nota'
-      : `${o.laundry_type === 'KHUSUS' ? 'Setrika Saja' : o.laundry_type} · ${formatWeightId(
+      : `${o.laundry_type === 'KHUSUS' ? 'Setrika Saja' : LAUNDRY_TYPE_LABEL[o.laundry_type] ?? o.laundry_type} · ${formatWeightId(
           Number(o.weight_kg)
         )} kg${o.clothing_type === 'BIASA_SATUAN' ? ' + Satuan' : ''}${
           o.additional_service === 'TREATMENT' ? ' + Treatment' : ''
@@ -70,6 +76,7 @@ export function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
   return {
     id: o.id,
     orderCode: o.order_code,
+    trackingCode: o.tracking_code ?? null,
     customerName: o.customer_name,
     customerPhone: o.customer_phone,
     pickupAddress: o.pickup_address,

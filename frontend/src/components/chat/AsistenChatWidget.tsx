@@ -96,6 +96,9 @@ export function AsistenChatWidget(): JSX.Element | null {
   const pathname = location.pathname;
   const isCustomerHome = pathname === '/';
   const isHiddenRoute = !isCustomerHome;
+  // Beranda sudah punya pintu chat di kolom lacak ("Tanya CS") dan seksi bantuan,
+  // sehingga chat head mengambang tidak perlu tampil saat panel tertutup.
+  const hasInlineChatEntry = isCustomerHome;
 
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
   const [customerName, setCustomerName] = useState<string>(() => readStoredCustomerName());
@@ -145,7 +148,7 @@ export function AsistenChatWidget(): JSX.Element | null {
 
   // Tampilkan teaser sekali per sesi beberapa detik setelah halaman dimuat
   useEffect(() => {
-    if (isHiddenRoute || hasOpenedOnce || isChatOpen) return;
+    if (isHiddenRoute || hasInlineChatEntry || hasOpenedOnce || isChatOpen) return;
     let alreadySeen = false;
     try {
       alreadySeen = sessionStorage.getItem(TEASER_STORAGE_KEY) === '1';
@@ -160,7 +163,7 @@ export function AsistenChatWidget(): JSX.Element | null {
     }, 2400);
 
     return () => window.clearTimeout(timer);
-  }, [isHiddenRoute, hasOpenedOnce, isChatOpen]);
+  }, [isHiddenRoute, hasInlineChatEntry, hasOpenedOnce, isChatOpen]);
 
   // Tutup panel saat menekan tombol Escape
   useEffect(() => {
@@ -564,7 +567,7 @@ export function AsistenChatWidget(): JSX.Element | null {
         className={cn(
           'no-print fixed right-4 md:right-6 z-40 items-center gap-3',
           'bottom-6',
-          isChatOpen ? 'hidden md:flex' : 'flex'
+          isChatOpen ? 'hidden md:flex' : hasInlineChatEntry ? 'hidden' : 'flex'
         )}
       >
         {!isChatOpen && showTeaser && (
@@ -600,7 +603,7 @@ export function AsistenChatWidget(): JSX.Element | null {
           aria-label={isChatOpen ? 'Tutup Asisten JB Laundry' : 'Buka Asisten JB Laundry'}
           aria-expanded={isChatOpen}
           className={cn(
-            'relative rounded-full flex items-center justify-center transition-all active:scale-95 shrink-0',
+            'relative rounded-full flex items-center justify-center transition-[transform,background-color] duration-150 ease-out active:scale-[0.98] shrink-0',
             'w-[56px] h-[56px] md:w-[60px] md:h-[60px]',
             'shadow-[0_8px_12px_rgba(15,23,42,0.22)]',
             isChatOpen

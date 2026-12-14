@@ -8,20 +8,19 @@ import {
   ChevronRight,
   ChevronUp,
   Download,
-  FileText,
   Loader2,
   Printer,
-  ReceiptText,
   RefreshCw,
   Send,
-  TrendingUp,
-  UserX,
-  Wallet,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { AppShell } from '../components/pos/AppShell';
 import { CashReportPrintTemplate } from '../components/pos/CashReportPrintTemplate';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { Segmented } from '../components/ui/segmented';
+import { Skeleton, SkeletonRegion } from '../components/ui/skeleton';
+import { StatusDot } from '../components/ui/status';
 import { OUTLET_NAME } from '../config/outlet';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
@@ -820,236 +819,201 @@ export function CashRecapPage(): JSX.Element {
     safeTablePage * DAILY_PAGE_SIZE
   );
 
+  const isInitialLoad = isLoadingDashboard && !data.isFromBackend;
+  const syncTone = isLoadingDashboard ? 'neutral' : data.isFromBackend ? 'ready' : dashboardError ? 'danger' : 'warning';
+  const syncLabel = isLoadingDashboard
+    ? 'Memuat data'
+    : data.isFromBackend
+      ? `Tersinkron ${lastSyncedLabel ?? ''}`.trim()
+      : dashboardError
+        ? 'Gagal terhubung'
+        : 'Menunggu sinkronisasi';
+
+  const methodSplit = [
+    { key: 'CASH', label: 'Tunai', amount: filteredTotals.cashSum, tone: 'bg-brand-600' },
+    { key: 'QRIS', label: 'QRIS', amount: filteredTotals.qrisSum, tone: 'bg-brand-500/60' },
+    { key: 'BCA_TRANSFER', label: 'Transfer BCA', amount: filteredTotals.bcaSum, tone: 'bg-ink-3/50' },
+  ] as const;
+  const methodTotal = Math.max(1, methodSplit.reduce((sum, m) => sum + m.amount, 0));
+
+  const summaryCardClass =
+    'rounded-surface border border-transparent bg-white p-5 shadow-ring transition-[transform,box-shadow] duration-200 ease-out hover:shadow-raised motion-safe:hover:-translate-y-0.5';
+
+  const sectionClass = 'rounded-surface border border-transparent bg-white p-5 shadow-ring sm:p-6';
+
+  const churnTone = (level: ChurnRiskLevel) => (level === 'HIGH' ? 'danger' : level === 'MEDIUM' ? 'warning' : 'done');
+
+  const churnStatus = (() => {
+    if (isScoringChurn && !churnMeta) return { tone: 'neutral' as const, label: 'Memeriksa model churn' };
+    if (churnError) return { tone: 'danger' as const, label: 'Model churn tidak terhubung' };
+    if (!churnMeta || churnMeta.evaluated_candidates === 0) return { tone: 'neutral' as const, label: 'Belum ada pelanggan dievaluasi' };
+    if (churnMeta.fallback_count > 0 && churnMeta.fallback_count < churnMeta.evaluated_candidates)
+      return { tone: 'warning' as const, label: 'Sebagian memakai aturan lokal' };
+    if (churnMeta.is_fallback || churnMeta.deadline_exceeded || churnMeta.circuit_open)
+      return { tone: 'danger' as const, label: 'Model offline, aturan lokal aktif' };
+    return { tone: 'ready' as const, label: 'Model churn terhubung' };
+  })();
+
+  const downloadButton = (
+    <Button disabled={isPreparingPrint} onClick={() => void handleDownloadReport()}>
+      {isPreparingPrint ? <Loader2 aria-hidden="true" className="motion-safe:animate-spin" /> : <Download aria-hidden="true" />}
+      {isPreparingPrint ? 'Menyiapkan…' : 'Unduh laporan PDF'}
+    </Button>
+  );
+
   return (
     <AppShell
-      pageTitle="Rekap Kas & Analitik"
-      pageSubtitle="Memisahkan Kas Masuk (basis uang diterima) dan Total Tagihan (omzet order aktif)"
+      pageTitle="Rekap Kas"
+      pageSubtitle="Kas masuk dihitung dari pembayaran yang diterima; tagihan dari order yang tidak dibatalkan."
       headerRight={
-        <Badge variant={data.isFromBackend ? 'success' : dashboardError ? 'danger' : 'warning'}>
-          {isLoadingDashboard
-            ? 'Memuat data...'
-            : data.isFromBackend
-            ? `Tersinkron ${lastSyncedLabel ?? 'Live'}`
-            : dashboardError
-            ? 'Gagal terhubung'
-            : 'Menunggu sinkronisasi'}
-        </Badge>
+        <>
+          <StatusDot tone={syncTone} className="text-caption">
+            {syncLabel}
+          </StatusDot>
+          <Button variant="secondary" disabled={isPreparingPrint} onClick={() => void handleDownloadReport()}>
+            <Printer aria-hidden="true" />
+            Cetak
+          </Button>
+          {downloadButton}
+        </>
       }
       mobileHeaderRight={
-        <Badge variant={data.isFromBackend ? 'success' : dashboardError ? 'danger' : 'warning'}>
-          {isLoadingDashboard ? '...' : data.isFromBackend ? 'Live' : 'Error'}
-        </Badge>
+        <button
+          type="button"
+          disabled={isPreparingPrint}
+          onClick={() => void handleDownloadReport()}
+          aria-label="Unduh laporan kas PDF"
+          className="flex size-10 shrink-0 items-center justify-center rounded-full bg-brand-600 text-white disabled:opacity-45 [&_svg]:size-5"
+        >
+          <Download />
+        </button>
       }
     >
-      <div className="no-print flex flex-col gap-5">
+      <div className="no-print flex flex-col gap-6">
         {dashboardError && (
-          <div
-            role="alert"
-            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-          >
-            <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
-              <div className="text-sm">
-                <p className="font-semibold text-rose-900">Dasbor belum terhubung ke backend</p>
-                <p className="text-xs text-rose-700 mt-0.5">{dashboardError}</p>
+          <div role="alert" className="flex flex-col gap-3 rounded-inset bg-danger-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-2.5 text-danger">
+              <AlertTriangle aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
+              <div>
+                <p className="text-ui font-bold">Data rekap belum terhubung ke server</p>
+                <p className="mt-0.5 text-ui">{dashboardError}</p>
               </div>
             </div>
-            <Button
-              variant="danger"
-              size="sm"
-              disabled={isLoadingDashboard}
-              onClick={() => setReloadNonce((n) => n + 1)}
-            >
-              <RefreshCw className={cn('w-3.5 h-3.5', isLoadingDashboard && 'animate-spin')} />
-              <span>Coba Lagi</span>
+            <Button variant="danger" size="sm" disabled={isLoadingDashboard} onClick={() => setReloadNonce((n) => n + 1)}>
+              <RefreshCw aria-hidden="true" className={cn(isLoadingDashboard && 'motion-safe:animate-spin')} />
+              Coba lagi
             </Button>
           </div>
         )}
 
-        {/* Controls Bar */}
-        <div className="no-print flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="bg-slate-100 p-1 rounded-lg inline-flex items-center gap-1">
-              {(
-                [
-                  { key: 'TODAY', label: 'Hari Ini' },
-                  { key: '7D', label: '7 Hari' },
-                  { key: 'MONTH', label: '30 Hari' },
-                  { key: 'CUSTOM', label: 'Kustom' },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.key}
-                  type="button"
-                  onClick={() => {
-                    if (p.key === 'CUSTOM') {
-                      setDraftStartDate(customStartDate);
-                      setDraftEndDate(customEndDate);
-                      setCustomDateError(null);
-                      setPeriod('CUSTOM');
-                      setShowCustomPicker((prev) => (period === 'CUSTOM' ? !prev : true));
-                    } else {
-                      setPeriod(p.key);
-                      setShowCustomPicker(false);
-                      setCustomDateError(null);
-                    }
-                  }}
-                  className={cn(
-                    'h-8 px-3 rounded-[6px] text-[13px] transition-all',
-                    period === p.key
-                      ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                      : 'text-slate-600 font-medium hover:text-slate-900'
-                  )}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
+        <div className="flex flex-wrap items-center gap-2.5">
+          <Segmented
+            value={period}
+            onChange={(next) => {
+              if (next === 'CUSTOM') {
                 setDraftStartDate(customStartDate);
                 setDraftEndDate(customEndDate);
                 setCustomDateError(null);
-                setShowCustomPicker((v) => !v);
-              }}
-              aria-expanded={showCustomPicker}
-              className={cn(
-                'inline-flex items-center gap-1.5 h-10 px-3 rounded-lg border text-[13px] font-medium transition-colors',
-                showCustomPicker || period === 'CUSTOM'
-                  ? 'border-brand-600 bg-brand-50/50 text-brand-800'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
-              )}
-            >
-              <Calendar className="w-4 h-4 text-slate-500" />
-              <span>{data.periodLabel}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-            </button>
-
-            <select
-              value={methodFilter}
-              onChange={(e) => setMethodFilter(e.target.value as 'ALL' | PaymentMethod)}
-              aria-label="Filter metode pembayaran"
-              className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-[13px] font-medium text-slate-700 focus:outline-none focus:border-brand-600"
-            >
-              <option value="ALL">Semua metode kas</option>
-              <option value="CASH">Tunai</option>
-              <option value="QRIS">QRIS</option>
-              <option value="BCA_TRANSFER">Transfer BCA</option>
-            </select>
-          </div>
-
-          <div className="flex items-center gap-2.5">
-            <Button
-              variant="secondary"
-              size="md"
-              disabled={isPreparingPrint}
-              onClick={() => void handleDownloadReport()}
-            >
-              <Printer className="w-4 h-4 text-slate-600" />
-              <span>Cetak A4</span>
-            </Button>
-            <Button
-              variant="primary"
-              size="md"
-              disabled={isPreparingPrint}
-              onClick={() => void handleDownloadReport()}
-            >
-              {isPreparingPrint ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <Download className="w-4 h-4" />
-              )}
-              <span>{isPreparingPrint ? 'Menyiapkan PDF...' : 'Unduh Laporan PDF'}</span>
-            </Button>
-          </div>
+                setPeriod('CUSTOM');
+                setShowCustomPicker((prev) => (period === 'CUSTOM' ? !prev : true));
+              } else {
+                setPeriod(next);
+                setShowCustomPicker(false);
+                setCustomDateError(null);
+              }
+            }}
+            options={[
+              { value: 'TODAY', label: 'Hari ini' },
+              { value: '7D', label: '7 hari' },
+              { value: 'MONTH', label: '30 hari' },
+              { value: 'CUSTOM', label: 'Kustom' },
+            ]}
+            ariaLabel="Periode rekap"
+            layoutId="rekap-period-indicator"
+            size="sm"
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setDraftStartDate(customStartDate);
+              setDraftEndDate(customEndDate);
+              setCustomDateError(null);
+              setShowCustomPicker((v) => !v);
+            }}
+            aria-expanded={showCustomPicker}
+            className={cn(
+              'inline-flex h-10 items-center gap-2 rounded-full border bg-white px-4 text-[13px] font-semibold transition-[border-color,color] duration-150 ease-out [&_svg]:size-4',
+              showCustomPicker || period === 'CUSTOM' ? 'border-brand-600 text-brand-700' : 'border-field text-ink-2 hover:border-ink-3'
+            )}
+          >
+            <Calendar aria-hidden="true" />
+            {data.periodLabel}
+            <ChevronDown aria-hidden="true" className="text-ink-3" />
+          </button>
+          <select
+            value={methodFilter}
+            onChange={(e) => setMethodFilter(e.target.value as 'ALL' | PaymentMethod)}
+            aria-label="Filter metode pembayaran"
+            className="h-10 rounded-full border border-field bg-white pl-4 pr-8 text-[13px] font-semibold text-ink-2 hover:border-ink-3 focus-visible:border-brand-600"
+          >
+            <option value="ALL">Semua metode</option>
+            <option value="CASH">Tunai</option>
+            <option value="QRIS">QRIS</option>
+            <option value="BCA_TRANSFER">Transfer BCA</option>
+          </select>
         </div>
 
         {showCustomPicker && (
-          <form
-            onSubmit={handleApplyCustomDates}
-            className="no-print bg-white border border-brand-200 rounded-xl p-4 flex flex-col gap-3"
-          >
-            <div className="flex flex-col sm:flex-row sm:items-end gap-3 flex-wrap">
-              <div className="flex flex-col gap-1">
-                <label htmlFor="custom-date-from" className="text-xs font-semibold text-slate-600">
-                  Dari tanggal
-                </label>
-                <input
-                  id="custom-date-from"
-                  type="date"
-                  value={draftStartDate}
-                  max={draftEndDate || undefined}
-                  onChange={(e) => {
-                    setCustomDateError(null);
-                    setDraftStartDate(e.target.value);
-                  }}
-                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-[13px] text-slate-900 focus:outline-none focus:border-brand-600"
-                />
+          <form onSubmit={handleApplyCustomDates} className="flex flex-col gap-4 rounded-surface border border-transparent bg-white p-5 shadow-ring">
+            <div className="flex flex-wrap items-end gap-4">
+              {[
+                { id: 'custom-date-from', label: 'Dari tanggal', value: draftStartDate, set: setDraftStartDate, min: '', max: draftEndDate },
+                { id: 'custom-date-to', label: 'Sampai tanggal', value: draftEndDate, set: setDraftEndDate, min: draftStartDate, max: '' },
+              ].map((field) => (
+                <div key={field.id} className="flex flex-col gap-1.5">
+                  <label htmlFor={field.id} className="text-[13px] font-semibold text-ink-2">
+                    {field.label}
+                  </label>
+                  <input
+                    id={field.id}
+                    type="date"
+                    value={field.value}
+                    min={field.min || undefined}
+                    max={field.max || undefined}
+                    onChange={(e) => {
+                      setCustomDateError(null);
+                      field.set(e.target.value);
+                    }}
+                    className="h-11 rounded-inset border border-field bg-white px-3 text-base text-ink sm:text-ui"
+                  />
+                </div>
+              ))}
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { label: '7 hari', from: isoDateOffset(-6) },
+                  { label: '14 hari', from: isoDateOffset(-13) },
+                  {
+                    label: 'Awal bulan',
+                    from: toLocalIsoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1)),
+                  },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setCustomDateError(null);
+                      setDraftStartDate(preset.from);
+                      setDraftEndDate(isoDateOffset(0));
+                    }}
+                    className="h-11 rounded-full px-3.5 text-[13px] font-semibold text-brand-700 transition-colors duration-150 ease-out hover:bg-brand-100/70"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
               </div>
-
-              <div className="flex flex-col gap-1">
-                <label htmlFor="custom-date-to" className="text-xs font-semibold text-slate-600">
-                  Sampai tanggal
-                </label>
-                <input
-                  id="custom-date-to"
-                  type="date"
-                  value={draftEndDate}
-                  min={draftStartDate || undefined}
-                  onChange={(e) => {
-                    setCustomDateError(null);
-                    setDraftEndDate(e.target.value);
-                  }}
-                  className="h-10 rounded-lg border border-slate-300 bg-white px-3 text-[13px] text-slate-900 focus:outline-none focus:border-brand-600"
-                />
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCustomDateError(null);
-                    setDraftStartDate(isoDateOffset(-6));
-                    setDraftEndDate(isoDateOffset(0));
-                  }}
-                  className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
-                >
-                  7 Hari
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setCustomDateError(null);
-                    setDraftStartDate(isoDateOffset(-13));
-                    setDraftEndDate(isoDateOffset(0));
-                  }}
-                  className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
-                >
-                  14 Hari
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const now = new Date();
-                    setCustomDateError(null);
-                    setDraftStartDate(
-                      toLocalIsoDate(new Date(now.getFullYear(), now.getMonth(), 1))
-                    );
-                    setDraftEndDate(toLocalIsoDate(now));
-                  }}
-                  className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
-                >
-                  Awal Bulan–Hari Ini
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2 sm:ml-auto">
+              <div className="flex gap-2 sm:ml-auto">
                 <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
+                  variant="ghost"
                   onClick={() => {
                     setShowCustomPicker(false);
                     setCustomDateError(null);
@@ -1057,291 +1021,219 @@ export function CashRecapPage(): JSX.Element {
                 >
                   Tutup
                 </Button>
-                <Button type="submit" variant="primary" size="sm">
-                  Terapkan Tanggal
-                </Button>
+                <Button type="submit">Terapkan</Button>
               </div>
             </div>
-
             {customDateError && (
-              <p className="text-xs font-medium text-rose-600" role="alert">
+              <p role="alert" className="text-ui font-semibold text-danger">
                 {customDateError}
               </p>
             )}
           </form>
         )}
 
-        {/* 4 KPI Cards — Membedakan secara eksplisit Kas Masuk (Cash In) vs Total Tagihan (Omzet Order) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <div className="bg-white border border-brand-200 rounded-xl p-5 flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs font-semibold text-brand-700">
-              <span>Kas Masuk (Cash In)</span>
-              <Wallet className="w-4 h-4 text-brand-600" />
+        {isInitialLoad ? (
+          <SkeletonRegion label="Memuat ringkasan kas" className="grid gap-4 xl:grid-cols-4">
+            <div className="rounded-surface bg-white p-5 shadow-ring xl:col-span-2">
+              <Skeleton className="h-4 w-24" />
+              <Skeleton className="mt-3 h-9 w-56" />
+              <Skeleton className="mt-6 h-2 w-full rounded-full" />
             </div>
-            <p className="text-[28px] font-bold text-slate-900 leading-tight tabular-nums">
-              {formatRupiah(filteredTotals.total)}
-            </p>
-            <p className="text-xs text-slate-600 flex items-center gap-1">
-              <TrendingUp className="w-3.5 h-3.5 text-green-700 shrink-0" />
-              <span>
-                {methodFilter === 'ALL'
-                  ? `${filteredTotals.tx} pembayaran diterima (basis kas)`
-                  : `Metode ${getPaymentMethodLabel(methodFilter)} · ${filteredTotals.tx} tx`}
-              </span>
-            </p>
-          </div>
+            {[0, 1].map((i) => (
+              <div key={i} className="rounded-surface bg-white p-5 shadow-ring">
+                <Skeleton className="h-4 w-28" />
+                <Skeleton className="mt-3 h-8 w-36" />
+                <Skeleton className="mt-3 h-3 w-24" />
+              </div>
+            ))}
+          </SkeletonRegion>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className={cn(summaryCardClass, 'sm:col-span-2')}>
+              <p className="text-ui font-semibold text-ink-2">
+                Kas masuk{methodFilter !== 'ALL' ? ` · ${getPaymentMethodLabel(methodFilter)}` : ''}
+              </p>
+              <p className="mt-1 text-[34px] font-extrabold tabular-nums leading-tight tracking-[-0.015em] text-ink">
+                {formatRupiah(filteredTotals.total)}
+              </p>
+              <p className="mt-0.5 text-ui tabular-nums text-ink-3">{filteredTotals.tx} pembayaran diterima</p>
+              <div className="mt-5 flex h-2 w-full overflow-hidden rounded-full bg-ink/[0.06]" aria-hidden="true">
+                {methodSplit.map((m) => (
+                  <motion.span
+                    key={m.key}
+                    className={cn('h-full', m.tone)}
+                    initial={{ width: 0 }}
+                    animate={{ width: `${(m.amount / methodTotal) * 100}%`, transition: { duration: 0.4, ease: 'easeOut' } }}
+                  />
+                ))}
+              </div>
+              <dl className="mt-3 grid grid-cols-3 gap-3 text-ui">
+                {methodSplit.map((m) => (
+                  <div key={m.key} className="min-w-0">
+                    <dt className="flex items-center gap-1.5 text-caption text-ink-3">
+                      <span aria-hidden="true" className={cn('size-2 rounded-full', m.tone)} />
+                      {m.label}
+                    </dt>
+                    <dd className="mt-0.5 truncate font-bold tabular-nums text-ink">{formatRupiah(m.amount)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs font-semibold text-slate-600">
-              <span>Total Tagihan (Omzet Order)</span>
-              <ReceiptText className="w-4 h-4 text-slate-400" />
+            <div className={summaryCardClass}>
+              <p className="text-ui font-semibold text-ink-2">Total tagihan order</p>
+              <p className="mt-1 text-[26px] font-extrabold tabular-nums leading-tight text-ink">{formatRupiah(data.totalBilled)}</p>
+              <p className="mt-1 text-ui tabular-nums text-ink-3">
+                {data.totalOrdersCount} order · {formatWeightId(data.totalWeightKg)} kg
+              </p>
+              <p className="mt-4 border-t border-ink/[0.08] pt-3 text-caption text-ink-3">
+                Rata-rata per transaksi{' '}
+                <span className="font-bold tabular-nums text-ink-2">{formatRupiah(data.avgPerOrder)}</span>
+              </p>
             </div>
-            <p className="text-[28px] font-bold text-slate-900 leading-tight tabular-nums">
-              {formatRupiah(data.totalBilled)}
-            </p>
-            <p className="text-xs text-slate-500 tabular-nums">
-              {data.totalOrdersCount} order aktif ({formatWeightId(data.totalWeightKg)} kg) · non-batal
-            </p>
-          </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>Rata-rata / Transaksi Kas</span>
-              <FileText className="w-4 h-4 text-slate-400" />
-            </div>
-            <p className="text-[28px] font-bold text-slate-900 leading-tight tabular-nums">
-              {formatRupiah(data.avgPerOrder)}
-            </p>
-            <p className="text-xs text-slate-500">{data.avgPerOrderNote}</p>
+            <Link to="/pesanan?payment=UNPAID" className={cn(summaryCardClass, 'group block')}>
+              <p className="text-ui font-semibold text-ink-2">Piutang belum lunas</p>
+              <p className="mt-1 text-[26px] font-extrabold tabular-nums leading-tight text-warning">{formatRupiah(data.unpaidTotal)}</p>
+              <p className="mt-1 text-ui tabular-nums text-ink-3">{unpaidOrders.length} nota aktif, ditagih saat diambil</p>
+              <p className="mt-4 inline-flex items-center gap-1 border-t border-ink/[0.08] pt-3 text-caption font-bold text-brand-700 [&_svg]:size-3.5">
+                Lihat nota belum lunas
+                <ChevronRight aria-hidden="true" className="transition-transform duration-150 ease-out group-hover:translate-x-0.5" />
+              </p>
+            </Link>
           </div>
+        )}
 
-          <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-2">
-            <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-              <span>Sisa Piutang (Belum Lunas)</span>
-              <AlertTriangle className="w-4 h-4 text-amber-600" />
-            </div>
-            <p className="text-[28px] font-bold text-slate-900 leading-tight tabular-nums">
-              {formatRupiah(data.unpaidTotal)}
-            </p>
-            <div className="flex items-center gap-2 text-xs text-slate-500">
-              <Badge variant="warning">{unpaidOrders.length} nota aktif</Badge>
-              <span>tertagih saat diambil</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Row 2: Grafik Interaktif Kas Masuk vs Tagihan Order + Layanan Terlaris */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-4">
-          <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">
-            <div className="flex items-start justify-between gap-2 flex-wrap">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+          <section className={sectionClass} aria-labelledby="trend-title">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  Tren Kas Masuk vs Total Tagihan (Omzet Order)
+                <h2 id="trend-title" className="text-section font-bold text-ink">
+                  Kas masuk vs tagihan
                 </h2>
-                <p className="text-xs text-slate-500">
-                  Arahkan kursor atau ketuk titik grafik untuk melihat rincian angka per periode
-                </p>
+                <p className="mt-0.5 text-ui text-ink-3">{data.periodLabel} · ketuk titik untuk rincian per hari</p>
               </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <div className="bg-slate-100 p-1 rounded-lg inline-flex items-center gap-1">
-                  {(
-                    [
-                      { key: 'BOTH', label: 'Keduanya' },
-                      { key: 'CASH_IN', label: 'Kas Masuk' },
-                      { key: 'BILLED', label: 'Tagihan' },
-                    ] as const
-                  ).map((mode) => (
-                    <button
-                      key={mode.key}
-                      type="button"
-                      onClick={() => setTrendSeriesMode(mode.key)}
-                      className={cn(
-                        'h-7 px-2.5 rounded-[6px] text-xs transition-all',
-                        trendSeriesMode === mode.key
-                          ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                          : 'text-slate-600 font-medium'
-                      )}
-                    >
-                      {mode.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="bg-slate-100 p-1 rounded-lg inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setGranularity('day')}
-                    className={cn(
-                      'h-7 px-2.5 rounded-[6px] text-xs transition-all',
-                      granularity === 'day'
-                        ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                        : 'text-slate-600 font-medium'
-                    )}
-                  >
-                    Harian
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setGranularity('week')}
-                    className={cn(
-                      'h-7 px-2.5 rounded-[6px] text-xs transition-all',
-                      granularity === 'week'
-                        ? 'bg-white text-slate-900 font-semibold shadow-sm'
-                        : 'text-slate-600 font-medium'
-                    )}
-                  >
-                    Mingguan
-                  </button>
-                </div>
+              <div className="flex flex-wrap gap-2">
+                <Segmented
+                  value={trendSeriesMode}
+                  onChange={setTrendSeriesMode}
+                  options={[
+                    { value: 'BOTH', label: 'Keduanya' },
+                    { value: 'CASH_IN', label: 'Kas masuk' },
+                    { value: 'BILLED', label: 'Tagihan' },
+                  ]}
+                  ariaLabel="Garis yang ditampilkan"
+                  layoutId="rekap-series-indicator"
+                  size="sm"
+                />
+                <Segmented
+                  value={granularity}
+                  onChange={setGranularity}
+                  options={[
+                    { value: 'day', label: 'Harian' },
+                    { value: 'week', label: 'Mingguan' },
+                  ]}
+                  ariaLabel="Kerapatan data"
+                  layoutId="rekap-granularity-indicator"
+                  size="sm"
+                />
               </div>
             </div>
 
-            {/* Interactive Tooltip Banner / Bar */}
-            <div className="min-h-[54px] rounded-lg border border-slate-200 bg-slate-50/80 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="mt-4 flex min-h-[52px] flex-wrap items-center justify-between gap-2 rounded-inset bg-canvas px-4 py-2.5 text-ui">
               {activeTrendPoint ? (
                 <>
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <span className="font-bold text-slate-900">{activeTrendPoint.label}</span>
-                    <span className="text-brand-700 font-semibold tabular-nums">
-                      Kas Masuk: {formatRupiah(activeTrendPoint.current)} ({activeTrendPoint.transactions} tx)
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
+                    <span className="font-bold text-ink">{activeTrendPoint.label}</span>
+                    <span className="font-semibold text-brand-700">
+                      Kas masuk {formatRupiah(activeTrendPoint.current)} ({activeTrendPoint.transactions} tx)
                     </span>
-                    <span className="text-emerald-700 font-semibold tabular-nums">
-                      Tagihan Order: {formatRupiah(activeTrendPoint.billed ?? activeTrendPoint.previous)}
+                    <span className="font-semibold text-ink-2">
+                      Tagihan {formatRupiah(activeTrendPoint.billed ?? activeTrendPoint.previous)}
                       {typeof activeTrendPoint.orders === 'number' ? ` (${activeTrendPoint.orders} order)` : ''}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2.5 text-[11px] text-slate-600 tabular-nums">
+                  <div className="flex items-center gap-3 text-caption tabular-nums text-ink-3">
                     <span>Tunai {formatRupiah(activeTrendPoint.cash)}</span>
-                    <span>·</span>
                     <span>QRIS {formatRupiah(activeTrendPoint.qris)}</span>
-                    <span>·</span>
                     <span>BCA {formatRupiah(activeTrendPoint.bcaTransfer)}</span>
-                    <button
-                      type="button"
-                      onClick={() => setHoveredTrendIdx(null)}
-                      className="ml-1 font-semibold text-slate-500 hover:text-slate-900"
-                    >
+                    <button type="button" onClick={() => setHoveredTrendIdx(null)} className="font-bold text-ink-2 hover:text-ink">
                       Tutup
                     </button>
                   </div>
                 </>
               ) : (
-                <span className="text-slate-500">
-                  Klik titik pada grafik di bawah untuk memeriksa detail Kas Masuk (Tunai/QRIS/BCA) dan Total Tagihan Order.
-                </span>
+                <span className="text-ink-3">{data.peakDayLabel || 'Pilih titik pada grafik untuk melihat rincian Tunai, QRIS, dan BCA.'}</span>
               )}
             </div>
 
-            {chartPoints.series.length === 0 ? (
-              <div className="h-[210px] rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center text-xs text-slate-500 px-4 text-center">
-                Nihil transaksi: tidak ada kas masuk pada periode {data.periodLabel}.
+            {isInitialLoad ? (
+              <SkeletonRegion label="Memuat grafik kas" className="mt-4">
+                <Skeleton className="h-[220px] w-full rounded-inset" />
+              </SkeletonRegion>
+            ) : chartPoints.series.length === 0 ? (
+              <div className="mt-4 flex h-[210px] items-center justify-center rounded-inset border border-dashed border-ink/15 px-4 text-center text-ui text-ink-3">
+                Belum ada kas masuk pada periode {data.periodLabel}.
               </div>
             ) : (
-              <div className="w-full overflow-x-auto">
+              <div className="mt-4 w-full overflow-x-auto overscroll-x-contain">
                 <svg
                   viewBox={`0 0 ${chartPoints.w} ${chartPoints.h + 26}`}
-                  className="w-full min-w-[480px] h-[220px] select-none"
+                  className="h-[220px] w-full min-w-[480px]"
+                  role="img"
+                  aria-label={`Grafik kas masuk dan tagihan, ${data.periodLabel}`}
                 >
                   {[0.25, 0.5, 0.75, 1].map((ratio) => {
                     const y = chartPoints.h - 18 - ratio * (chartPoints.h - 36);
-                    return (
-                      <line
-                        key={ratio}
-                        x1={28}
-                        y1={y}
-                        x2={chartPoints.w - 28}
-                        y2={y}
-                        stroke="#E2E8F0"
-                        strokeDasharray="3 3"
-                      />
-                    );
+                    return <line key={ratio} x1={28} y1={y} x2={chartPoints.w - 28} y2={y} stroke="rgba(6,21,42,0.08)" />;
                   })}
-
-                  {/* Crosshair vertikal saat titik dipilih */}
                   {hoveredTrendIdx !== null && chartPoints.cashInCoords[hoveredTrendIdx] && (
                     <line
                       x1={chartPoints.cashInCoords[hoveredTrendIdx].x}
                       y1={14}
                       x2={chartPoints.cashInCoords[hoveredTrendIdx].x}
                       y2={chartPoints.h - 14}
-                      stroke="#CBD5E1"
-                      strokeWidth="1.5"
+                      stroke="rgba(6,21,42,0.2)"
                       strokeDasharray="3 3"
                     />
                   )}
-
-                  {/* Garis Total Tagihan / Omzet Order */}
                   {(trendSeriesMode === 'BOTH' || trendSeriesMode === 'BILLED') && (
                     <polyline
                       fill="none"
-                      stroke="#059669"
+                      stroke="#656E7B"
                       strokeWidth="2"
                       strokeDasharray="5 4"
                       points={chartPoints.billedCoords.map((c) => `${c.x},${c.y}`).join(' ')}
                     />
                   )}
-
-                  {/* Garis Kas Masuk (Cash In) */}
                   {(trendSeriesMode === 'BOTH' || trendSeriesMode === 'CASH_IN') && (
                     <polyline
                       fill="none"
-                      stroke="#1D63B8"
+                      stroke="#2364B4"
                       strokeWidth="2.5"
+                      strokeLinejoin="round"
                       points={chartPoints.cashInCoords.map((c) => `${c.x},${c.y}`).join(' ')}
                     />
                   )}
-
                   {chartPoints.cashInCoords.map((c, idx) => {
                     const b = chartPoints.billedCoords[idx];
                     const isActive = hoveredTrendIdx === idx;
                     const labelStep = Math.max(1, Math.ceil(chartPoints.series.length / 7));
                     return (
-                      <g
-                        key={idx}
-                        className="cursor-pointer"
-                        onClick={() =>
-                          setHoveredTrendIdx((prev) => (prev === idx ? null : idx))
-                        }
-                      >
-                        {/* Hit target transparan lebar agar mudah di-hover/klik */}
-                        <rect
-                          x={c.x - 16}
-                          y={10}
-                          width={32}
-                          height={chartPoints.h - 10}
-                          fill="transparent"
-                        />
-
+                      <g key={idx} className="cursor-pointer" onClick={() => setHoveredTrendIdx((prev) => (prev === idx ? null : idx))}>
+                        <rect x={c.x - 16} y={10} width={32} height={chartPoints.h - 10} fill="transparent" />
                         {(trendSeriesMode === 'BOTH' || trendSeriesMode === 'BILLED') && (
-                          <circle
-                            cx={b.x}
-                            cy={b.y}
-                            r={isActive ? 5 : 3}
-                            fill="#059669"
-                            stroke="#FFFFFF"
-                            strokeWidth={isActive ? 2 : 0}
-                          />
+                          <circle cx={b.x} cy={b.y} r={isActive ? 5 : 3} fill="#656E7B" stroke="#FFFFFF" strokeWidth={isActive ? 2 : 0} />
                         )}
-
                         {(trendSeriesMode === 'BOTH' || trendSeriesMode === 'CASH_IN') && (
-                          <circle
-                            cx={c.x}
-                            cy={c.y}
-                            r={isActive ? 5.5 : 3.5}
-                            fill="#1D63B8"
-                            stroke="#FFFFFF"
-                            strokeWidth={isActive ? 2 : 0}
-                          />
+                          <circle cx={c.x} cy={c.y} r={isActive ? 5.5 : 3.5} fill="#2364B4" stroke="#FFFFFF" strokeWidth={isActive ? 2 : 0} />
                         )}
-
                         {(idx % labelStep === 0 || idx === chartPoints.series.length - 1) && (
                           <text
                             x={c.x}
                             y={chartPoints.h + 14}
                             textAnchor="middle"
-                            className={cn(
-                              'text-[10px]',
-                              isActive ? 'fill-brand-700 font-bold' : 'fill-slate-400'
-                            )}
+                            className={cn('text-[10px]', isActive ? 'fill-brand-700 font-bold' : 'fill-ink-3')}
                           >
                             {chartPoints.series[idx].label}
                           </text>
@@ -1353,537 +1245,385 @@ export function CashRecapPage(): JSX.Element {
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-slate-500">
-              <div className="flex items-center gap-4 flex-wrap">
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3.5 h-0.5 bg-brand-600 inline-block" />
-                  <span>Kas Masuk / Cash In (basis bayar)</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <span className="w-3.5 h-0.5 border-t-2 border-dashed border-emerald-600 inline-block" />
-                  <span>Total Tagihan / Omzet Order (non-batal)</span>
-                </span>
-              </div>
-              <span className="tabular-nums font-medium text-slate-600">{data.peakDayLabel}</span>
+            <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-caption text-ink-3">
+              <span className="inline-flex items-center gap-2">
+                <span aria-hidden="true" className="h-0.5 w-4 rounded-full bg-brand-600" />
+                Kas masuk (uang diterima)
+              </span>
+              <span className="inline-flex items-center gap-2">
+                <span aria-hidden="true" className="w-4 border-t-2 border-dashed border-ink-3" />
+                Tagihan order (non-batal)
+              </span>
             </div>
           </section>
 
-          <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">Layanan Terlaris</h2>
-              <p className="text-xs text-slate-500">
-                Distribusi order aktif (non-batal) · {data.periodLabel} · klik baris untuk detail
-              </p>
-            </div>
-
-            {data.serviceDistribution.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-6 text-center text-xs text-slate-500">
-                Belum ada order aktif pada periode ini.
-              </div>
+          <section className={sectionClass} aria-labelledby="service-title">
+            <h2 id="service-title" className="text-section font-bold text-ink">
+              Layanan terlaris
+            </h2>
+            <p className="mt-0.5 text-ui text-ink-3">Order aktif · {data.periodLabel}</p>
+            {isInitialLoad ? (
+              <SkeletonRegion label="Memuat distribusi layanan" className="mt-5 flex flex-col gap-4">
+                {[0, 1, 2, 3].map((i) => (
+                  <Skeleton key={i} className="h-8 w-full" />
+                ))}
+              </SkeletonRegion>
+            ) : data.serviceDistribution.length === 0 ? (
+              <p className="mt-5 rounded-inset bg-canvas p-5 text-center text-ui text-ink-3">Belum ada order aktif pada periode ini.</p>
             ) : (
-              <div className="flex flex-col gap-3">
+              <ol className="mt-4 flex flex-col gap-1">
                 {data.serviceDistribution.map((item) => {
                   const isSelected = hoveredServiceCode === item.code;
                   return (
-                    <div
-                      key={item.code}
-                      onClick={() =>
-                        setHoveredServiceCode((prev) => (prev === item.code ? null : item.code))
-                      }
-                      className={cn(
-                        'space-y-1.5 rounded-lg p-2 -mx-2 transition-colors cursor-pointer',
-                        isSelected ? 'bg-brand-50/70' : 'hover:bg-slate-50'
-                      )}
-                    >
-                      <div className="flex items-center justify-between text-[13px]">
-                        <span className="font-semibold text-slate-800">{item.name}</span>
-                        <span className="text-slate-600 tabular-nums">
-                          {item.orders} order ·{' '}
-                          <strong className="text-slate-900">{item.percentage}%</strong>
+                    <li key={item.code}>
+                      <button
+                        type="button"
+                        aria-expanded={isSelected}
+                        onClick={() => setHoveredServiceCode((prev) => (prev === item.code ? null : item.code))}
+                        className={cn(
+                          '-mx-2 w-[calc(100%+16px)] rounded-inset px-2 py-2 text-left transition-colors duration-150 ease-out',
+                          isSelected ? 'bg-brand-50' : 'hover:bg-canvas'
+                        )}
+                      >
+                        <span className="flex items-center justify-between gap-3 text-ui">
+                          <span className="font-semibold text-ink">{item.name}</span>
+                          <span className="tabular-nums text-ink-3">
+                            {item.orders} order · <strong className="text-ink">{item.percentage}%</strong>
+                          </span>
                         </span>
-                      </div>
-                      <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
-                        <div
-                          className={cn(
-                            'h-full rounded-full transition-all',
-                            isSelected ? 'bg-brand-800' : 'bg-brand-600'
-                          )}
-                          style={{ width: `${Math.min(100, Math.max(4, item.percentage))}%` }}
-                        />
-                      </div>
-                      {isSelected && (
-                        <div className="flex items-center justify-between text-[11px] text-brand-800 font-medium tabular-nums pt-0.5">
-                          <span>Berat: {formatWeightId(item.weightKg ?? 0)} kg</span>
-                          <span>Tagihan: {formatRupiah(item.billed ?? 0)}</span>
-                        </div>
-                      )}
-                    </div>
+                        <span className="mt-2 block h-1.5 w-full overflow-hidden rounded-full bg-ink/[0.06]">
+                          <motion.span
+                            className={cn('block h-full rounded-full', isSelected ? 'bg-brand-800' : 'bg-brand-600')}
+                            initial={{ width: 0 }}
+                            animate={{
+                              width: `${Math.min(100, Math.max(4, item.percentage))}%`,
+                              transition: { duration: 0.4, ease: 'easeOut' },
+                            }}
+                          />
+                        </span>
+                        {isSelected && (
+                          <span className="mt-2 flex justify-between text-caption font-semibold tabular-nums text-brand-800">
+                            <span>Berat {formatWeightId(item.weightKg ?? 0)} kg</span>
+                            <span>Tagihan {formatRupiah(item.billed ?? 0)}</span>
+                          </span>
+                        )}
+                      </button>
+                    </li>
                   );
                 })}
-              </div>
+              </ol>
             )}
-
-            <div className="mt-auto rounded-lg bg-slate-100 px-3.5 py-2.5 text-xs text-slate-600 leading-[18px]">
-              {data.serviceInsight}
-            </div>
+            {data.serviceInsight && <p className="mt-4 text-ui text-ink-2">{data.serviceInsight}</p>}
           </section>
         </div>
 
-        {/* Row 3: Prediksi Permintaan 7 Hari ke Depan (Interaktif) + Piutang */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_360px] gap-4">
-          <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">
-            <div className="flex items-start justify-between gap-2 flex-wrap">
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+          <section className={sectionClass} aria-labelledby="load-title">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-base font-semibold text-slate-900">
-                  Prediksi Permintaan 7 Hari ke Depan
+                <h2 id="load-title" className="text-section font-bold text-ink">
+                  Perkiraan beban cucian 7 hari
                 </h2>
-                <p className="text-xs text-slate-500">
-                  Target beban cucian harian (kg) · klik batang untuk melihat detail
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="inline-flex items-center h-7 px-2.5 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700">
-                  Berat (kg)
-                </span>
+                <p className="mt-0.5 text-ui text-ink-3">Berat harian (kg) · ketuk batang untuk rincian</p>
               </div>
             </div>
 
-            {/* Interactive Detail saat batang diklik */}
             {hoveredLoadIdx !== null && data.loadProjection[hoveredLoadIdx] && (
-              <div className="rounded-lg border border-brand-200 bg-brand-50/70 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-brand-900 tabular-nums">
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-inset bg-brand-50 px-4 py-2.5 text-ui tabular-nums text-brand-800">
                 <span className="font-bold">
                   {data.loadProjection[hoveredLoadIdx].dayLabel}
-                  {data.loadProjection[hoveredLoadIdx].isPeak ? ' · Hari Puncak' : ''}
+                  {data.loadProjection[hoveredLoadIdx].isPeak ? ' · hari puncak' : ''}
                 </span>
-                <div className="flex items-center gap-3 flex-wrap">
+                <span className="flex flex-wrap items-center gap-3">
                   <span>
-                    Berat: <strong>{formatWeightId(data.loadProjection[hoveredLoadIdx].predictedWeightKg)} kg</strong>
+                    Berat <strong>{formatWeightId(data.loadProjection[hoveredLoadIdx].predictedWeightKg)} kg</strong>
                   </span>
                   {data.loadProjection[hoveredLoadIdx].predictedRevenueRp && (
                     <span>
-                      Est. Omzet:{' '}
-                      <strong>
-                        {formatRupiah(data.loadProjection[hoveredLoadIdx].predictedRevenueRp!)}
-                      </strong>
+                      Est. omzet <strong>{formatRupiah(data.loadProjection[hoveredLoadIdx].predictedRevenueRp!)}</strong>
                     </span>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => setHoveredLoadIdx(null)}
-                    className="font-semibold text-brand-700 hover:text-brand-900"
-                  >
+                  <button type="button" onClick={() => setHoveredLoadIdx(null)} className="font-bold hover:text-brand-900">
                     Tutup
                   </button>
-                </div>
+                </span>
               </div>
             )}
 
-            {data.loadProjection.length === 0 ? (
-              <div className="h-[170px] rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center text-xs text-slate-500 px-4 text-center">
-                Data riwayat order belum cukup atau layanan prediksi belum tersedia untuk proyeksi 7
-                hari ke depan.
-              </div>
+            {isInitialLoad ? (
+              <SkeletonRegion label="Memuat perkiraan beban" className="mt-5">
+                <Skeleton className="h-[170px] w-full rounded-inset" />
+              </SkeletonRegion>
+            ) : data.loadProjection.length === 0 ? (
+              <p className="mt-5 flex h-[170px] items-center justify-center rounded-inset border border-dashed border-ink/15 px-4 text-center text-ui text-ink-3">
+                Riwayat order belum cukup untuk memproyeksikan 7 hari ke depan.
+              </p>
             ) : (
               <div
-                className="grid gap-2.5 items-end h-[170px] pt-6"
-                style={{
-                  gridTemplateColumns: `repeat(${Math.max(1, data.loadProjection.length)}, minmax(0, 1fr))`,
-                }}
+                className="mt-4 grid h-[180px] items-end gap-2.5 pt-6"
+                style={{ gridTemplateColumns: `repeat(${Math.max(1, data.loadProjection.length)}, minmax(0, 1fr))` }}
               >
                 {data.loadProjection.map((day, idx) => {
-                  const metricVal = day.predictedWeightKg;
-                  const heightPct = Math.round((metricVal / maxLoadValue) * 100);
+                  const heightPct = Math.round((day.predictedWeightKg / maxLoadValue) * 100);
                   const isActive = hoveredLoadIdx === idx;
                   return (
-                    <div
+                    <button
                       key={day.dayLabel}
-                      onClick={() =>
-                        setHoveredLoadIdx((prev) => (prev === idx ? null : idx))
-                      }
-                      className="flex flex-col items-center gap-1 h-full justify-end cursor-pointer"
+                      type="button"
+                      aria-pressed={isActive}
+                      aria-label={`${day.dayLabel}: ${Math.round(day.predictedWeightKg)} kg`}
+                      onClick={() => setHoveredLoadIdx((prev) => (prev === idx ? null : idx))}
+                      className="flex h-full flex-col items-center justify-end gap-1.5"
                     >
-                      <span
-                        className={cn(
-                          'text-xs font-bold tabular-nums',
-                          isActive ? 'text-brand-700' : 'text-slate-700'
-                        )}
-                      >
-                        {Math.round(day.predictedWeightKg)}kg
+                      <span className={cn('text-caption font-bold tabular-nums', isActive ? 'text-brand-700' : 'text-ink-2')}>
+                        {Math.round(day.predictedWeightKg)}
                       </span>
-                      <div
+                      <motion.span
                         className={cn(
-                          'w-full rounded-t-lg transition-all',
-                          isActive
-                            ? 'bg-brand-800 ring-2 ring-brand-300'
-                            : day.isPeak
-                            ? 'bg-brand-600'
-                            : 'bg-brand-100 hover:bg-brand-200'
+                          'block w-full origin-bottom rounded-t-[8px] transition-colors duration-150 ease-out',
+                          isActive ? 'bg-brand-800' : day.isPeak ? 'bg-brand-600' : 'bg-brand-200 hover:bg-brand-500/50'
                         )}
-                        style={{ height: `${Math.max(24, heightPct * 0.65)}%` }}
+                        style={{ height: `${Math.max(18, heightPct * 0.7)}%` }}
+                        initial={{ scaleY: 0 }}
+                        animate={{ scaleY: 1, transition: { duration: 0.4, ease: 'easeOut', delay: idx * 0.03 } }}
                       />
                       <span
                         className={cn(
-                          'text-[11px] whitespace-nowrap truncate max-w-full',
-                          day.isPeak || isActive ? 'font-bold text-slate-900' : 'text-slate-500'
+                          'max-w-full truncate whitespace-nowrap text-caption',
+                          day.isPeak || isActive ? 'font-bold text-ink' : 'text-ink-3'
                         )}
                       >
                         {day.dayLabel}
                       </span>
-                    </div>
+                    </button>
                   );
                 })}
               </div>
             )}
           </section>
 
-          <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-3">
-            <h2 className="text-base font-semibold text-slate-900">Piutang perlu ditagih</h2>
-
+          <section className={sectionClass} aria-labelledby="receivable-title">
+            <h2 id="receivable-title" className="text-section font-bold text-ink">
+              Piutang perlu ditagih
+            </h2>
             {unpaidOrders.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-5 text-center text-xs text-slate-500">
-                Tidak ada nota aktif yang belum lunas saat ini.
-              </div>
+              <p className="mt-4 rounded-inset bg-canvas p-5 text-center text-ui text-ink-3">Semua nota aktif sudah lunas.</p>
             ) : (
-              <div className="divide-y divide-slate-100">
+              <ul className="mt-3 divide-y divide-ink/[0.06]">
                 {unpaidOrders.slice(0, 4).map((order) => (
-                  <div key={order.id} className="py-3 flex items-center justify-between gap-2">
+                  <li key={order.id} className="flex items-center justify-between gap-3 py-3">
                     <div className="min-w-0">
-                      <p className="text-sm font-semibold text-slate-900 truncate">
-                        {order.customerName}
-                      </p>
-                      <p className="text-xs text-slate-500 tabular-nums">
+                      <p className="truncate text-ui font-semibold text-ink">{order.customerName}</p>
+                      <p className="text-caption tabular-nums text-ink-3">
                         #{order.orderCode} ·{' '}
-                        {order.status === 'READY_PICKUP' || order.status === 'READY_DELIVERY'
-                          ? 'Siap diambil'
-                          : 'Proses'}
+                        {order.status === 'READY_PICKUP' || order.status === 'READY_DELIVERY' ? 'siap diambil' : 'diproses'}
                       </p>
                     </div>
-                    <span className="text-sm font-bold text-slate-900 tabular-nums shrink-0">
+                    <span className="shrink-0 text-ui font-bold tabular-nums text-warning">
                       {formatRupiah(order.amountDue ?? order.totalPrice)}
                     </span>
-                  </div>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
-
             <Link
               to="/pesanan?payment=UNPAID"
-              className="mt-auto inline-flex items-center gap-1 text-xs font-semibold text-brand-600 hover:underline pt-1"
+              className="mt-3 inline-flex items-center gap-1 text-ui font-bold text-brand-700 underline-offset-4 hover:underline [&_svg]:size-4"
             >
-              <ChevronRight className="w-3.5 h-3.5" />
-              <span>Lihat semua nota belum lunas ({unpaidOrders.length})</span>
+              Semua nota belum lunas ({unpaidOrders.length})
+              <ChevronRight aria-hidden="true" />
             </Link>
           </section>
         </div>
 
-        {/* Row 4: Pelanggan Berisiko Churn (GET /api/v1/customers/churn-risk — CS042-123) */}
-        <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-4">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
-              <UserX className="w-4 h-4 text-rose-600" />
-              <span>Pelanggan Berisiko Berhenti Langganan</span>
-            </h2>
+        <section className={sectionClass} aria-labelledby="churn-title">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 id="churn-title" className="text-section font-bold text-ink">
+                Pelanggan Berisiko Berhenti Langganan
+              </h2>
+              <p className="mt-0.5 text-ui text-ink-3">
+                Pantau pelanggan yang mulai jarang kembali untuk disapa ulang
+              </p>
+            </div>
             <div className="flex items-center gap-3">
-              {(() => {
-                let dotClass = 'bg-emerald-500 ring-emerald-500/20';
-                let dotLabel = 'Model churn terhubung (Live)';
-
-                if (isScoringChurn && !churnMeta) {
-                  dotClass = 'bg-slate-400 animate-pulse ring-slate-400/20';
-                  dotLabel = 'Memeriksa koneksi model churn...';
-                } else if (churnError) {
-                  dotClass = 'bg-rose-500 ring-rose-500/20';
-                  dotLabel = 'Model churn tidak terhubung';
-                } else if (!churnMeta || churnMeta.evaluated_candidates === 0) {
-                  dotClass = 'bg-slate-300 ring-slate-300/25';
-                  dotLabel = 'Belum ada data pelanggan untuk dievaluasi';
-                } else if (
-                  churnMeta.fallback_count > 0 &&
-                  churnMeta.fallback_count < churnMeta.evaluated_candidates
-                ) {
-                  dotClass = 'bg-amber-500 ring-amber-500/20';
-                  dotLabel = 'Sebagian prediksi menggunakan fallback lokal';
-                } else if (
-                  churnMeta.is_fallback ||
-                  churnMeta.deadline_exceeded ||
-                  churnMeta.circuit_open
-                ) {
-                  dotClass = 'bg-rose-500 ring-rose-500/20';
-                  dotLabel = 'Model churn tidak terhubung (fallback lokal)';
-                }
-
-                return (
-                  <span
-                    role="status"
-                    title={dotLabel}
-                    aria-label={dotLabel}
-                    className={cn('inline-block w-2.5 h-2.5 rounded-full ring-4', dotClass)}
-                  />
-                );
-              })()}
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={isScoringChurn}
-                onClick={() => void loadChurnRisks(true)}
-              >
-                <RefreshCw className={cn('w-3.5 h-3.5', isScoringChurn && 'animate-spin')} />
-                <span>{isScoringChurn ? 'Menghitung...' : 'Hitung Ulang'}</span>
+              {churnStatus.tone === 'ready' ? (
+                <span
+                  role="status"
+                  aria-label={churnStatus.label}
+                  title={churnStatus.label}
+                  className="inline-flex size-2.5 shrink-0 rounded-full bg-success"
+                />
+              ) : (
+                <StatusDot tone={churnStatus.tone} className="text-caption">
+                  {churnStatus.label}
+                </StatusDot>
+              )}
+              <Button variant="secondary" size="sm" disabled={isScoringChurn} onClick={() => void loadChurnRisks(true)}>
+                <RefreshCw aria-hidden="true" className={cn(isScoringChurn && 'motion-safe:animate-spin')} />
+                {isScoringChurn ? 'Menghitung…' : 'Hitung ulang'}
               </Button>
             </div>
           </div>
 
-          <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs text-slate-600">
-            <p className="font-medium text-slate-700 mb-2">
-              Keterangan tingkat risiko pelanggan berhenti langganan:
-            </p>
-            <ul className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <div className="mt-4 rounded-inset bg-canvas px-4 py-3 text-caption text-ink-2">
+            <p className="mb-2 font-semibold text-ink">Keterangan tingkat risiko pelanggan berhenti langganan:</p>
+            <ul className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <li className="flex items-start gap-2">
                 <Badge variant="success" className="shrink-0">
-                  LOW
+                  Rendah
                 </Badge>
-                <span className="leading-[18px]">
-                  Masih rutin mencuci dan kecil kemungkinan berhenti.
-                </span>
+                <span>Masih rutin mencuci dan kecil kemungkinan berhenti.</span>
               </li>
               <li className="flex items-start gap-2">
                 <Badge variant="warning" className="shrink-0">
-                  MEDIUM
+                  Sedang
                 </Badge>
-                <span className="leading-[18px]">
-                  Mulai jarang datang, sebaiknya mulai disapa agar tetap ingat.
-                </span>
+                <span>Mulai jarang datang, sebaiknya mulai disapa agar tetap ingat.</span>
               </li>
               <li className="flex items-start gap-2">
                 <Badge variant="danger" className="shrink-0">
-                  HIGH
+                  Tinggi
                 </Badge>
-                <span className="leading-[18px]">
-                  Lama tidak kembali dan berisiko pindah ke laundry lain, prioritaskan untuk dihubungi.
-                </span>
+                <span>Lama tidak kembali dan berisiko pindah ke laundry lain, prioritaskan untuk dihubungi.</span>
               </li>
             </ul>
           </div>
 
-          {/* Filter tingkat risiko & lama absen */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">
-            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter tingkat risiko pelanggan">
-              {(
-                [
-                  { value: 'ALL', label: 'Semua' },
-                  { value: 'HIGH', label: 'Tinggi (HIGH)' },
-                  { value: 'MEDIUM', label: 'Sedang (MEDIUM)' },
-                  { value: 'LOW', label: 'Rendah (LOW)' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={churnRiskFilter === opt.value}
-                  onClick={() => setChurnRiskFilter(opt.value)}
-                  className={cn(
-                    'h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1',
-                    churnRiskFilter === opt.value
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Filter lama absen pelanggan">
-              {(
-                [
-                  { value: 0, label: 'Semua Pelanggan' },
-                  { value: 14, label: 'Absen 14 hari' },
-                  { value: 30, label: 'Absen 30 hari' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={churnMinRecency === opt.value}
-                  onClick={() => setChurnMinRecency(opt.value)}
-                  className={cn(
-                    'h-7 px-2.5 rounded-lg text-xs font-semibold transition-colors border cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 focus-visible:ring-offset-1',
-                    churnMinRecency === opt.value
-                      ? 'bg-brand-600 text-white border-brand-600'
-                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                  )}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
+          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+            <Segmented
+              value={churnRiskFilter}
+              onChange={setChurnRiskFilter}
+              options={[
+                { value: 'ALL', label: 'Semua' },
+                { value: 'HIGH', label: 'Tinggi' },
+                { value: 'MEDIUM', label: 'Sedang' },
+                { value: 'LOW', label: 'Rendah' },
+              ]}
+              ariaLabel="Filter tingkat risiko"
+              layoutId="rekap-churn-risk-indicator"
+              size="sm"
+            />
+            <select
+              value={churnMinRecency}
+              onChange={(e) => setChurnMinRecency(Number(e.target.value))}
+              aria-label="Filter lama absen pelanggan"
+              className="h-10 rounded-full border border-field bg-white pl-4 pr-8 text-[13px] font-semibold text-ink-2 hover:border-ink-3 focus-visible:border-brand-600"
+            >
+              <option value={0}>Semua Pelanggan</option>
+              <option value={14}>Absen ≥ 14 hari</option>
+              <option value={30}>Absen ≥ 30 hari</option>
+            </select>
           </div>
 
           {!churnError && churnMeta && (churnMeta.deadline_exceeded || churnMeta.circuit_open) && (
-            <div className="rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-2.5 flex items-start gap-2 text-xs text-amber-900">
-              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-              <span>
-                Layanan ML sedang padat atau melewati batas waktu evaluasi; sebagian profil menggunakan aturan fallback lokal backend agar ringkasan tetap responsif.
-              </span>
-            </div>
+            <p className="mt-4 flex items-start gap-2 rounded-inset bg-warning-soft px-4 py-3 text-ui text-warning">
+              <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+              Layanan model sedang lambat; sebagian profil dihitung dengan aturan lokal agar ringkasan tetap tampil.
+            </p>
           )}
 
           {isScoringChurn && churnRisks.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 py-10 px-4 flex flex-col items-center justify-center gap-2 text-center">
-              <Loader2 className="w-5 h-5 animate-spin text-brand-600" />
-              <p className="text-xs font-medium text-slate-600">
-                Memeriksa pola kunjungan pelanggan dari riwayat transaksi...
-              </p>
-            </div>
+            <SkeletonRegion label="Memeriksa pola kunjungan pelanggan dari riwayat transaksi..." className="mt-4 divide-y divide-ink/[0.06]">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="flex items-center gap-6 py-4">
+                  <Skeleton className="h-4 w-40" />
+                  <Skeleton className="h-4 flex-1" />
+                  <Skeleton className="h-9 w-24 rounded-full" />
+                </div>
+              ))}
+            </SkeletonRegion>
           ) : churnError ? (
-            <div
-              role="alert"
-              className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
-                <div className="text-xs">
-                  <p className="font-semibold text-rose-900">Gagal memuat daftar pelanggan berisiko</p>
-                  <p className="text-rose-700 mt-0.5">{churnError}</p>
+            <div role="alert" className="mt-4 flex flex-col gap-3 rounded-inset bg-danger-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-start gap-2.5 text-danger">
+                <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+                <div className="text-ui">
+                  <p className="font-bold">Gagal memuat daftar pelanggan berisiko</p>
+                  <p className="mt-0.5">{churnError}</p>
                 </div>
               </div>
-              <Button
-                variant="danger"
-                size="sm"
-                disabled={isScoringChurn}
-                onClick={() => void loadChurnRisks(true)}
-              >
-                <RefreshCw className={cn('w-3.5 h-3.5', isScoringChurn && 'animate-spin')} />
-                <span>Coba Lagi</span>
+              <Button variant="danger" size="sm" disabled={isScoringChurn} onClick={() => void loadChurnRisks(true)}>
+                Coba lagi
               </Button>
             </div>
           ) : churnRisks.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-6 flex flex-col items-center justify-center gap-2.5 text-center">
-              <div className="w-10 h-10 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-400">
-                <UserX className="w-5 h-5" />
-              </div>
-              <div className="max-w-md space-y-1">
-                <p className="text-sm font-semibold text-slate-800">
-                  {churnRiskFilter !== 'ALL' || churnMinRecency > 0
-                    ? 'Tidak ada pelanggan sesuai filter'
-                    : 'Belum ada data pantauan pelanggan'}
-                </p>
-                <p className="text-xs text-slate-500 leading-[18px]">
-                  {churnRiskFilter !== 'ALL' || churnMinRecency > 0
-                    ? 'Coba ubah atau reset filter tingkat risiko dan lama absen untuk melihat pelanggan lainnya.'
-                    : 'Daftar pelanggan akan muncul otomatis setelah ada riwayat pesanan aktif atau selesai yang tercatat.'}
-                </p>
-              </div>
+            <div className="mt-4 rounded-inset bg-canvas px-5 py-8 text-center">
+              <p className="text-ui font-bold text-ink">
+                {churnRiskFilter !== 'ALL' || churnMinRecency > 0 ? 'Tidak ada pelanggan sesuai filter' : 'Belum ada data pantauan pelanggan'}
+              </p>
+              <p className="mx-auto mt-1 max-w-[52ch] text-ui text-ink-3">
+                {churnRiskFilter !== 'ALL' || churnMinRecency > 0
+                  ? 'Coba ubah atau reset filter tingkat risiko dan lama absen untuk melihat pelanggan lainnya.'
+                  : 'Daftar pelanggan akan muncul otomatis setelah ada riwayat pesanan aktif atau selesai yang tercatat.'}
+              </p>
               {churnRiskFilter !== 'ALL' || churnMinRecency > 0 ? (
                 <Button
                   variant="secondary"
                   size="sm"
+                  className="mt-4"
                   onClick={() => {
                     setChurnRiskFilter('ALL');
                     setChurnMinRecency(0);
                   }}
                 >
-                  Reset Filter
+                  Reset filter
                 </Button>
               ) : (
-                <Link
-                  to="/kasir"
-                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-brand-700 hover:bg-brand-50 transition-colors"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                  <span>Catat Pesanan di Kasir</span>
+                <Link to="/kasir" className="mt-4 inline-flex text-ui font-bold text-brand-700 underline-offset-4 hover:underline">
+                  Catat pesanan di kasir
                 </Link>
               )}
             </div>
           ) : (
             <>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <ul className="mt-4 divide-y divide-ink/[0.06]">
                 {visibleChurnRisks.map((cust) => {
                   const waRetentionMsg =
                     `Halo Kak ${cust.customerName}, apa kabar? Kami dari ${OUTLET_NAME} ingin menyapa Kakak. ` +
                     `Jika sedang ada tumpukan cucian, kami siap bantu jemput hari ini. Balas pesan ini ya Kak!`;
                   return (
-                    <div
-                      key={cust.id}
-                      className="rounded-xl border border-slate-200 p-4 flex flex-col gap-2.5 bg-slate-50/50"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-slate-900 truncate">
-                            {cust.customerName}
-                          </p>
-                          <p className="text-xs text-slate-500 tabular-nums">
-                            {cust.frequency}x transaksi · {cust.recencyHari} hari lalu
-                          </p>
+                    <li key={cust.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          <p className="font-bold text-ink">{cust.customerName}</p>
+                          <StatusDot tone={churnTone(cust.riskLevel)} className="text-caption">
+                            Risiko {cust.riskLevel === 'HIGH' ? 'Tinggi' : cust.riskLevel === 'MEDIUM' ? 'Sedang' : 'Rendah'}
+                          </StatusDot>
+                          {cust.isFallback && <span className="text-caption text-ink-3">aturan lokal</span>}
                         </div>
-                        <div className="flex flex-col items-end gap-1 shrink-0">
-                          <Badge
-                            variant={
-                              cust.riskLevel === 'HIGH'
-                                ? 'danger'
-                                : cust.riskLevel === 'MEDIUM'
-                                ? 'warning'
-                                : 'success'
-                            }
-                          >
-                            {cust.riskLevel}
-                          </Badge>
-                          {cust.isFallback && (
-                            <span className="text-[10px] font-medium text-amber-700">
-                              Fallback lokal
-                            </span>
-                          )}
-                        </div>
+                        <p className="mt-0.5 text-caption tabular-nums text-ink-3">
+                          {cust.frequency}× transaksi · terakhir {cust.recencyHari} hari lalu · total {formatRupiah(cust.totalBelanjaRp)}
+                        </p>
+                        <p className="mt-1.5 max-w-[70ch] text-ui text-ink-2">{cust.recommendedAction}</p>
                       </div>
-
-                      <p className="text-xs text-slate-600 leading-[18px]">
-                        {cust.recommendedAction}
-                      </p>
-
-                      <div className="mt-auto pt-1 flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-700 tabular-nums">
-                          Total: {formatRupiah(cust.totalBelanjaRp)}
-                        </span>
-                        <a
-                          href={toWhatsAppLink(cust.waNumber || cust.customerPhone, waRetentionMsg)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-green-600 bg-white text-green-700 hover:bg-green-50 text-xs font-semibold transition-colors"
-                        >
-                          <Send className="w-3 h-3" />
-                          <span>Sapa via WA</span>
-                        </a>
-                      </div>
-                    </div>
+                      <a
+                        href={toWhatsAppLink(cust.waNumber || cust.customerPhone, waRetentionMsg)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start rounded-full px-3.5 text-[13px] font-semibold text-success transition-colors duration-150 ease-out hover:bg-success-soft sm:self-center [&_svg]:size-4"
+                      >
+                        <Send aria-hidden="true" />
+                        Sapa via WA
+                      </a>
+                    </li>
                   );
                 })}
-              </div>
-
-              <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <span className="text-xs text-slate-500 tabular-nums">
-                  Menampilkan {visibleChurnRisks.length} dari {churnRisks.length} profil pelanggan
-                  {churnMeta && churnMeta.total_candidates > churnRisks.length
-                    ? ` (total ${churnMeta.total_candidates} kandidat di database)`
-                    : ''}
+              </ul>
+              <div className="flex flex-col gap-2.5 border-t border-ink/[0.08] pt-4 sm:flex-row sm:items-center sm:justify-between">
+                <span className="text-ui tabular-nums text-ink-3">
+                  {visibleChurnRisks.length} dari {churnRisks.length} pelanggan
+                  {churnMeta && churnMeta.total_candidates > churnRisks.length ? ` · ${churnMeta.total_candidates} kandidat` : ''}
                 </span>
                 {churnRisks.length > 3 &&
                   (remainingChurnCount > 0 ? (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setVisibleChurnCount((c) => c + 3)}
-                    >
-                      <span>Lihat lainnya ({remainingChurnCount})</span>
-                      <ChevronDown className="w-4 h-4 text-slate-500" />
+                    <Button variant="ghost" size="sm" onClick={() => setVisibleChurnCount((c) => c + 3)}>
+                      Lihat {Math.min(3, remainingChurnCount)} lagi
+                      <ChevronDown aria-hidden="true" />
                     </Button>
                   ) : (
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => setVisibleChurnCount(3)}
-                    >
-                      <span>Tampilkan lebih sedikit</span>
-                      <ChevronUp className="w-4 h-4 text-slate-500" />
+                    <Button variant="ghost" size="sm" onClick={() => setVisibleChurnCount(3)}>
+                      Tampilkan lebih sedikit
+                      <ChevronUp aria-hidden="true" />
                     </Button>
                   ))}
               </div>
@@ -1891,121 +1631,106 @@ export function CashRecapPage(): JSX.Element {
           )}
         </section>
 
-        {/* Row 5: Rekap Kas Harian per Metode Pembayaran */}
-        <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 flex-wrap">
+        <section className="rounded-surface border border-transparent bg-white shadow-ring" aria-labelledby="daily-title">
+          <div className="flex flex-wrap items-start justify-between gap-3 px-5 pb-3 pt-5 sm:px-6">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Rekap Kas Masuk Harian per Metode Pembayaran
+              <h2 id="daily-title" className="text-section font-bold text-ink">
+                Kas masuk harian per metode
               </h2>
-              <p className="text-xs text-slate-500">
-                Hanya mencakup kas masuk tercatat (paid_at · order dibatalkan dikecualikan)
-              </p>
-            </div>
-
-            <div className="no-print flex items-center gap-2">
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={isPreparingPrint}
-                onClick={() => void handleDownloadReport()}
-              >
-                <Printer className="w-3.5 h-3.5 text-slate-600" />
-                <span>Cetak A4</span>
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={isPreparingPrint}
-                onClick={() => void handleDownloadReport()}
-              >
-                <Download className="w-3.5 h-3.5 text-slate-600" />
-                <span>Unduh PDF</span>
-              </Button>
+              <p className="mt-0.5 text-ui text-ink-3">Pembayaran tercatat; order dibatalkan tidak dihitung</p>
             </div>
           </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-sm">
+          <div className="overflow-x-auto overscroll-x-contain">
+            <table className="w-full min-w-[640px] border-collapse text-left text-ui tabular-nums">
               <thead>
-                <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500">
-                  <th className="py-3 px-5">Tanggal</th>
-                  <th className="py-3 px-4 text-right">Transaksi Kas</th>
-                  <th className="py-3 px-4 text-right">Tunai</th>
-                  <th className="py-3 px-4 text-right">QRIS</th>
-                  <th className="py-3 px-4 text-right">Transfer BCA</th>
-                  <th className="py-3 px-5 text-right">Total Kas Masuk</th>
+                <tr className="text-caption font-semibold text-ink-3">
+                  <th scope="col" className="px-5 pb-3 pt-2 font-semibold sm:px-6">
+                    Tanggal
+                  </th>
+                  <th scope="col" className="px-3 pb-3 pt-2 text-right font-semibold">
+                    Transaksi
+                  </th>
+                  <th scope="col" className="px-3 pb-3 pt-2 text-right font-semibold">
+                    Tunai
+                  </th>
+                  <th scope="col" className="px-3 pb-3 pt-2 text-right font-semibold">
+                    QRIS
+                  </th>
+                  <th scope="col" className="px-3 pb-3 pt-2 text-right font-semibold">
+                    Transfer BCA
+                  </th>
+                  <th scope="col" className="px-5 pb-3 pt-2 text-right font-semibold sm:px-6">
+                    Total
+                  </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 tabular-nums">
+              <tbody>
                 {paginatedDailyRows.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
-                      {cashReport?.empty_message ||
-                        `Nihil transaksi: tidak ada kas masuk pada periode ${data.periodLabel}.`}
+                  <tr className="border-t border-ink/[0.06]">
+                    <td colSpan={6} className="px-6 py-8 text-center text-ink-3">
+                      {cashReport?.empty_message || `Belum ada kas masuk pada periode ${data.periodLabel}.`}
                     </td>
                   </tr>
                 ) : (
                   paginatedDailyRows.map((row) => (
-                    <tr key={row.dateLabel} className="hover:bg-slate-50/70">
-                      <td className="py-3 px-5 font-semibold text-slate-900">{row.dateLabel}</td>
-                      <td className="py-3 px-4 text-right text-slate-700">{row.ordersCount}</td>
-                      <td className="py-3 px-4 text-right text-slate-700">
-                        {formatRupiah(row.cash)}
-                      </td>
-                      <td className="py-3 px-4 text-right text-slate-700">
-                        {formatRupiah(row.qris)}
-                      </td>
-                      <td className="py-3 px-4 text-right text-slate-700">
-                        {formatRupiah(row.bcaTransfer)}
-                      </td>
-                      <td className="py-3 px-5 text-right font-bold text-slate-900">
-                        {formatRupiah(row.total)}
-                      </td>
+                    <tr key={row.dateLabel} className="border-t border-ink/[0.06]">
+                      <th scope="row" className="px-5 py-3 font-semibold text-ink sm:px-6">
+                        {row.dateLabel}
+                      </th>
+                      <td className="px-3 py-3 text-right text-ink-2">{row.ordersCount}</td>
+                      <td className="px-3 py-3 text-right text-ink-2">{formatRupiah(row.cash)}</td>
+                      <td className="px-3 py-3 text-right text-ink-2">{formatRupiah(row.qris)}</td>
+                      <td className="px-3 py-3 text-right text-ink-2">{formatRupiah(row.bcaTransfer)}</td>
+                      <td className="px-5 py-3 text-right font-bold text-ink sm:px-6">{formatRupiah(row.total)}</td>
                     </tr>
                   ))
                 )}
-
-                <tr className="bg-slate-50 font-bold text-slate-900 border-t border-slate-200">
-                  <td className="py-3.5 px-5">Total Periode ({data.periodLabel})</td>
-                  <td className="py-3.5 px-4 text-right">{filteredTotals.tx}</td>
-                  <td className="py-3.5 px-4 text-right">{formatRupiah(filteredTotals.cashSum)}</td>
-                  <td className="py-3.5 px-4 text-right">{formatRupiah(filteredTotals.qrisSum)}</td>
-                  <td className="py-3.5 px-4 text-right">{formatRupiah(filteredTotals.bcaSum)}</td>
-                  <td className="py-3.5 px-5 text-right">{formatRupiah(filteredTotals.total)}</td>
-                </tr>
               </tbody>
+              <tfoot>
+                <tr className="border-t border-ink/[0.12] bg-canvas font-bold text-ink">
+                  <th scope="row" className="px-5 py-3.5 text-left sm:px-6">
+                    Total {data.periodLabel}
+                  </th>
+                  <td className="px-3 py-3.5 text-right">{filteredTotals.tx}</td>
+                  <td className="px-3 py-3.5 text-right">{formatRupiah(filteredTotals.cashSum)}</td>
+                  <td className="px-3 py-3.5 text-right">{formatRupiah(filteredTotals.qrisSum)}</td>
+                  <td className="px-3 py-3.5 text-right">{formatRupiah(filteredTotals.bcaSum)}</td>
+                  <td className="px-5 py-3.5 text-right sm:px-6">{formatRupiah(filteredTotals.total)}</td>
+                </tr>
+              </tfoot>
             </table>
           </div>
-
-          <div className="no-print px-5 py-3.5 border-t border-slate-200 flex items-center justify-between gap-2 text-xs text-slate-500">
+          <div className="flex items-center justify-between gap-2 border-t border-ink/[0.08] px-5 py-3 text-ui text-ink-3 sm:px-6">
             <span className="tabular-nums">
-              Menampilkan {paginatedDailyRows.length} dari {data.dailyRows.length} hari (Halaman{' '}
-              {safeTablePage} dari {totalDailyPages})
+              {paginatedDailyRows.length} dari {data.dailyRows.length} hari
             </span>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
+                aria-label="Halaman sebelumnya"
                 disabled={safeTablePage <= 1}
                 onClick={() => setTablePage((p) => Math.max(1, p - 1))}
-                className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                className="flex size-10 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 ease-out hover:bg-canvas disabled:opacity-35 [&_svg]:size-[18px]"
               >
-                <ChevronLeft className="w-4 h-4" />
+                <ChevronLeft />
               </button>
+              <span className="px-1 font-semibold tabular-nums text-ink-2">
+                {safeTablePage} / {totalDailyPages}
+              </span>
               <button
                 type="button"
+                aria-label="Halaman berikutnya"
                 disabled={safeTablePage >= totalDailyPages}
                 onClick={() => setTablePage((p) => Math.min(totalDailyPages, p + 1))}
-                className="w-8 h-8 rounded-lg border border-slate-300 flex items-center justify-center text-slate-600 hover:bg-slate-50 disabled:opacity-40"
+                className="flex size-10 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 ease-out hover:bg-canvas disabled:opacity-35 [&_svg]:size-[18px]"
               >
-                <ChevronRight className="w-4 h-4" />
+                <ChevronRight />
               </button>
             </div>
           </div>
         </section>
       </div>
 
-      {/* Template Print / PDF A4 Terintegrasi /api/v1/reports/cash (CS042-85) */}
       <CashReportPrintTemplate report={effectivePrintReport} source={reportSource} />
     </AppShell>
   );

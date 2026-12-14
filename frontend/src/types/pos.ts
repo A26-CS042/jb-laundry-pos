@@ -107,6 +107,7 @@ export type EstimateSource = 'SLA' | 'MODEL' | null;
 export interface CreatedOrderData {
   id: string;
   order_code: string;
+  tracking_code?: string | null;
   customer_name: string;
   customer_phone: string;
   pickup_address?: string | null;
@@ -187,6 +188,7 @@ export interface CreatedTransactionData {
   order: {
     id: string;
     order_code: string;
+    tracking_code?: string | null;
     total_price: number;
     amount_paid: number;
     amount_due: number;
@@ -197,6 +199,7 @@ export interface CreatedTransactionData {
 export interface SubmittedReceipt {
   orderId: string;
   orderCode: string;
+  trackingCode?: string | null;
   customerName: string;
   customerPhone: string;
   serviceTab: ServiceTab;
@@ -260,6 +263,7 @@ export type UiOrderStatus =
 export interface OrderRecord {
   id: string;
   orderCode: string;
+  trackingCode?: string | null;
   customerName: string;
   customerPhone: string;
   pickupAddress?: string | null;
@@ -720,6 +724,7 @@ export type ChatRichBlock =
       variant: 'in_progress' | 'ready' | 'not_found' | 'cancelled';
       orderId?: string;
       orderCode?: string;
+      trackingCode?: string;
       statusLabel?: string;
       serviceText?: string;
       timeLabelKey?: 'Estimasi' | 'Selesai' | 'Masuk';

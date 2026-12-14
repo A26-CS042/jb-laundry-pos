@@ -3,7 +3,7 @@ import { Check, Scale, Shirt, Sparkles } from 'lucide-react';
 import { Input } from '../ui/input';
 import { cn } from '../../lib/utils';
 import { KiloanWashMode, ServiceTab, SpeedPackage, TariffCatalog } from '../../types/pos';
-import { formatCompactRate, formatRupiah } from '../../utils/format';
+import { formatCompactRate, formatRupiah, getRoundedWeightPreview } from '../../utils/format';
 import { getTariffMapForMode } from '../../utils/pricing';
 
 export interface ServiceSelectionCardProps {
@@ -64,6 +64,7 @@ export function ServiceSelectionCard({
   onHasTreatmentChange,
 }: ServiceSelectionCardProps): JSX.Element {
   const activeTariffMap = getTariffMapForMode(catalog, washMode);
+  const roundedWeightPreview = !weightError ? getRoundedWeightPreview(weightInput) : null;
 
   return (
     <section
@@ -260,10 +261,20 @@ export function ServiceSelectionCard({
                 value={weightInput}
                 onChange={(e) => onWeightInputChange(e.target.value)}
                 onBlur={onWeightBlur}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    onWeightBlur?.();
+                  }
+                }}
                 placeholder="0,0"
                 trailingAddon="kg"
                 className="tabular-nums"
-                helperText="Wajib diisi, lebih dari 0 kg hingga maksimal 50 kg."
+                helperText={
+                  roundedWeightPreview
+                    ? `Dibulatkan otomatis menjadi ${roundedWeightPreview} kg.`
+                    : 'Maksimal 50 kg, hingga 2 angka di belakang koma (contoh: 3,25 → 3,2; 3,26 → 3,3).'
+                }
                 error={weightError}
               />
             </div>

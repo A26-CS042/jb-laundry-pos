@@ -24,7 +24,7 @@ import { Segmented } from '../components/ui/segmented';
 import { StatusDot } from '../components/ui/status';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
-import { AdditionalService, PickupAlertTag, PickupQueueItem, SelectedSatuanItem, SpeedPackage, TariffCatalog } from '../types/pos';
+import { AdditionalService, KiloanWashMode, PickupAlertTag, PickupQueueItem, SelectedSatuanItem, SpeedPackage, TariffCatalog } from '../types/pos';
 import {
   formatCompletionEstimate,
   formatIndonesianDateInfo,
@@ -39,7 +39,14 @@ import {
   validateLaundryWeight,
 } from '../utils/format';
 import { formatChecklistSummary } from '../utils/pickupAi';
-import { calculatePosPrice, DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from '../utils/pricing';
+import {
+  calculatePosPrice,
+  DEFAULT_TARIFF_CATALOG,
+  getActiveSpeedPackages,
+  isWashModeAvailable,
+  resolveSafeSpeedPackage,
+  SATUAN_CATALOG,
+} from '../utils/pricing';
 import { createOrder, fetchTariffCatalog } from '../services/posApi';
 
 type AdditionalOption = 'TIDAK_ADA' | 'SETRIKA' | 'TREATMENT';
@@ -138,7 +145,7 @@ export function AntreanPickUpPage(): JSX.Element {
     const hasStain = selectedItem.aiTags.some((t) =>
       /noda/i.test(t.label)
     );
-    setAdditionalOption(hasStain ? 'TREATMENT' : 'TIDAK_ADA');
+    setAdditionalOption(hasStain && tariffCatalog.treatmentActive ? 'TREATMENT' : 'TIDAK_ADA');
   }, [selectedItem?.id]);
 
   const handleTogglePickupStatus = (item: PickupQueueItem): void => {
@@ -225,8 +232,40 @@ export function AntreanPickUpPage(): JSX.Element {
     [satuanDraft]
   );
 
-  const washMode = additionalOption === 'SETRIKA' ? 'IRON_ONLY' : 'COMPLETE';
-  const hasTreatment = additionalOption === 'TREATMENT';
+  const isIronOnlyAvailable = isWashModeAvailable(tariffCatalog, 'IRON_ONLY');
+  const isTreatmentActive = tariffCatalog.treatmentActive;
+  const washMode: KiloanWashMode =
+    additionalOption === 'SETRIKA' && isIronOnlyAvailable ? 'IRON_ONLY' : 'COMPLETE';
+  const hasTreatment = additionalOption === 'TREATMENT' && isTreatmentActive;
+
+  useEffect(() => {
+    if (additionalOption === 'SETRIKA' && !isIronOnlyAvailable) {
+      setAdditionalOption('TIDAK_ADA');
+    } else if (additionalOption === 'TREATMENT' && !isTreatmentActive) {
+      setAdditionalOption('TIDAK_ADA');
+    }
+    const effectiveWashMode: KiloanWashMode =
+      additionalOption === 'SETRIKA' && isIronOnlyAvailable ? 'IRON_ONLY' : 'COMPLETE';
+    const safePkg = resolveSafeSpeedPackage(tariffCatalog, effectiveWashMode, speedPackage);
+    if (safePkg !== speedPackage) {
+      setSpeedPackage(safePkg);
+    }
+  }, [tariffCatalog, additionalOption, speedPackage, isIronOnlyAvailable, isTreatmentActive]);
+
+  const availablePackageOptions = useMemo(() => {
+    const activePkgs = new Set(getActiveSpeedPackages(tariffCatalog, washMode));
+    return PACKAGE_OPTIONS.filter((opt) => activePkgs.has(opt.value));
+  }, [tariffCatalog, washMode]);
+
+  const availableAddonOptions = useMemo(
+    () =>
+      ADDON_OPTIONS.filter((opt) => {
+        if (opt.value === 'SETRIKA') return isIronOnlyAvailable;
+        if (opt.value === 'TREATMENT') return isTreatmentActive;
+        return true;
+      }),
+    [isIronOnlyAvailable, isTreatmentActive]
+  );
 
   const pricing = useMemo(
     () =>
@@ -301,17 +340,24 @@ export function AntreanPickUpPage(): JSX.Element {
         ? 'BIASA'
         : 'SATUAN';
 
-    const laundryType = washMode === 'IRON_ONLY' ? 'KHUSUS' : speedPackage;
+    const safePkg =
+      clothingType === 'SATUAN'
+        ? resolveSafeSpeedPackage(tariffCatalog, 'COMPLETE', speedPackage)
+        : resolveSafeSpeedPackage(tariffCatalog, washMode, speedPackage);
+
+    const laundryType = clothingType !== 'SATUAN' && washMode === 'IRON_ONLY' ? 'KHUSUS' : safePkg;
     let additionalService: AdditionalService = 'TIDAK_ADA';
-    if (washMode === 'IRON_ONLY') {
-      additionalService =
-        speedPackage === 'EXPRESS'
-          ? 'SETRIKA_EXPRESS'
-          : speedPackage === 'KILAT'
-          ? 'SETRIKA_KILAT'
-          : 'SETRIKA';
-    } else if (hasTreatment) {
-      additionalService = 'TREATMENT';
+    if (clothingType !== 'SATUAN') {
+      if (washMode === 'IRON_ONLY') {
+        additionalService =
+          safePkg === 'EXPRESS'
+            ? 'SETRIKA_EXPRESS'
+            : safePkg === 'KILAT'
+            ? 'SETRIKA_KILAT'
+            : 'SETRIKA';
+      } else if (hasTreatment) {
+        additionalService = 'TREATMENT';
+      }
     }
 
     const satuanNote =
@@ -513,7 +559,7 @@ export function AntreanPickUpPage(): JSX.Element {
         <Segmented
           value={speedPackage}
           onChange={setSpeedPackage}
-          options={PACKAGE_OPTIONS}
+          options={availablePackageOptions}
           ariaLabel="Paket waktu"
           layoutId="antrean-package-indicator"
           className="w-full"
@@ -525,7 +571,7 @@ export function AntreanPickUpPage(): JSX.Element {
         <Segmented
           value={additionalOption}
           onChange={setAdditionalOption}
-          options={ADDON_OPTIONS}
+          options={availableAddonOptions}
           ariaLabel="Layanan tambahan"
           layoutId="antrean-addon-indicator"
           size="sm"

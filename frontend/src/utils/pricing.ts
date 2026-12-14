@@ -28,6 +28,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '3 hari',
       durationHours: 72,
       pricePerKg: 6000,
+      isActive: true,
     },
     EXPRESS: {
       code: 'EXPRESS',
@@ -35,6 +36,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '24 jam',
       durationHours: 24,
       pricePerKg: 10000,
+      isActive: true,
     },
     KILAT: {
       code: 'KILAT',
@@ -42,6 +44,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '12 jam',
       durationHours: 12,
       pricePerKg: 12000,
+      isActive: true,
     },
   },
   ironOnly: {
@@ -51,6 +54,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '3 hari',
       durationHours: 72,
       pricePerKg: 6000,
+      isActive: true,
     },
     EXPRESS: {
       code: 'EXPRESS',
@@ -58,6 +62,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '24 jam',
       durationHours: 24,
       pricePerKg: 8000,
+      isActive: true,
     },
     KILAT: {
       code: 'KILAT',
@@ -65,6 +70,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '12 jam',
       durationHours: 12,
       pricePerKg: 10000,
+      isActive: true,
     },
   },
   complete: {
@@ -74,6 +80,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '3 hari',
       durationHours: 72,
       pricePerKg: 7000,
+      isActive: true,
     },
     EXPRESS: {
       code: 'EXPRESS',
@@ -81,6 +88,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '24 jam',
       durationHours: 24,
       pricePerKg: 10000,
+      isActive: true,
     },
     KILAT: {
       code: 'KILAT',
@@ -88,9 +96,11 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '12 jam',
       durationHours: 12,
       pricePerKg: 12000,
+      isActive: true,
     },
   },
   treatmentFee: 10000,
+  treatmentActive: true,
   rounding: {
     mode: 'NEAREST',
     unit: 1000,
@@ -137,6 +147,41 @@ export function getTariffMapForMode(
   if (washMode === 'WASH_ONLY') return catalog.washOnly;
   if (washMode === 'IRON_ONLY') return catalog.ironOnly;
   return catalog.complete;
+}
+
+const SPEED_PACKAGE_LIST: readonly SpeedPackage[] = ['REGULER', 'EXPRESS', 'KILAT'];
+
+/**
+ * Mengembalikan daftar paket waktu yang masih aktif untuk mode cuci tertentu.
+ * Untuk mode COMPLETE / WASH_ONLY dijamin menyisakan minimal REGULER sebagai pengaman.
+ */
+export function getActiveSpeedPackages(
+  catalog: TariffCatalog,
+  washMode: KiloanWashMode
+): SpeedPackage[] {
+  const modeMap = getTariffMapForMode(catalog, washMode);
+  const active = SPEED_PACKAGE_LIST.filter((pkg) => modeMap[pkg].isActive);
+  if (active.length === 0 && washMode !== 'IRON_ONLY') {
+    return ['REGULER'];
+  }
+  return active;
+}
+
+export function isWashModeAvailable(catalog: TariffCatalog, washMode: KiloanWashMode): boolean {
+  return getActiveSpeedPackages(catalog, washMode).length > 0;
+}
+
+export function resolveSafeSpeedPackage(
+  catalog: TariffCatalog,
+  washMode: KiloanWashMode,
+  current: SpeedPackage
+): SpeedPackage {
+  const modeMap = getTariffMapForMode(catalog, washMode);
+  if (modeMap[current]?.isActive) {
+    return current;
+  }
+  const active = getActiveSpeedPackages(catalog, washMode);
+  return active[0] ?? 'REGULER';
 }
 
 export function getWashModeLabel(washMode: KiloanWashMode): string {
@@ -230,7 +275,9 @@ export function calculatePosPrice({
       : 0;
 
   const additionalFee =
-    serviceTab === 'KILOAN' && washMode !== 'IRON_ONLY' && hasTreatment ? catalog.treatmentFee : 0;
+    serviceTab === 'KILOAN' && washMode !== 'IRON_ONLY' && hasTreatment && catalog.treatmentActive
+      ? catalog.treatmentFee
+      : 0;
 
   const presetSatuanSubtotal = selectedSatuan.reduce((sum, entry) => sum + entry.subtotal, 0);
   const manualSatuan = Number.isFinite(customSatuanPrice) && customSatuanPrice > 0 ? Math.round(customSatuanPrice) : 0;

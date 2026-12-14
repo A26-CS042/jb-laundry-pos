@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { List, LogOut, LucideIcon, MessageSquare, Package, ReceiptText, TrendingUp } from 'lucide-react';
+import { List, LogOut, LucideIcon, MessageSquare, Package, ReceiptText, SlidersHorizontal, TrendingUp } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useApp } from '../../context/AppContext';
 import { Wordmark } from '../brand/Wordmark';
@@ -22,6 +22,7 @@ interface NavItem {
   group: 'Operasional' | 'Laporan';
   count?: number;
   alert?: number;
+  mobileNav?: boolean;
 }
 
 const INDICATOR_SPRING = { type: 'spring', duration: 0.4, bounce: 0 } as const;
@@ -57,9 +58,17 @@ function useNavItems(): NavItem[] {
       count: ordersTotalCount || orders.length,
     },
   ];
-  // Rekap Kas khusus Pemilik; Kasir tidak melihat menu ini sama sekali.
+  // Rekap Kas & Tarif khusus Pemilik; Kasir tidak melihat menu ini sama sekali.
   if (user.role === 'OWNER') {
     items.push({ to: '/rekap-kas', label: 'Rekap Kas', shortLabel: 'Rekap', icon: TrendingUp, group: 'Laporan' });
+    items.push({
+      to: '/pengaturan-tarif',
+      label: 'Tarif & Pengaturan',
+      shortLabel: 'Tarif',
+      icon: SlidersHorizontal,
+      group: 'Laporan',
+      mobileNav: false,
+    });
   }
   return items;
 }
@@ -108,6 +117,7 @@ function SidebarLink({ item }: { item: NavItem }): JSX.Element {
 }
 
 function AccountMenu({ onLogout }: { onLogout: () => void }): JSX.Element {
+  const navigate = useNavigate();
   const { user } = useApp();
   const [open, setOpen] = useState<boolean>(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -161,6 +171,20 @@ function AccountMenu({ onLogout }: { onLogout: () => void }): JSX.Element {
                 {user.role === 'OWNER' ? 'Pemilik' : `Kasir · ${user.shiftLabel}`}
               </p>
             </div>
+            {user.role === 'OWNER' && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  navigate('/pengaturan-tarif');
+                }}
+                className="flex h-11 w-full items-center gap-2.5 rounded-inset px-3 text-ui font-semibold text-ink transition-colors duration-150 ease-out hover:bg-canvas [&_svg]:size-[18px]"
+              >
+                <SlidersHorizontal className="text-ink-3" />
+                Tarif &amp; Pengaturan
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -181,12 +205,13 @@ export function AppShell({ pageTitle, pageSubtitle, headerRight, mobileHeaderRig
   const navigate = useNavigate();
   const { user, logout, pushToast } = useApp();
   const navItems = useNavItems();
+  const mobileNavItems = navItems.filter((item) => item.mobileNav !== false);
   const groups = ['Operasional', 'Laporan'] as const;
 
   const handleLogout = async (): Promise<void> => {
     await logout();
-    pushToast('info', 'Sesi berakhir', 'Anda keluar ke Portal Kasir & Pemilik.');
-    navigate('/portal');
+    pushToast('info', 'Sesi berakhir', 'Anda telah keluar dari akun.');
+    navigate('/login');
   };
 
   return (
@@ -257,8 +282,8 @@ export function AppShell({ pageTitle, pageSubtitle, headerRight, mobileHeaderRig
         aria-label="Navigasi bawah"
         className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-ink/[0.07] bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
       >
-        <ul className={cn('grid h-16', navItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4')}>
-          {navItems.map((item) => {
+        <ul className={cn('grid h-16', mobileNavItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4')}>
+          {mobileNavItems.map((item) => {
             const Icon = item.icon;
             return (
               <li key={item.to} className="flex">

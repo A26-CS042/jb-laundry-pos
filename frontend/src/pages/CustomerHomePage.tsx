@@ -227,36 +227,66 @@ function TariffTable({ catalog }: { catalog: TariffCatalog | null }): JSX.Elemen
     );
   }
 
+  const visiblePackages = PACKAGES.filter(
+    (pkg) =>
+      catalog.complete[pkg].isActive ||
+      catalog.washOnly[pkg].isActive ||
+      catalog.ironOnly[pkg].isActive
+  );
+
+  const getPackageMeta = (pkg: SpeedPackage) => {
+    const firstActive = [catalog.complete[pkg], catalog.washOnly[pkg], catalog.ironOnly[pkg]].find(
+      (entry) => entry.isActive
+    );
+    return {
+      label: firstActive?.label ?? catalog.complete[pkg].label,
+      durationLabel: firstActive?.durationLabel ?? catalog.complete[pkg].durationLabel,
+    };
+  };
+
   return (
     <>
       <ul className="divide-y divide-ink/[0.08] sm:hidden">
-        {PACKAGES.map((pkg) => (
-          <li key={pkg} className="px-5 py-4">
-            <p className="text-body font-bold text-ink">
-              {catalog.complete[pkg].label}
-              <span className="ml-2 font-medium text-ink-3">{catalog.complete[pkg].durationLabel}</span>
-            </p>
-            <dl className="mt-2 grid grid-cols-3 gap-2 text-caption tabular-nums">
-              {[
-                ['Cuci + setrika', catalog.complete[pkg].pricePerKg],
-                ['Cuci saja', catalog.washOnly[pkg].pricePerKg],
-                ['Setrika saja', catalog.ironOnly[pkg].pricePerKg],
-              ].map(([label, price]) => (
-                <div key={label}>
-                  <dt className="text-ink-3">{label}</dt>
-                  <dd className="mt-0.5 text-ui font-bold text-ink">{formatRupiah(Number(price))}</dd>
-                </div>
-              ))}
-            </dl>
+        {visiblePackages.map((pkg) => {
+          const meta = getPackageMeta(pkg);
+          const entries = [
+            { label: 'Cuci + setrika', tariff: catalog.complete[pkg] },
+            { label: 'Cuci saja', tariff: catalog.washOnly[pkg] },
+            { label: 'Setrika saja', tariff: catalog.ironOnly[pkg] },
+          ] as const;
+          return (
+            <li key={pkg} className="px-5 py-4">
+              <p className="text-body font-bold text-ink">
+                {meta.label}
+                <span className="ml-2 font-medium text-ink-3">{meta.durationLabel}</span>
+              </p>
+              <dl className="mt-2 grid grid-cols-3 gap-2 text-caption tabular-nums">
+                {entries.map(({ label, tariff }) => (
+                  <div key={label}>
+                    <dt className="text-ink-3">{label}</dt>
+                    <dd
+                      className={cn(
+                        'mt-0.5 text-ui font-bold',
+                        tariff.isActive ? 'text-ink' : 'text-ink-3'
+                      )}
+                    >
+                      {tariff.isActive ? formatRupiah(tariff.pricePerKg) : '—'}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </li>
+          );
+        })}
+        {catalog.treatmentActive && (
+          <li className="flex items-center justify-between gap-4 px-5 py-4">
+            <span className="text-body font-semibold text-ink">Treatment noda</span>
+            <span className="text-ui font-bold tabular-nums text-ink">
+              +{formatRupiah(catalog.treatmentFee)}
+              <span className="font-medium text-ink-3">/nota</span>
+            </span>
           </li>
-        ))}
-        <li className="flex items-center justify-between gap-4 px-5 py-4">
-          <span className="text-body font-semibold text-ink">Treatment noda</span>
-          <span className="text-ui font-bold tabular-nums text-ink">
-            +{formatRupiah(catalog.treatmentFee)}
-            <span className="font-medium text-ink-3">/nota</span>
-          </span>
-        </li>
+        )}
       </ul>
       <table className="hidden w-full border-collapse text-left sm:table">
         <caption className="sr-only">Tarif kiloan per paket waktu</caption>
@@ -277,35 +307,58 @@ function TariffTable({ catalog }: { catalog: TariffCatalog | null }): JSX.Elemen
           </tr>
         </thead>
         <tbody className="text-body tabular-nums">
-          {PACKAGES.map((pkg) => (
-            <tr key={pkg} className="border-t border-ink/[0.08]">
+          {visiblePackages.map((pkg) => {
+            const meta = getPackageMeta(pkg);
+            return (
+              <tr key={pkg} className="border-t border-ink/[0.08]">
+                <th scope="row" className="px-5 py-3.5 font-semibold text-ink sm:px-6">
+                  {meta.label}
+                  <span className="ml-2 font-medium text-ink-3">{meta.durationLabel}</span>
+                </th>
+                <td className="px-3 py-3.5 text-right font-bold text-ink">
+                  {catalog.complete[pkg].isActive ? (
+                    <>
+                      {formatRupiah(catalog.complete[pkg].pricePerKg)}
+                      <span className="font-medium text-ink-3">/kg</span>
+                    </>
+                  ) : (
+                    <span className="font-medium text-ink-3">—</span>
+                  )}
+                </td>
+                <td className="px-3 py-3.5 text-right font-semibold text-ink-2">
+                  {catalog.washOnly[pkg].isActive ? (
+                    <>
+                      {formatRupiah(catalog.washOnly[pkg].pricePerKg)}
+                      <span className="font-medium text-ink-3">/kg</span>
+                    </>
+                  ) : (
+                    <span className="font-medium text-ink-3">—</span>
+                  )}
+                </td>
+                <td className="px-5 py-3.5 text-right font-semibold text-ink-2 sm:px-6">
+                  {catalog.ironOnly[pkg].isActive ? (
+                    <>
+                      {formatRupiah(catalog.ironOnly[pkg].pricePerKg)}
+                      <span className="font-medium text-ink-3">/kg</span>
+                    </>
+                  ) : (
+                    <span className="font-medium text-ink-3">—</span>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+          {catalog.treatmentActive && (
+            <tr className="border-t border-ink/[0.08]">
               <th scope="row" className="px-5 py-3.5 font-semibold text-ink sm:px-6">
-                {catalog.complete[pkg].label}
-                <span className="ml-2 font-medium text-ink-3">{catalog.complete[pkg].durationLabel}</span>
+                Treatment noda / bahan khusus
               </th>
-              <td className="px-3 py-3.5 text-right font-bold text-ink">
-                {formatRupiah(catalog.complete[pkg].pricePerKg)}
-                <span className="font-medium text-ink-3">/kg</span>
-              </td>
-              <td className="px-3 py-3.5 text-right font-semibold text-ink-2">
-                {formatRupiah(catalog.washOnly[pkg].pricePerKg)}
-                <span className="font-medium text-ink-3">/kg</span>
-              </td>
-              <td className="px-5 py-3.5 text-right font-semibold text-ink-2 sm:px-6">
-                {formatRupiah(catalog.ironOnly[pkg].pricePerKg)}
-                <span className="font-medium text-ink-3">/kg</span>
+              <td colSpan={3} className="px-5 py-3.5 text-right font-bold text-ink sm:px-6">
+                +{formatRupiah(catalog.treatmentFee)}
+                <span className="font-medium text-ink-3">/nota</span>
               </td>
             </tr>
-          ))}
-          <tr className="border-t border-ink/[0.08]">
-            <th scope="row" className="px-5 py-3.5 font-semibold text-ink sm:px-6">
-              Treatment noda / bahan khusus
-            </th>
-            <td colSpan={3} className="px-5 py-3.5 text-right font-bold text-ink sm:px-6">
-              +{formatRupiah(catalog.treatmentFee)}
-              <span className="font-medium text-ink-3">/nota</span>
-            </td>
-          </tr>
+          )}
         </tbody>
       </table>
     </>
@@ -827,7 +880,7 @@ export function CustomerHomePage(): JSX.Element {
             <MapPin aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <span>{OUTLET_ADDRESS}</span>
           </div>
-          <Link to="/portal" className="font-semibold text-ink-2 underline-offset-4 hover:text-ink hover:underline">
+          <Link to="/login" className="font-semibold text-ink-2 underline-offset-4 hover:text-ink hover:underline">
             Masuk sebagai kasir atau pemilik
           </Link>
         </div>

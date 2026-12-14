@@ -4,7 +4,11 @@ import { Input } from '../ui/input';
 import { cn } from '../../lib/utils';
 import { KiloanWashMode, ServiceTab, SpeedPackage, TariffCatalog } from '../../types/pos';
 import { formatCompactRate, formatRupiah, getRoundedWeightPreview } from '../../utils/format';
-import { getTariffMapForMode } from '../../utils/pricing';
+import {
+  getActiveSpeedPackages,
+  getTariffMapForMode,
+  isWashModeAvailable,
+} from '../../utils/pricing';
 
 export interface ServiceSelectionCardProps {
   serviceTab: ServiceTab;
@@ -22,8 +26,6 @@ export interface ServiceSelectionCardProps {
   onWeightBlur?: () => void;
   onHasTreatmentChange: (checked: boolean) => void;
 }
-
-const SPEED_ORDER: SpeedPackage[] = ['REGULER', 'EXPRESS', 'KILAT'];
 
 const WASH_OPTIONS: Array<{
   value: KiloanWashMode;
@@ -65,6 +67,17 @@ export function ServiceSelectionCard({
 }: ServiceSelectionCardProps): JSX.Element {
   const activeTariffMap = getTariffMapForMode(catalog, washMode);
   const roundedWeightPreview = !weightError ? getRoundedWeightPreview(weightInput) : null;
+  const availableWashOptions = WASH_OPTIONS.filter((opt) => isWashModeAvailable(catalog, opt.value));
+  const availablePackages = getActiveSpeedPackages(
+    catalog,
+    serviceTab === 'KILOAN' ? washMode : 'COMPLETE'
+  );
+  const packageGridClass =
+    availablePackages.length === 1
+      ? 'grid-cols-1'
+      : availablePackages.length === 2
+      ? 'grid-cols-2'
+      : 'grid-cols-3';
 
   return (
     <section
@@ -133,9 +146,13 @@ export function ServiceSelectionCard({
             aria-label="Jenis cucian"
             className="flex flex-col gap-2.5"
           >
-            {WASH_OPTIONS.map((opt) => {
+            {availableWashOptions.map((opt) => {
               const isSelected = washMode === opt.value;
               const modeTariff = getTariffMapForMode(catalog, opt.value);
+              const modeActivePkgs = getActiveSpeedPackages(catalog, opt.value);
+              const minActivePrice = Math.min(
+                ...modeActivePkgs.map((pkg) => modeTariff[pkg].pricePerKg)
+              );
               return (
                 <button
                   key={opt.value}
@@ -175,7 +192,7 @@ export function ServiceSelectionCard({
                       isSelected ? 'text-brand-600' : 'text-slate-500'
                     )}
                   >
-                    Mulai {formatRupiah(modeTariff.REGULER.pricePerKg)}/kg
+                    Mulai {formatRupiah(minActivePrice)}/kg
                   </span>
                 </button>
               );
@@ -192,9 +209,9 @@ export function ServiceSelectionCard({
         <div
           role="radiogroup"
           aria-label="Paket waktu pengerjaan"
-          className="grid grid-cols-3 gap-2.5 sm:gap-3"
+          className={cn('grid gap-2.5 sm:gap-3', packageGridClass)}
         >
-          {SPEED_ORDER.map((pkgCode) => {
+          {availablePackages.map((pkgCode) => {
             const tariff = activeTariffMap[pkgCode];
             const isSelected = speedPackage === pkgCode;
             return (
@@ -286,7 +303,7 @@ export function ServiceSelectionCard({
             </div>
           </div>
 
-          {washMode !== 'IRON_ONLY' && (
+          {washMode !== 'IRON_ONLY' && catalog.treatmentActive && (
             <label
               htmlFor="additional-treatment"
               className={cn(

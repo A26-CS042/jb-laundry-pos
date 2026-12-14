@@ -26,11 +26,13 @@ export interface RoundingRule {
 }
 
 export interface PackageTariff {
+  id?: string;
   code: SpeedPackage;
   label: string;
   durationLabel: string;
   durationHours: number;
   pricePerKg: number;
+  isActive: boolean;
 }
 
 export interface TariffCatalog {
@@ -38,6 +40,7 @@ export interface TariffCatalog {
   ironOnly: Record<SpeedPackage, PackageTariff>;
   complete: Record<SpeedPackage, PackageTariff>;
   treatmentFee: number;
+  treatmentActive: boolean;
   rounding: RoundingRule;
   source: 'backend' | 'fallback';
 }

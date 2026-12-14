@@ -121,11 +121,11 @@ export function LoginPage(): JSX.Element {
           <Wordmark className="h-[30px] sm:h-[35px]" />
         </Link>
         <Link
-          to="/portal"
+          to="/"
           className="inline-flex h-9 items-center gap-1.5 rounded-full bg-white/90 px-3.5 text-[13px] font-semibold text-ink-2 shadow-float transition-colors duration-150 ease-out hover:text-ink [&_svg]:size-4"
         >
           <ArrowLeft aria-hidden="true" />
-          Portal
+          Beranda
         </Link>
       </header>
 

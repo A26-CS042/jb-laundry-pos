@@ -170,3 +170,43 @@ test('rejects a laundry type whose tariff is missing or inactive', () => {
     'laundry_type'
   );
 });
+
+test('rejects SATUAN order when selected laundry_type tariff is inactive or missing', () => {
+  const withoutKilat: TariffTable = { ...tariffs, laundry: { ...tariffs.laundry, KILAT: undefined } };
+  assertAppError(
+    () =>
+      calculateOrderPrice(
+        {
+          clothing_type: 'SATUAN',
+          laundry_type: 'KILAT',
+          additional_service: 'TIDAK_ADA',
+          weight_kg: 0,
+          satuan_price: 35_000,
+        },
+        withoutKilat,
+        nearest
+      ),
+    422,
+    'laundry_type'
+  );
+});
+
+test('rejects SATUAN order when selected additional_service tariff is inactive or missing', () => {
+  const withoutTreatment: TariffTable = { ...tariffs, additional: { ...tariffs.additional, TREATMENT: undefined } };
+  assertAppError(
+    () =>
+      calculateOrderPrice(
+        {
+          clothing_type: 'SATUAN',
+          laundry_type: 'KHUSUS',
+          additional_service: 'TREATMENT',
+          weight_kg: 0,
+          satuan_price: 35_000,
+        },
+        withoutTreatment,
+        nearest
+      ),
+    422,
+    'additional_service'
+  );
+});

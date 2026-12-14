@@ -68,8 +68,8 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 | Akses | Endpoint |
 | --- | --- |
 | Publik | `GET /health`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
-| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp`, `GET /customers`, `GET /customers/:phone/churn-risk` |
-| Pemilik (`OWNER`) | `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
+| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp`, `GET /customers`, `GET /customers/:phone/churn-risk` |
+| Pemilik (`OWNER`) | `GET /services?include_inactive=true`, `PATCH /services/:id`, `PATCH /settings`, `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
 
 Tanpa token `401`, peran tidak sesuai `403`. Autentikasi dicek sebelum validasi Joi, jadi request anonim tidak menerima detail validasi.
 
@@ -112,22 +112,76 @@ Profil pengguna yang sedang login, `{ "id", "name", "email", "role" }`, untuk me
 
 ### `GET /services`
 
-Katalog tarif aktif dan aturan pembulatan.
+Katalog tarif aktif dan aturan pembulatan. Mendukung query opsional `?include_inactive=true` khusus akun `OWNER` (`403` jika diakses publik atau `STAFF`) untuk melihat layanan yang sedang dinonaktifkan agar dapat diaktifkan kembali.
 
 ```json
 {
   "status": "success",
   "data": {
     "laundry_types": [
-      { "code": "REGULER", "name": "Cuci Komplit Reguler", "pricing_unit": "PER_KG", "price": 7000, "default_duration_hours": 72 }
+      {
+        "id": "uuid",
+        "dimension": "LAUNDRY_TYPE",
+        "code": "REGULER",
+        "name": "Cuci Komplit Reguler",
+        "pricing_unit": "PER_KG",
+        "price": 7000,
+        "default_duration_hours": 72,
+        "is_active": true
+      }
     ],
     "additional_services": [
-      { "code": "TREATMENT", "name": "Treatment Noda / Khusus", "pricing_unit": "PER_ORDER", "price": 10000, "default_duration_hours": null }
+      {
+        "id": "uuid",
+        "dimension": "ADDITIONAL_SERVICE",
+        "code": "TREATMENT",
+        "name": "Treatment Noda / Khusus",
+        "pricing_unit": "PER_ORDER",
+        "price": 10000,
+        "default_duration_hours": null,
+        "is_active": true
+      }
     ],
     "rounding": { "mode": "NEAREST", "unit": 1000 }
   }
 }
 ```
+
+### `PATCH /services/:id` (`OWNER`)
+
+Memperbarui tarif, nama tampil, SLA, atau status aktif layanan berdasarkan UUID. Tidak tersedia endpoint `POST /services` atau `DELETE /services/:id` karena 10 kombinasi dimensi/kode sudah ter-seed sesuai enum kontrak POS dan analitik. Perubahan tarif tidak memengaruhi nilai nota order yang sudah terbit (snapshot disimpan di tabel `orders`).
+
+| Field | Tipe | Aturan |
+| --- | --- | --- |
+| `name` | string | opsional, trim, 3–100 karakter |
+| `price` | integer | opsional; terkunci `0` untuk `LAUNDRY_TYPE:KHUSUS`, `ADDITIONAL_SERVICE:TIDAK_ADA`, `ADDITIONAL_SERVICE:LAINNYA`; `500..500000` untuk `PER_KG` berbayar; `0..1000000` untuk `PER_ORDER` (`TREATMENT`) |
+| `default_duration_hours` | integer \| null | opsional; `1..720` jam atau `null` |
+| `is_active` | boolean | opsional; `LAUNDRY_TYPE:REGULER`, `LAUNDRY_TYPE:KHUSUS`, `ADDITIONAL_SERVICE:TIDAK_ADA`, dan `ADDITIONAL_SERVICE:LAINNYA` dilarang bernilai `false` |
+
+Minimal satu field wajib dikirim (`400` bila kosong atau `:id` bukan UUID; `404` bila layanan tidak ditemukan; `422` bila melanggar guard struktural/rentang tarif).
+
+### `GET /settings` (`STAFF` & `OWNER`)
+
+Membaca pengaturan pembulatan harga aktif dari tabel `settings` (respons dengan `Cache-Control: no-store`):
+
+```json
+{
+  "status": "success",
+  "data": {
+    "price_rounding_mode": "NEAREST",
+    "price_rounding_unit": 1000
+  }
+}
+```
+
+### `PATCH /settings` (`OWNER`)
+
+Memperbarui pengaturan pembulatan harga secara atomik via `prisma.$transaction`. Body hanya menerima strict allowlist berikut (minimal satu field wajib diisi):
+
+| Field | Tipe | Aturan |
+| --- | --- | --- |
+| `price_rounding_mode` | string | opsional, salah satu dari `'NEAREST'` atau `'FLOOR'` |
+| `price_rounding_unit` | integer | opsional, salah satu dari `1`, `100`, `500`, atau `1000` |
 
 ### `POST /orders`
 

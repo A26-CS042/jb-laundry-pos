@@ -85,6 +85,10 @@ const requireTariff = (entry: TariffEntry | undefined, field: string, code: stri
 
 export const calculateOrderPrice = (input: PriceInput, tariffs: TariffTable, rule: RoundingRule): PriceBreakdown => {
   if (input.clothing_type === 'SATUAN') {
+    // Pastikan layanan kiloan/tambahan yang dipilih tetap aktif meski order bertipe SATUAN.
+    requireTariff(tariffs.laundry[input.laundry_type], 'laundry_type', input.laundry_type);
+    requireTariff(tariffs.additional[input.additional_service], 'additional_service', input.additional_service);
+
     return {
       price_per_kg: 0,
       kiloan_subtotal: 0,

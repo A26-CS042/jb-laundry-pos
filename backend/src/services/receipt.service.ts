@@ -12,8 +12,8 @@ import prisma from '../config/prisma';
 import { BUSINESS_NAME, PUBLIC_WEB_URL } from '../config/env';
 import AppError from '../utils/appError';
 import { formatDateTimeId, formatRupiah, formatWeightKg, PAYMENT_METHOD_LABELS } from '../utils/format';
-import { normalizeOrderCode } from '../utils/orderCode';
 import { maskPhone, toWaNumber } from '../utils/phone';
+import { normalizeTrackingCode } from '../utils/orderCode';
 import { IRONING_SERVICES, resolveSlaHours } from './pricing.service';
 
 const HOUR_MS = 3_600_000;
@@ -77,6 +77,7 @@ export const buildReceipt = (
   return {
     id: order.id,
     order_code: order.order_code,
+    tracking_code: order.tracking_code,
     business_name: businessName,
     customer_name: order.customer_name,
     customer_phone_masked: maskPhone(order.customer_phone),
@@ -171,6 +172,7 @@ export const buildWhatsAppText = (receipt: Receipt): string => {
     `terima kasih sudah mempercayakan cucian ke ${receipt.business_name}.`,
     '',
     `No. Nota: ${receipt.order_code}`,
+    `Kode Lacak: ${receipt.tracking_code}`,
     serviceLine(receipt),
     ...(hasExtra ? [`Tambahan: ${service.additional_service_name}`] : []),
     `Total: ${formatRupiah(receipt.pricing.total_price)}`,
@@ -189,10 +191,10 @@ export const buildWaMeUrl = (waNumber: string, text: string): string =>
 
 export type TrackOrderReference =
   | { kind: 'ORDER_ID'; id: string }
-  | { kind: 'ORDER_CODE'; orderCode: string };
+  | { kind: 'TRACKING_CODE'; trackingCode: string };
 
 /**
- * Memvalidasi parameter pelacakan publik: hanya menerima UUID order atau kode nota utuh JBL-YYYYMMDD-NNN.
+ * Memvalidasi parameter pelacakan publik: hanya menerima UUID order atau kode lacak 8 karakter JBLXXXXX.
  */
 export const resolveTrackReference = (rawCode: string): TrackOrderReference | null => {
   const trimmed = typeof rawCode === 'string' ? rawCode.trim() : '';
@@ -202,18 +204,18 @@ export const resolveTrackReference = (rawCode: string): TrackOrderReference | nu
   if (UUID_RE.test(trimmed)) {
     return { kind: 'ORDER_ID', id: trimmed.toLowerCase() };
   }
-  const orderCode = normalizeOrderCode(trimmed);
-  return orderCode ? { kind: 'ORDER_CODE', orderCode } : null;
+  const trackingCode = normalizeTrackingCode(trimmed);
+  return trackingCode ? { kind: 'TRACKING_CODE', trackingCode } : null;
 };
 
 /**
  * Menyusun payload pelacakan status publik bebas PII.
- * Pencarian via ORDER_CODE tidak menyertakan id, receipt_url, nama, nomor HP, alamat, atau catatan.
+ * Pencarian via TRACKING_CODE tidak menyertakan id, receipt_url, nama, nomor HP, alamat, atau catatan.
  */
 export const buildPublicOrderTrack = (
   order: OrderWithTransactions,
   info: ReceiptServiceInfo,
-  matchedBy: 'ORDER_CODE' | 'ORDER_ID',
+  matchedBy: 'TRACKING_CODE' | 'ORDER_ID',
   baseUrl: string = PUBLIC_WEB_URL
 ) => {
   const amountPaid = order.transactions.reduce((total, t) => total + t.amount, 0);
@@ -223,6 +225,7 @@ export const buildPublicOrderTrack = (
   const base = {
     matched_by: matchedBy,
     order_code: order.order_code,
+    tracking_code: order.tracking_code,
     order_status: order.order_status,
     order_source: order.order_source,
     status_reason: order.status_reason ?? null,
@@ -305,16 +308,16 @@ export const trackPublicOrder = async (rawCode: string): Promise<PublicOrderTrac
   if (!reference) {
     throw new AppError(
       400,
-      'Format kode nota tidak valid. Gunakan kode nota lengkap (contoh: JBL-20261212-001) atau ID pesanan.',
-      [{ field: 'code', message: 'Kode nota harus berformat JBL-YYYYMMDD-NNN atau UUID yang valid.' }]
+      'Format kode lacak tidak valid. Gunakan kode lacak 8 karakter (contoh: JBL7K9M2) atau ID pesanan.',
+      [{ field: 'code', message: 'Kode lacak harus berformat 8 karakter JBLXXXXX (contoh: JBL7K9M2) atau UUID yang valid.' }]
     );
   }
 
   const where: Prisma.OrderWhereUniqueInput =
-    reference.kind === 'ORDER_ID' ? { id: reference.id } : { order_code: reference.orderCode };
+    reference.kind === 'ORDER_ID' ? { id: reference.id } : { tracking_code: reference.trackingCode };
   const { order, info } = await loadOrderByWhere(
     where,
-    'Pesanan tidak ditemukan. Periksa kembali kode nota Anda.'
+    'Pesanan tidak ditemukan. Periksa kembali kode lacak Anda.'
   );
 
   return buildPublicOrderTrack(order, info, reference.kind);
@@ -340,6 +343,7 @@ export const getWhatsAppLink = async (id: string) => {
   return {
     order_id: order.id,
     order_code: order.order_code,
+    tracking_code: order.tracking_code,
     wa_number: waNumber,
     text,
     url: buildWaMeUrl(waNumber, text),

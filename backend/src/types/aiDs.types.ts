@@ -156,9 +156,10 @@ export interface WebsiteChatFastApiResponse {
   server_action?: WebsiteChatServerAction | null;
 }
 
-/** Status tanpa data pribadi, untuk pencarian dengan kode nota (berurutan per hari, mudah ditebak). */
+/** Status tanpa data pribadi, untuk pencarian dengan kode lacak 8 karakter acak. */
 export interface ChatOrderStatusItem {
   order_code: string;
+  tracking_code: string;
   order_status: string;
   payment_status: string;
   created_at: string;
@@ -174,7 +175,7 @@ export interface ChatOrderReceiptItem extends ChatOrderStatusItem {
 
 export type ChatOrderLookupItem = ChatOrderStatusItem | ChatOrderReceiptItem;
 
-export type ChatOrderLookupMatch = 'ORDER_ID' | 'ORDER_CODE';
+export type ChatOrderLookupMatch = 'ORDER_ID' | 'TRACKING_CODE';
 
 export type ChatOrderLookupReason =
   | 'ORDER_REFERENCE_REQUIRED'

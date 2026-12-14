@@ -143,6 +143,7 @@ model Setting {
 model Order {
   id             String      @id @default(uuid())
   order_code     String      @unique @db.VarChar(30) // Contoh: JBL-20261127-001
+  tracking_code  String      @unique @db.VarChar(16) // Contoh: JBL7K9M2 (kode lacak 8 karakter publik anti-enumerasi)
   customer_name  String      @db.VarChar(100)
   customer_phone String      @db.VarChar(25) // Format lokal kanonik 08xx; diubah ke 62xx saat membuat tautan wa.me/
   pickup_address String?     @db.Text

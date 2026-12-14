@@ -8,7 +8,7 @@ export const trackOrder = async (req: Request, res: Response): Promise<void> => 
   res.set('X-Robots-Tag', 'noindex, nofollow');
   success(res, {
     statusCode: 200,
-    message: `Status pesanan ${data.order_code} berhasil dimuat.`,
+    message: `Status pesanan ${data.tracking_code} berhasil dimuat.`,
     data,
   });
 };

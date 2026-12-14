@@ -167,6 +167,7 @@ Respons `201`:
   "data": {
     "id": "uuid",
     "order_code": "JBL-20261127-001",
+    "tracking_code": "JBL7K9M2",
     "customer_name": "Pelanggan Demo 1",
     "customer_phone": "081200000001",
     "clothing_type": "BIASA",
@@ -191,7 +192,7 @@ Respons `201`:
 }
 ```
 
-`price_per_kg`, `kiloan_subtotal`, `additional_fee`, dan `satuan_price` adalah snapshot saat order dibuat; perubahan tarif berikutnya tidak mengubah nota lama. `order_code` berurutan per tanggal WIB.
+`price_per_kg`, `kiloan_subtotal`, `additional_fee`, dan `satuan_price` adalah snapshot saat order dibuat; perubahan tarif berikutnya tidak mengubah nota lama. `order_code` berurutan per tanggal WIB untuk pencatatan kasir, sedangkan `tracking_code` berisi 8 karakter acak (`JBL` + 5 karakter dari alfabet 32 karakter bebas ambigu tanpa `0/O/1/I`) untuk pelacakan status publik.
 
 `estimated_completion_at` juga di-snapshot saat order dibuat dari SLA tarif (`default_duration_hours`; `KHUSUS` memakai SLA varian setrika) dengan `estimate_source = "SLA"`, jadi SLA yang diedit kemudian tidak menggeser estimasi nota lama. Bila tarif belum punya SLA, keduanya `null`. `customer_phone` selalu disimpan dalam format `08…` (`+62812…`, `62812…`, dan `0062812…` menjadi `0812…`).
 
@@ -202,7 +203,7 @@ Respons `201`:
 | `page` | default 1 |
 | `limit` | default 20, maks 100 |
 | `order_status`, `payment_status`, `order_source` | enum, opsional |
-| `q` | opsional, maks 100 karakter. Dicari di `order_code` (kode utuh boleh diawali `#`, huruf kecil, atau berspasi; potongan kode juga cocok), `customer_name` (sebagian, tidak peka huruf besar/kecil), dan `customer_phone` (minimal 4 digit; ketikan `62…`/`+62…` ikut dicocokkan ke format `08…`) |
+| `q` | opsional, maks 100 karakter. Dicari di `order_code` (kode utuh boleh diawali `#`, huruf kecil, atau berspasi; potongan kode juga cocok), `tracking_code` (kode lacak 8 karakter `JBLXXXXX`, boleh diawali `#` atau huruf kecil), `customer_name` (sebagian, tidak peka huruf besar/kecil), dan `customer_phone` (minimal 4 digit; ketikan `62…`/`+62…` ikut dicocokkan ke format `08…`) |
 | `from`, `to` | opsional, `YYYY-MM-DD` WIB berdasarkan tanggal order dibuat. Maks 366 hari; `to` sebelum `from` ditolak `400`. Hanya `to` → `from` = 30 hari sebelumnya; hanya `from` → `to` = hari ini |
 | `sort_by` | `created_at` (default), `estimated_completion_at` (order tanpa estimasi selalu di akhir), `total_price` |
 | `sort_order` | `desc` (default) atau `asc` |
@@ -297,9 +298,9 @@ Penolakan: `409` bila order sudah lunas atau dibatalkan, `422` bila `amount` mel
 
 ### `GET /orders/track/:code` (publik)
 
-Pelacakan status cucian dan rincian layanan/tagihan untuk halaman utama pelanggan (`chatRateLimiter`, header `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`). `:code` menerima kode nota utuh `JBL-YYYYMMDD-NNN` (toleransi spasi, `#`, dan huruf kecil) atau UUID order. Kode parsial atau nama pelanggan ditolak `400`; pesanan tidak ada mengembalikan `404`.
+Pelacakan status cucian dan rincian layanan/tagihan untuk halaman utama pelanggan (`chatRateLimiter`, header `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`). `:code` **hanya** menerima kode lacak 8 karakter `JBLXXXXX` (contoh: `JBL7K9M2`; toleransi spasi/`-` setelah `JBL`, `#`, dan huruf kecil) atau UUID order. Kode nota sekuensial (`JBL-YYYYMMDD-NNN`), kode parsial, atau nama pelanggan ditolak `400`; pesanan tidak ada mengembalikan `404`.
 
-- `matched_by: "ORDER_CODE"`: **bebas PII** — tidak memuat `id`, `receipt_url`, `customer_name`, `customer_phone`, `pickup_address`, maupun `notes`.
+- `matched_by: "TRACKING_CODE"`: **bebas PII** — tidak memuat `id`, `receipt_url`, `customer_name`, `customer_phone`, `pickup_address`, maupun `notes`.
 - `matched_by: "ORDER_ID"`: pemegang UUID mendapat `id` dan `receipt_url` (tanpa data pribadi lain).
 - Jika `estimated_completion_at` di database `null`, dihitung memakai fallback SLA tabel `services`.
 
@@ -307,8 +308,9 @@ Pelacakan status cucian dan rincian layanan/tagihan untuk halaman utama pelangga
 {
   "status": "success",
   "data": {
-    "matched_by": "ORDER_CODE",
+    "matched_by": "TRACKING_CODE",
     "order_code": "JBL-20261212-001",
+    "tracking_code": "JBL7K9M2",
     "order_status": "READY",
     "order_source": "WHATSAPP",
     "status_reason": null,
@@ -339,6 +341,7 @@ Data nota digital untuk halaman `/nota/:orderId`. Dapat dibuka siapa pun yang me
   "data": {
     "id": "uuid",
     "order_code": "JBL-20261127-001",
+    "tracking_code": "JBL7K9M2",
     "business_name": "JB Laundry",
     "customer_name": "Pelanggan Demo 1",
     "customer_phone_masked": "0812****0001",
@@ -373,8 +376,9 @@ Tautan `wa.me` siap buka untuk tombol "Kirim WhatsApp" di layar kasir. Memuat no
   "data": {
     "order_id": "uuid",
     "order_code": "JBL-20261127-001",
+    "tracking_code": "JBL7K9M2",
     "wa_number": "6281200000001",
-    "text": "Halo Kak Pelanggan Demo 1,\nterima kasih sudah mempercayakan cucian ke JB Laundry.\n\nNo. Nota: JBL-20261127-001\nLayanan: Cuci Komplit Reguler (3,5 kg)\nTambahan: Treatment Noda / Khusus\nTotal: Rp35.000\nPembayaran: Belum dibayar\nEstimasi selesai: Senin, 30 November 2026 pukul 10.00 WIB\n\nNota digital: http://localhost:5173/nota/uuid",
+    "text": "Halo Kak Pelanggan Demo 1,\nterima kasih sudah mempercayakan cucian ke JB Laundry.\n\nNo. Nota: JBL-20261127-001\nKode Lacak: JBL7K9M2\nLayanan: Cuci Komplit Reguler (3,5 kg)\nTambahan: Treatment Noda / Khusus\nTotal: Rp35.000\nPembayaran: Belum dibayar\nEstimasi selesai: Senin, 30 November 2026 pukul 10.00 WIB\n\nNota digital: http://localhost:5173/nota/uuid",
     "url": "https://wa.me/6281200000001?text=Halo%20Kak%20...",
     "receipt_url": "http://localhost:5173/nota/uuid"
   }
@@ -686,21 +690,21 @@ Endpoint ini publik, jadi `LOOKUP_ORDER` dari FastAPI hanya dieksekusi dengan re
 
 | `server_action.order_id` | Hasil |
 | --- | --- |
-| UUID order (dari tautan nota `/nota/:id`) | `matched_by: "ORDER_ID"`, ringkasan nota: `id`, `order_code`, `customer_name`, `order_status`, `payment_status`, `total_price`, `created_at`, `receipt_url` |
-| Kode nota utuh `JBL-YYYYMMDD-NNN`; boleh diawali `#`, huruf kecil, atau dipisah spasi | `matched_by: "ORDER_CODE"`, status saja: `order_code`, `order_status`, `payment_status`, `created_at` |
+| UUID order (dari tautan nota `/nota/:id`) | `matched_by: "ORDER_ID"`, ringkasan nota: `id`, `order_code`, `tracking_code`, `customer_name`, `order_status`, `payment_status`, `total_price`, `created_at`, `receipt_url` |
+| Kode lacak 8 karakter `JBLXXXXX` (contoh: `JBL7K9M2`; boleh diawali `#`, huruf kecil, atau `JBL-XXXXX`) | `matched_by: "TRACKING_CODE"`, status saja: `order_code`, `tracking_code`, `order_status`, `payment_status`, `created_at` |
 | Kosong, termasuk bila FastAPI hanya mengirim `customer_name` | `found: false`, `reason: "ORDER_REFERENCE_REQUIRED"`, tanpa query database |
-| Bentuk lain (potongan kode, `JB-205`, nama, wildcard `%`) | `found: false`, `reason: "INVALID_ORDER_REFERENCE"`, tanpa query database |
+| Bentuk lain (kode nota sekuensial `JBL-YYYYMMDD-NNN`, potongan kode, `JB-205`, nama, wildcard `%`) | `found: false`, `reason: "INVALID_ORDER_REFERENCE"`, tanpa query database |
 
-Kode nota berurutan per hari sehingga mudah ditebak, maka pencarian dengan kode nota tidak mengembalikan UUID, `receipt_url`, nama pelanggan, maupun nominal tagihan. `reason` lain: `NOT_FOUND` (format valid, pesanan tidak ada) dan `LOOKUP_UNAVAILABLE` (basis data gagal dibaca). Saat `found: true`, `reason` bernilai `null`.
+Kode lacak acak 8 karakter mencegah enumerasi, namun pencarian publik lewat kode lacak tetap tidak mengembalikan UUID, `receipt_url`, nama pelanggan, maupun nominal tagihan. `reason` lain: `NOT_FOUND` (format valid, pesanan tidak ada) dan `LOOKUP_UNAVAILABLE` (basis data gagal dibaca). Saat `found: true`, `reason` bernilai `null`.
 
 ```json
 {
   "type": "LOOKUP_ORDER",
   "found": true,
-  "matched_by": "ORDER_CODE",
+  "matched_by": "TRACKING_CODE",
   "reason": null,
   "orders": [
-    { "order_code": "JBL-20261208-003", "order_status": "PROCESSING", "payment_status": "UNPAID", "created_at": "2026-12-08T03:00:00.000Z" }
+    { "order_code": "JBL-20261208-003", "tracking_code": "JBL7K9M2", "order_status": "PROCESSING", "payment_status": "UNPAID", "created_at": "2026-12-08T03:00:00.000Z" }
   ]
 }
 ```
@@ -713,4 +717,5 @@ Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP)
 - `JWT_SECRET` wajib diisi (minimal 32 karakter). Atribut cookie sesi diatur lewat `AUTH_COOKIE_NAME`, `AUTH_COOKIE_SAMESITE`, `AUTH_COOKIE_SECURE`, dan `AUTH_COOKIE_DOMAIN` (lihat `backend/.env.example`).
 - Alamat tautan nota memakai `PUBLIC_WEB_URL` (default sama dengan `CLIENT_ORIGIN`); nama usaha di nota memakai `BUSINESS_NAME`.
 - Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`), kecuali `POST /chat` yang memakai `FASTAPI_CHAT_TIMEOUT_MS` (default 9000 ms).
-- Migrasi `20261209101655_order_lifecycle_sla_snapshot` menambah `estimate_source` dan `status_reason`, tiga indeks `orders`, serta menormalkan `customer_phone` lama ke format `08…` sekali jalan. Jalankan `npx prisma migrate dev` (lokal) atau `npx prisma migrate deploy` setelah pull.
+- Migrasi `20261209101655_order_lifecycle_sla_snapshot` menambah `estimate_source` dan `status_reason`, tiga indeks `orders`, serta menormalkan `customer_phone` lama ke format `08…` sekali jalan.
+- Migrasi `20261214140000_add_order_tracking_code` menambah kolom unik `orders.tracking_code` (`VARCHAR(16) NOT NULL`) dan melakukan backfill kode lacak acak 8 karakter (`JBLXXXXX`) sekali jalan untuk seluruh order lama. Jalankan `npx prisma migrate dev` (lokal) atau `npx prisma migrate deploy` setelah pull.

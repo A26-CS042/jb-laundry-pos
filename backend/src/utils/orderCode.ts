@@ -1,6 +1,22 @@
+import crypto from 'node:crypto';
 import { BUSINESS_TIMEZONE } from '../config/env';
 
 export const ORDER_CODE_PREFIX = 'JBL';
+export const TRACKING_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+export const TRACKING_CODE_RANDOM_LENGTH = 5;
+
+/**
+ * Menghasilkan kode lacak 8 karakter (JBL + 5 karakter acak bebas ambigu) secara kriptografis.
+ * Panjang alfabet 32 membagi habis 256 (256 % 32 === 0), sehingga `byte & 31` bebas modulo bias.
+ */
+export const generateTrackingCode = (): string => {
+  const bytes = crypto.randomBytes(TRACKING_CODE_RANDOM_LENGTH);
+  let suffix = '';
+  for (let i = 0; i < TRACKING_CODE_RANDOM_LENGTH; i += 1) {
+    suffix += TRACKING_CODE_ALPHABET[bytes[i] & 31];
+  }
+  return `${ORDER_CODE_PREFIX}${suffix}`;
+};
 
 /** Tanggal lokal outlet dalam format YYYYMMDD (bukan UTC, agar order jam 00:30 WIB tidak tercatat kemarin). */
 export const businessDateKey = (date: Date, timeZone: string = BUSINESS_TIMEZONE): string => {
@@ -43,8 +59,30 @@ const ORDER_CODE_EMBEDDED_RE = new RegExp(
   'i'
 );
 
-/** Mengekstrak kode nota utuh pertama dari teks bebas (untuk fallback lokal saat FastAPI offline). */
+/** Mengekstrak kode nota utuh pertama dari teks bebas (untuk keperluan pencatatan internal kasir). */
 export const extractOrderCodeFromText = (text: string): string | null => {
   const match = ORDER_CODE_EMBEDDED_RE.exec(text);
   return match ? `${ORDER_CODE_PREFIX}-${match[1]}-${match[2]}` : null;
+};
+
+const TRACKING_CODE_INPUT_RE = new RegExp(
+  `^#?\\s*${ORDER_CODE_PREFIX}(?:[\\s-])?([${TRACKING_CODE_ALPHABET}]{${TRACKING_CODE_RANDOM_LENGTH}})$`,
+  'i'
+);
+
+/** Menormalkan kode lacak 8 karakter ketikan pelanggan (mis. "#jbl7k9m2" / "jbl-7k9m2") -> "JBL7K9M2". */
+export const normalizeTrackingCode = (input: string): string | null => {
+  const match = TRACKING_CODE_INPUT_RE.exec(input.trim());
+  return match ? `${ORDER_CODE_PREFIX}${match[1].toUpperCase()}` : null;
+};
+
+const TRACKING_CODE_EMBEDDED_RE = new RegExp(
+  `(?<![A-Za-z0-9_#])#?${ORDER_CODE_PREFIX}([${TRACKING_CODE_ALPHABET}]{${TRACKING_CODE_RANDOM_LENGTH}})(?![A-Za-z0-9_%-])`,
+  'i'
+);
+
+/** Mengekstrak kode lacak 8 karakter utuh pertama dari teks bebas (tidak mencocokkan order_code sekuensial). */
+export const extractTrackingCodeFromText = (text: string): string | null => {
+  const match = TRACKING_CODE_EMBEDDED_RE.exec(text);
+  return match ? `${ORDER_CODE_PREFIX}${match[1].toUpperCase()}` : null;
 };

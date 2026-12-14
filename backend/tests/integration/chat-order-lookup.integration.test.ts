@@ -74,6 +74,7 @@ const seedOrder = (n: number, overrides: Partial<Prisma.OrderCreateInput> = {}):
   prisma.order.create({
     data: {
       order_code: `JBL-20261208-00${n}`,
+      tracking_code: `JBL7K9M${n + 1}`,
       ...customer(n),
       clothing_type: 'BIASA',
       laundry_type: 'REGULER',
@@ -133,8 +134,18 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
     }
   });
 
-  test('generic or partial order references are rejected', async () => {
-    for (const order_id of ['JBL', 'JBL-20261208', 'JBL-20261208-00', 'JBL-20261208-%', '%', 'JB-205', 'Pelanggan Demo 1']) {
+  test('generic, partial, or sequential order references are rejected', async () => {
+    for (const order_id of [
+      'JBL',
+      'JBL-20261208',
+      'JBL-20261208-00',
+      'JBL-20261208-001',
+      '#jbl-20261208-002',
+      'JBL-20261208-%',
+      '%',
+      'JB-205',
+      'Pelanggan Demo 1',
+    ]) {
       const r = await askStatus({ order_id });
       assert.equal(r.status, 200);
       assert.equal(r.json.data.server_action_result.found, false, order_id);
@@ -144,18 +155,19 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
     }
   });
 
-  test('exact order code (with # prefix, any case) returns only a non-PII status summary', async () => {
+  test('exact 8-char tracking code (with # prefix, any case) returns only a non-PII status summary', async () => {
     const target = orders[1];
-    const r = await askStatus({ order_id: '#jbl-20261208-002' }, 'Kak, nota #jbl-20261208-002 sudah selesai?');
+    const r = await askStatus({ order_id: '#jbl7k9m3' }, 'Kak, pesanan #jbl7k9m3 sudah selesai?');
     assert.equal(r.status, 200);
     assert.deepEqual(r.json.data.server_action_result, {
       type: 'LOOKUP_ORDER',
       found: true,
-      matched_by: 'ORDER_CODE',
+      matched_by: 'TRACKING_CODE',
       reason: null,
       orders: [
         {
           order_code: 'JBL-20261208-002',
+          tracking_code: 'JBL7K9M3',
           order_status: 'READY',
           payment_status: 'PAID',
           created_at: '2026-12-08T02:00:00.000Z',
@@ -164,7 +176,7 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
     });
     assertNoOtherOrders(r.json, target);
 
-    // Kode nota mudah ditebak, jadi UUID, tautan nota, dan nama pesanan itu sendiri pun tidak dikirim.
+    // UUID, tautan nota, nama pelanggan, dan nominal tagihan tidak ikut dikirim.
     const serialized = JSON.stringify(r.json);
     for (const secret of [target.id, '/nota/', target.customer_name, 'total_price']) {
       assert.equal(serialized.includes(secret), false, `${secret} bocor`);
@@ -187,6 +199,7 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
         {
           id: target.id,
           order_code: 'JBL-20261208-003',
+          tracking_code: 'JBL7K9M4',
           order_status: 'PROCESSING',
           payment_status: 'UNPAID',
           created_at: '2026-12-08T03:00:00.000Z',
@@ -202,16 +215,17 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
     const receipt = await api('GET', `/orders/${target.id}/receipt`);
     assert.equal(receipt.status, 200);
     assert.equal(receipt.json.data.order_code, 'JBL-20261208-003');
+    assert.equal(receipt.json.data.tracking_code, 'JBL7K9M4');
   });
 
-  test('customer_name beside a valid order code does not widen the result', async () => {
+  test('customer_name beside a valid tracking code does not widen the result', async () => {
     const target = orders[0];
-    const r = await askStatus({ order_id: 'JBL-20261208-001', customer_name: 'Pelanggan Demo' });
+    const r = await askStatus({ order_id: 'JBL7K9M2', customer_name: 'Pelanggan Demo' });
     assert.equal(r.status, 200);
-    assert.equal(r.json.data.server_action_result.matched_by, 'ORDER_CODE');
+    assert.equal(r.json.data.server_action_result.matched_by, 'TRACKING_CODE');
     assert.deepEqual(
-      r.json.data.server_action_result.orders.map((o: { order_code: string }) => o.order_code),
-      ['JBL-20261208-001']
+      r.json.data.server_action_result.orders.map((o: { tracking_code: string }) => o.tracking_code),
+      ['JBL7K9M2']
     );
     assertNoOtherOrders(r.json, target);
     assert.equal(JSON.stringify(r.json).includes(target.id), false);
@@ -224,15 +238,15 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
     assert.equal(byName.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
     assertNoOtherOrders(byName.json);
 
-    const byCode = await askStatus({ order_id: 'JBL-20261208-001' }, 'Cek nota JBL-20261208-001', staff);
+    const byCode = await askStatus({ order_id: 'JBL7K9M2' }, 'Cek lacak JBL7K9M2', staff);
     assert.equal(byCode.status, 200);
-    assert.equal(byCode.json.data.server_action_result.matched_by, 'ORDER_CODE');
+    assert.equal(byCode.json.data.server_action_result.matched_by, 'TRACKING_CODE');
     assertNoOtherOrders(byCode.json, orders[0]);
     assert.equal(JSON.stringify(byCode.json).includes(orders[0].id), false);
   });
 
   test('well-formed but unknown references report NOT_FOUND', async () => {
-    for (const order_id of ['JBL-20261208-999', '00000000-0000-4000-8000-000000000000']) {
+    for (const order_id of ['JBL9Z8X7', '00000000-0000-4000-8000-000000000000']) {
       const r = await askStatus({ order_id });
       assert.equal(r.status, 200);
       assert.equal(r.json.data.server_action_result.found, false);
@@ -242,7 +256,7 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
   });
 
   test('non-string order_id from upstream returns ORDER_REFERENCE_REQUIRED without 500', async () => {
-    for (const badOrderId of [12345, { code: 'JBL-20261208-001' }]) {
+    for (const badOrderId of [12345, { code: 'JBL7K9M2' }]) {
       const r = await askStatus({ order_id: badOrderId as unknown as string });
       assert.equal(r.status, 200);
       assert.equal(r.json.data.server_action_result.found, false);
@@ -251,7 +265,7 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
     }
   });
 
-  test('local fallback while FastAPI is offline resolves exact order code or UUID and rejects names/partials', async () => {
+  test('local fallback while FastAPI is offline resolves tracking code or UUID and rejects names/sequential codes', async () => {
     await stub.stop();
     try {
       const byName = await api('POST', '/chat', {
@@ -263,30 +277,31 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
       assert.equal(byName.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
       assertNoOtherOrders(byName.json);
 
-      const byPartial = await api('POST', '/chat', {
+      const bySequential = await api('POST', '/chat', {
         session_id: 'sess-lookup',
-        message: 'Cek status JBL-20261208',
+        message: 'Cek status JBL-20261208-002',
       });
-      assert.equal(byPartial.status, 200);
-      assert.equal(byPartial.json.meta.is_fallback, true);
-      assert.equal(byPartial.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
-      assertNoOtherOrders(byPartial.json);
+      assert.equal(bySequential.status, 200);
+      assert.equal(bySequential.json.meta.is_fallback, true);
+      assert.equal(bySequential.json.data.server_action_result.reason, 'ORDER_REFERENCE_REQUIRED');
+      assertNoOtherOrders(bySequential.json);
 
       const targetByCode = orders[1];
       const byCode = await api('POST', '/chat', {
         session_id: 'sess-lookup',
-        message: 'Kak, cek status cucian JBL - 20261208 - 002 dong',
+        message: 'Kak, cek status cucian #JBL7K9M3 dong',
       });
       assert.equal(byCode.status, 200);
       assert.equal(byCode.json.meta.is_fallback, true);
       assert.deepEqual(byCode.json.data.server_action_result, {
         type: 'LOOKUP_ORDER',
         found: true,
-        matched_by: 'ORDER_CODE',
+        matched_by: 'TRACKING_CODE',
         reason: null,
         orders: [
           {
             order_code: 'JBL-20261208-002',
+            tracking_code: 'JBL7K9M3',
             order_status: 'READY',
             payment_status: 'PAID',
             created_at: '2026-12-08T02:00:00.000Z',
@@ -315,6 +330,7 @@ describe('POST /chat LOOKUP_ORDER (endpoint publik)', () => {
           {
             id: targetByUuid.id,
             order_code: 'JBL-20261208-003',
+            tracking_code: 'JBL7K9M4',
             order_status: 'PROCESSING',
             payment_status: 'UNPAID',
             created_at: '2026-12-08T03:00:00.000Z',

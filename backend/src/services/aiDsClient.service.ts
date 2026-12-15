@@ -41,8 +41,8 @@ export const enrichChatServerAction = (
   if (serverAction?.type !== 'LOOKUP_ORDER') {
     return serverAction;
   }
-  const hasOrderId = typeof serverAction.order_id === 'string' && serverAction.order_id.trim().length > 0;
-  if (hasOrderId) {
+  const existingRef = typeof serverAction.order_id === 'string' ? serverAction.order_id.trim() : '';
+  if (existingRef && extractOrderReferenceFromText(existingRef)) {
     return serverAction;
   }
   const extracted = extractOrderReferenceFromText(latestUserMessage);
@@ -245,7 +245,7 @@ export class AiDsClientService {
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.warn(`[WARN] [AI Chat Fallback] Gagal menghubungi endpoint /api/v1/chat: ${errorMessage}`);
-      chatResponse = buildChatFallback(sessionId, messages);
+      chatResponse = await buildChatFallback(sessionId, messages);
       isFallback = true;
     }
 

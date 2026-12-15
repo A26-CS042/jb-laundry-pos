@@ -266,6 +266,22 @@ export const resolvePositiveInt = (raw: string | undefined, fallback: number, en
   return fallback;
 };
 
+export const MAX_FASTAPI_LLM_TIMEOUT_MS = 7000;
+
+export const resolveClampedPositiveInt = (
+  raw: string | undefined,
+  fallback: number,
+  max: number,
+  envName: string
+): number => {
+  const parsed = resolvePositiveInt(raw, fallback, envName);
+  if (parsed > max) {
+    console.warn(`[WARN] [Config] ${envName}=${parsed} melebihi batas maksimum ${max}ms; dibatasi menjadi ${max}ms.`);
+    return max;
+  }
+  return parsed;
+};
+
 export const normalizeServiceUrl = (raw: string | undefined, fallback = 'http://localhost:8000'): string => {
   const trimmed = raw?.trim().replace(/\/+$/, '');
   return trimmed || fallback;
@@ -288,6 +304,12 @@ export const FASTAPI_CHAT_TIMEOUT_MS: number = resolvePositiveInt(
   process.env.FASTAPI_CHAT_TIMEOUT_MS,
   9000,
   'FASTAPI_CHAT_TIMEOUT_MS'
+);
+export const FASTAPI_LLM_TIMEOUT_MS: number = resolveClampedPositiveInt(
+  process.env.FASTAPI_LLM_TIMEOUT_MS,
+  6000,
+  MAX_FASTAPI_LLM_TIMEOUT_MS,
+  'FASTAPI_LLM_TIMEOUT_MS'
 );
 export const FASTAPI_CUSTOM_HEADERS: Record<string, string> = parseFastApiCustomHeaders(
   process.env.FASTAPI_CUSTOM_HEADERS

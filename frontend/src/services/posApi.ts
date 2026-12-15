@@ -242,12 +242,13 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
             isActive: true,
             pricePerKg:
               pkg === 'REGULER'
-                ? 6000
+                ? catalog.washOnly.REGULER.pricePerKg
                 : item.price > 0
                 ? item.price
                 : catalog.washOnly[pkg].pricePerKg,
-            durationHours: hours,
-            durationLabel: formatDurationHours(hours),
+            durationHours: pkg === 'REGULER' ? catalog.washOnly.REGULER.durationHours : hours,
+            durationLabel:
+              pkg === 'REGULER' ? catalog.washOnly.REGULER.durationLabel : formatDurationHours(hours),
           };
         }
       }
@@ -284,6 +285,21 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
             id: item.id,
             isActive: isKhususActive,
             pricePerKg: item.price > 0 ? item.price : catalog.ironOnly[pkg].pricePerKg,
+            durationHours: hours,
+            durationLabel: formatDurationHours(hours),
+          };
+        }
+        if (item.code === 'LAINNYA') {
+          const hasValidHours =
+            typeof item.default_duration_hours === 'number' && item.default_duration_hours > 0;
+          const hours = hasValidHours
+            ? item.default_duration_hours!
+            : catalog.washOnly.REGULER.durationHours;
+          catalog.washOnly.REGULER = {
+            ...catalog.washOnly.REGULER,
+            id: item.id,
+            isActive: true,
+            pricePerKg: item.price > 0 ? item.price : catalog.washOnly.REGULER.pricePerKg,
             durationHours: hours,
             durationLabel: formatDurationHours(hours),
           };

@@ -273,7 +273,7 @@ export function CashierPosPage(): JSX.Element {
     );
   }, [dryCleanQuantities]);
 
-  const applyRounding = !payOnPickup && paymentMethod === 'CASH';
+  const applyRounding = true;
 
   const pricing = useMemo(
     () =>
@@ -619,7 +619,7 @@ export function CashierPosPage(): JSX.Element {
       }
 
       if (!payOnPickup) {
-        const payableTotal = pricing.totalPrice > 0 ? pricing.totalPrice : activeOrder.total_price;
+        const payableTotal = activeOrder.total_price > 0 ? activeOrder.total_price : pricing.totalPrice;
         try {
           await createTransaction({
             order_id: activeOrder.id,
@@ -644,7 +644,14 @@ export function CashierPosPage(): JSX.Element {
         }
       }
 
-      const finalTotal = pricing.totalPrice > 0 ? pricing.totalPrice : activeOrder.total_price;
+      const finalTotal = activeOrder.total_price > 0 ? activeOrder.total_price : pricing.totalPrice;
+      const finalPricePerKg = activeOrder.price_per_kg || pricing.pricePerKg;
+      const finalRawKiloan =
+        serviceTab === 'KILOAN' && validWeightKg > 0
+          ? Math.round((Math.round(validWeightKg * 100) * finalPricePerKg) / 100)
+          : 0;
+      const finalAdditionalFee = activeOrder.additional_fee ?? pricing.additionalFee;
+      const finalSubtotalRaw = finalRawKiloan + finalAdditionalFee + pricing.combinedSatuanPrice;
       const finalChange =
         !payOnPickup && paymentMethod === 'CASH'
           ? Math.max(0, cashReceived - finalTotal)
@@ -664,15 +671,15 @@ export function CashierPosPage(): JSX.Element {
         washModeLabel,
         packageLabel,
         weightKg: validWeightKg,
-        pricePerKg: activeOrder.price_per_kg || pricing.pricePerKg,
-        rawKiloanPrice: pricing.rawKiloanPrice,
-        additionalFee: activeOrder.additional_fee ?? pricing.additionalFee,
+        pricePerKg: finalPricePerKg,
+        rawKiloanPrice: finalRawKiloan,
+        additionalFee: finalAdditionalFee,
         customSatuanPrice,
         customDryCleanPrice,
         selectedSatuan,
         selectedDryClean,
-        subtotalRaw: pricing.subtotalRaw,
-        roundingDelta: finalTotal - pricing.subtotalRaw,
+        subtotalRaw: finalSubtotalRaw,
+        roundingDelta: finalTotal - finalSubtotalRaw,
         totalPrice: finalTotal,
         paymentStatus: payOnPickup ? 'UNPAID' : 'PAID',
         paymentMethod: payOnPickup ? null : paymentMethod,
@@ -893,7 +900,7 @@ export function CashierPosPage(): JSX.Element {
                 setServiceTab(tab);
               }}
               onWashModeChange={(mode) => {
-                if (mode === 'IRON_ONLY') setHasTreatment(false);
+                if (mode !== 'COMPLETE') setHasTreatment(false);
                 setWashMode(mode);
               }}
               onSpeedPackageChange={setSpeedPackage}

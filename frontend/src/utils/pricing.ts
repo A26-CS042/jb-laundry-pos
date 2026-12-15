@@ -13,21 +13,22 @@ import {
 export const DRY_CLEAN_SURCHARGE_PER_ITEM = 14000;
 
 /**
- * Tarif & aturan pembulatan resmi JB Laundry:
- * - Cuci Saja (washOnly): Reguler Rp6.000/kg, Express Rp10.000/kg, Kilat Rp12.000/kg
+ * Tarif & aturan pembulatan resmi JB Laundry (selaras 100% dengan backend & Project Hub DS/AI):
+ * - Cuci Saja / Cuci Kering (washOnly.REGULER -> REGULER + LAINNYA): Rp5.000/kg (48 jam)
+ * - Cuci Saja Express/Kilat (washOnly.EXPRESS/KILAT): Express Rp10.000/kg, Kilat Rp12.000/kg
  * - Setrika Saja (ironOnly): Reguler Rp6.000/kg, Express Rp8.000/kg, Kilat Rp10.000/kg
  * - Cuci + Setrika Lengkap (complete): Reguler Rp7.000/kg, Express Rp10.000/kg, Kilat Rp12.000/kg
  * - Treatment Noda / Khusus (PER_ORDER): +Rp10.000 / nota
- * - Pembulatan default: NEAREST ke Rp1.000 terdekat
+ * - Pembulatan default: NEAREST (half-up) ke Rp1.000 terdekat
  */
 export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
   washOnly: {
     REGULER: {
       code: 'REGULER',
       label: 'Reguler',
-      durationLabel: '3 hari',
-      durationHours: 72,
-      pricePerKg: 6000,
+      durationLabel: '2 hari',
+      durationHours: 48,
+      pricePerKg: 5000,
       isActive: true,
     },
     EXPRESS: {
@@ -191,7 +192,7 @@ export function getWashModeLabel(washMode: KiloanWashMode): string {
 }
 
 /**
- * Menghitung pembulatan nominal rupiah sesuai aturan (default: ribuan terdekat, <= Rp500 ke bawah).
+ * Menghitung pembulatan nominal rupiah sesuai aturan (default: ribuan terdekat, half-up: >= Rp500 ke atas).
  */
 export function roundPriceToRule(amount: number, rule: RoundingRule): number {
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -206,12 +207,12 @@ export function roundPriceToRule(amount: number, rule: RoundingRule): number {
   }
 
   const remainder = roundedAmount - base;
-  return remainder <= unit / 2 ? base : base + unit;
+  return remainder * 2 >= unit ? base + unit : base;
 }
 
 /**
- * Menghitung pembulatan biaya kiloan menggunakan aritmetika integer (seperseratus kg).
- * Untuk mode NEAREST, sisa <= setengah unit (mis. <= Rp500) dibulatkan ke bawah.
+ * Menghitung pembulatan biaya kiloan menggunakan aritmetika integer (seperseratus kg),
+ * identik dengan pricing.service.ts di backend (half-up: sisa >= setengah unit dibulatkan ke atas).
  */
 export function roundKiloanPrice(weightKg: number, pricePerKg: number, rule: RoundingRule): number {
   if (!Number.isFinite(weightKg) || weightKg <= 0 || pricePerKg <= 0) {
@@ -227,7 +228,7 @@ export function roundKiloanPrice(weightKg: number, pricePerKg: number, rule: Rou
   }
 
   const remainderHundredths = rawHundredths - steps * unitHundredths;
-  return remainderHundredths <= unitHundredths / 2 ? steps * unit : (steps + 1) * unit;
+  return remainderHundredths * 2 >= unitHundredths ? (steps + 1) * unit : steps * unit;
 }
 
 export interface CalculatePosPriceParams {
@@ -241,7 +242,7 @@ export interface CalculatePosPriceParams {
   hasTreatment?: boolean;
   customSatuanPrice?: number;
   customDryCleanPrice?: number;
-  /** Pembulatan ke ribuan terdekat hanya aktif untuk pembayaran Tunai. */
+  /** Default true agar pratinjau pembulatan kiloan selalu selaras dengan kalkulasi backend. */
   applyRounding?: boolean;
 }
 
@@ -275,7 +276,7 @@ export function calculatePosPrice({
       : 0;
 
   const additionalFee =
-    serviceTab === 'KILOAN' && washMode !== 'IRON_ONLY' && hasTreatment && catalog.treatmentActive
+    serviceTab === 'KILOAN' && washMode === 'COMPLETE' && hasTreatment && catalog.treatmentActive
       ? catalog.treatmentFee
       : 0;
 
@@ -290,7 +291,7 @@ export function calculatePosPrice({
   const combinedSatuanPrice = satuanSubtotal + dryCleanSubtotal;
 
   const subtotalRaw = rawKiloanPrice + additionalFee + combinedSatuanPrice;
-  const totalPrice = applyRounding ? roundPriceToRule(subtotalRaw, catalog.rounding) : subtotalRaw;
+  const totalPrice = kiloanSubtotal + additionalFee + combinedSatuanPrice;
   const roundingDelta = totalPrice - subtotalRaw;
 
   return {

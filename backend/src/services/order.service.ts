@@ -116,7 +116,8 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
   const slaHours = resolveSlaHours(
     input.laundry_type,
     tariffs.laundry[input.laundry_type],
-    tariffs.additional[input.additional_service]
+    tariffs.additional[input.additional_service],
+    input.additional_service
   );
   const prefix = orderCodePrefix(now);
 

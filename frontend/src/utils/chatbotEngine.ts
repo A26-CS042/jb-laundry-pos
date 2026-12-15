@@ -686,7 +686,7 @@ export function buildLocalChatReply(
       lower
     );
   const isPriceIntent =
-    /(?:harga|tarif|biaya|express|kilat|reguler|cuci\s+saja|setrika|treatment|noda|bed\s*cover|bedcover|sprei|selimut|gorden|blazer|\bjas\b|sepatu|satuan|dry\s*clean)/i.test(
+    /(?:harga|tarif|biaya|express|kilat|reguler|cuci\s*(?:saja|kering|lipat)|setrika|treatment|noda|bed\s*cover|bedcover|sprei|selimut|gorden|blazer|\bjas\b|sepatu|satuan|dry\s*clean)/i.test(
       lower
     ) ||
     (/\bberapa\b/i.test(lower) && !isOperationalHourQuery);
@@ -1034,7 +1034,7 @@ export function buildLocalChatReply(
       };
     }
 
-    const asksCuciSaja = /cuci\s+saja/i.test(lower);
+    const asksCuciSaja = /cuci\s*(?:saja|kering|lipat)/i.test(lower);
     const activeKiloanMap = asksCuciSaja ? catalog.washOnly : catalog.complete;
     const bedCoverPrice = SATUAN_CATALOG.find((i) => i.id === 'bed-cover')?.price ?? 45000;
 

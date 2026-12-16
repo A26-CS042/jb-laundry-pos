@@ -49,6 +49,7 @@ import {
   SATUAN_CATALOG,
 } from '../utils/pricing';
 import { createOrder, fetchTariffCatalog } from '../services/posApi';
+import { saveOrderCashier } from '../utils/orderCashierStore';
 
 type AdditionalOption = 'TIDAK_ADA' | 'SETRIKA' | 'TREATMENT';
 
@@ -379,6 +380,9 @@ export function AntreanPickUpPage(): JSX.Element {
     let savedId = selectedItem.orderCode;
     let savedCode = selectedItem.orderCode;
     let savedTrackingCode: string | null = null;
+    let authoritativeTotal = pricing.totalPrice;
+    let authoritativePricePerKg = pricing.pricePerKg;
+    let authoritativeAdditionalFee = pricing.additionalFee;
 
     try {
       const res = await createOrder({
@@ -396,9 +400,21 @@ export function AntreanPickUpPage(): JSX.Element {
       savedId = res.data.id;
       savedCode = res.data.order_code;
       savedTrackingCode = res.data.tracking_code ?? null;
+      if (res.data.total_price > 0) authoritativeTotal = res.data.total_price;
+      if (res.data.price_per_kg > 0) authoritativePricePerKg = res.data.price_per_kg;
+      if (typeof res.data.additional_fee === 'number') {
+        authoritativeAdditionalFee = res.data.additional_fee;
+      }
     } catch {
       // Tetap lanjut menyimpan lokal agar kasir bisa bekerja saat offline
     }
+
+    const actualRawKiloan =
+      clothingType !== 'SATUAN' && validWeightKg > 0
+        ? Math.round((Math.round(validWeightKg * 100) * authoritativePricePerKg) / 100)
+        : 0;
+    const actualSubtotalRaw =
+      actualRawKiloan + authoritativeAdditionalFee + pricing.combinedSatuanPrice;
 
     const satuanSummary = selectedSatuanEntries
       .map((s) => `${s.item.name} ×${s.quantity}`)
@@ -430,13 +446,13 @@ export function AntreanPickUpPage(): JSX.Element {
       washModeLabel: washMode === 'IRON_ONLY' ? 'Setrika Saja' : 'Cuci + Setrika Lengkap',
       packageLabel: pkgLabel,
       weightKg: validWeightKg,
-      pricePerKg: pricing.pricePerKg,
-      rawKiloanPrice: pricing.rawKiloanPrice,
-      additionalFee: pricing.additionalFee,
+      pricePerKg: authoritativePricePerKg,
+      rawKiloanPrice: actualRawKiloan,
+      additionalFee: authoritativeAdditionalFee,
       selectedSatuan: selectedSatuanEntries,
-      subtotalRaw: pricing.subtotalRaw,
-      roundingDelta: pricing.roundingDelta,
-      totalPrice: pricing.totalPrice,
+      subtotalRaw: actualSubtotalRaw,
+      roundingDelta: authoritativeTotal - actualSubtotalRaw,
+      totalPrice: authoritativeTotal,
       paymentStatus: 'UNPAID',
       paymentMethod: null,
       cashReceived: 0,
@@ -451,6 +467,8 @@ export function AntreanPickUpPage(): JSX.Element {
       cashierName: user.name,
       notes: selectedItem.note,
     });
+
+    saveOrderCashier(savedId, user.name);
 
     const receiptUrl = `${window.location.origin}/nota/${encodeURIComponent(savedId)}`;
     const waText =

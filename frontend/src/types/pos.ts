@@ -131,6 +131,7 @@ export interface CreatedOrderData {
   amount_due: number;
   estimated_completion_at?: string | null;
   estimate_source?: EstimateSource;
+  cashier_name?: string | null;
   notes?: string | null;
   created_at: string;
 }
@@ -293,6 +294,7 @@ export interface SubmittedReceipt {
   changeAmount: number;
   estimateDateLabel: string;
   estimateTimeLabel: string;
+  cashierName?: string;
   notes: string;
   createdAt: string;
 }
@@ -835,4 +837,44 @@ export interface ChatWidgetMessage {
   richBlock?: ChatRichBlock;
   sourceMeta?: ChatMetaIntent;
   retryPrompt?: string;
+}
+
+// ---------------------------------------------------------------------------
+// AI Contextual WhatsApp Draft Message (POST /api/v1/ai/draft-message)
+// ---------------------------------------------------------------------------
+
+export type AiDraftMessageContext =
+  | 'ORDER_CONFIRMATION'
+  | 'READY_PICKUP'
+  | 'PAYMENT_REMINDER'
+  | 'CHURN_WINBACK';
+
+export type AiDraftMessageSource =
+  | 'FASTAPI_LLM'
+  | 'FASTAPI_FALLBACK'
+  | 'FALLBACK_RECEIPT'
+  | 'LOCAL_TEMPLATE';
+
+export interface GenerateAiDraftMessageRequest {
+  context?: AiDraftMessageContext;
+  order_id?: string;
+  order_code?: string | null;
+  customer_name?: string;
+  customer_phone?: string | null;
+  service_name?: string;
+  total_price?: number;
+  estimated_completion?: string;
+  payment_status?: 'LUNAS' | 'BELUM_LUNAS';
+  recency_hari?: number;
+}
+
+export interface AiDraftMessageData {
+  context: AiDraftMessageContext;
+  order_id: string | null;
+  order_code: string | null;
+  draft_text: string;
+  wa_link: string | null;
+  receipt_url: string | null;
+  is_fallback: boolean;
+  source: AiDraftMessageSource;
 }

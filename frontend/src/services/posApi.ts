@@ -1,6 +1,7 @@
 import apiClient from '../lib/axios';
 import {
   AdditionalService,
+  AiDraftMessageData,
   AiIntentType,
   AiParsedDraft,
   BackendCustomerChurnItem,
@@ -18,6 +19,7 @@ import {
   FetchChurnRiskListParams,
   FetchOrdersParams,
   FetchTransactionsParams,
+  GenerateAiDraftMessageRequest,
   KiloanWashMode,
   LaundryType,
   OrdersListResult,
@@ -36,7 +38,6 @@ import {
 } from '../types/pos';
 import { DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from '../utils/pricing';
 import { isValidIdempotencyKey } from '../utils/transactions';
-import { applyWashOnlyOverridesToCatalog } from '../utils/washOnlyTariffs';
 import {
   extractOrderReferenceFromChat,
   hasComplaintSignal,
@@ -189,7 +190,7 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
       BackendServices3DData | LegacyServiceItem[]
     >;
     const payload = res?.data;
-    if (!payload) return applyWashOnlyOverridesToCatalog(cloneDefaultCatalog(), formatDurationHours);
+    if (!payload) return cloneDefaultCatalog();
 
     const catalog = cloneDefaultCatalog();
     catalog.source = 'backend';
@@ -212,13 +213,13 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
           };
           catalog.washOnly[pkg] = {
             ...catalog.washOnly[pkg],
-            pricePerKg: pkg === 'REGULER' ? 6000 : item.price,
+            pricePerKg: pkg === 'REGULER' ? catalog.washOnly.REGULER.pricePerKg : item.price,
             durationHours: hours,
             durationLabel: formatDurationHours(hours),
           };
         }
       }
-      return applyWashOnlyOverridesToCatalog(catalog, formatDurationHours);
+      return catalog;
     }
 
     const hasKhususEntry = Array.isArray(payload.laundry_types)
@@ -254,12 +255,13 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
             isActive: true,
             pricePerKg:
               pkg === 'REGULER'
-                ? 6000
+                ? catalog.washOnly.REGULER.pricePerKg
                 : item.price > 0
                 ? item.price
                 : catalog.washOnly[pkg].pricePerKg,
-            durationHours: hours,
-            durationLabel: formatDurationHours(hours),
+            durationHours: pkg === 'REGULER' ? catalog.washOnly.REGULER.durationHours : hours,
+            durationLabel:
+              pkg === 'REGULER' ? catalog.washOnly.REGULER.durationLabel : formatDurationHours(hours),
           };
         }
       }
@@ -300,6 +302,21 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
             durationLabel: formatDurationHours(hours),
           };
         }
+        if (item.code === 'LAINNYA') {
+          const hasValidHours =
+            typeof item.default_duration_hours === 'number' && item.default_duration_hours > 0;
+          const hours = hasValidHours
+            ? item.default_duration_hours!
+            : catalog.washOnly.REGULER.durationHours;
+          catalog.washOnly.REGULER = {
+            ...catalog.washOnly.REGULER,
+            id: item.id,
+            isActive: true,
+            pricePerKg: item.price > 0 ? item.price : catalog.washOnly.REGULER.pricePerKg,
+            durationHours: hours,
+            durationLabel: formatDurationHours(hours),
+          };
+        }
         if (item.code === 'TREATMENT') {
           catalog.treatmentActive = true;
           if (typeof item.price === 'number' && item.price >= 0) {
@@ -318,9 +335,9 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
       catalog.rounding = { mode, unit };
     }
 
-    return applyWashOnlyOverridesToCatalog(catalog, formatDurationHours);
+    return catalog;
   } catch {
-    return applyWashOnlyOverridesToCatalog(cloneDefaultCatalog(), formatDurationHours);
+    return cloneDefaultCatalog();
   }
 }
 
@@ -642,6 +659,7 @@ export interface BackendPublicReceipt {
   order_source: 'WALK_IN' | 'WHATSAPP';
   order_status: BackendOrderStatus | string;
   status_reason?: string | null;
+  cashier_name?: string | null;
   created_at: string;
   service: {
     clothing_type: string;
@@ -1000,6 +1018,23 @@ export async function predictCustomerChurn(
     payload,
     { timeout: 4000 }
   )) as unknown as ApiEnvelope<PredictChurnResponse>;
+  return {
+    ...res.data,
+    is_fallback: Boolean(res.data?.is_fallback ?? res.meta?.is_fallback),
+  };
+}
+
+/**
+ * Menyusun draf pesan WhatsApp kontekstual (ORDER_CONFIRMATION, READY_PICKUP,
+ * PAYMENT_REMINDER, CHURN_WINBACK) via POST /api/v1/ai/draft-message (CS042-126).
+ */
+export async function generateAiDraftMessage(
+  payload: GenerateAiDraftMessageRequest
+): Promise<AiDraftMessageData> {
+  const res = (await apiClient.post('/ai/draft-message', payload, {
+    timeout: 9000,
+  })) as unknown as ApiEnvelope<AiDraftMessageData>;
+
   return {
     ...res.data,
     is_fallback: Boolean(res.data?.is_fallback ?? res.meta?.is_fallback),

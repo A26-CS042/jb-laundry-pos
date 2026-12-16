@@ -25,6 +25,7 @@ import {
 } from '../services/posApi';
 import { ApiErrorShape, UNAUTHORIZED_EVENT } from '../lib/axios';
 import { formatCompletionEstimate, formatIndonesianDateInfo, formatWeightId } from '../utils/format';
+import { getSavedOrderCashier } from '../utils/orderCashierStore';
 
 const USER_STORAGE_KEY = 'jb_laundry_user';
 const LIVE_CHAT_STORAGE_KEY = 'jb_laundry_live_chats_v1';
@@ -113,7 +114,7 @@ export function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
     estimateDateLabel: est.dateLabel,
     estimateTimeLabel: est.timeLabel,
     estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
-    cashierName: 'Kasir Outlet',
+    cashierName: o.cashier_name || getSavedOrderCashier(o.id) || 'Kasir Outlet',
     notes: o.notes || '',
   };
 }

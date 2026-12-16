@@ -44,6 +44,7 @@ import {
 import { formatRupiah, getPaymentMethodLabel, parseRupiahInput, toWhatsAppLink } from '../utils/format';
 import { backendStatusMeta } from '../utils/orderStatus';
 import { formatPaidAtWib, generatePaymentIdempotencyKey, getWibTodayIso, shiftIsoDate } from '../utils/transactions';
+import { isValidUuid, openWhatsAppDraft } from '../utils/waDraftLauncher';
 
 const STATUS_TABS = [
   { key: 'ALL', label: 'Semua' },
@@ -387,6 +388,57 @@ export function OrdersPage(): JSX.Element {
     }. Total: ${formatRupiah(order.totalPrice)} (${paymentText}).\nNota digital: ${receiptLink}`;
   };
 
+  const resolveOrderDraftContext = (
+    status: BackendOrderStatus
+  ): 'ORDER_CONFIRMATION' | 'READY_PICKUP' | null => {
+    if (status === 'CANCELLED') return null;
+    if (status === 'READY') return 'READY_PICKUP';
+    return 'ORDER_CONFIRMATION';
+  };
+
+  const handleSendOrderWhatsApp = async (
+    order: OrderRecord,
+    explicitContext?: 'ORDER_CONFIRMATION' | 'READY_PICKUP' | 'PAYMENT_REMINDER',
+    preOpenedWindow?: Window | null
+  ): Promise<void> => {
+    const status = getBackendStatus(order);
+    const fallbackMessage = buildStatusWaText(order, status, order.paymentStatus === 'PAID');
+    const context = explicitContext ?? resolveOrderDraftContext(status);
+
+    if (!context || !isValidUuid(order.id)) {
+      const url = toWhatsAppLink(order.customerPhone, fallbackMessage);
+      if (preOpenedWindow && !preOpenedWindow.closed) {
+        preOpenedWindow.location.href = url;
+      } else {
+        window.open(url, '_blank', 'noopener,noreferrer');
+      }
+      return;
+    }
+
+    const result = await openWhatsAppDraft({
+      request: {
+        context,
+        order_id: order.id,
+      },
+      fallbackPhone: order.customerPhone,
+      fallbackMessage,
+      preOpenedWindow,
+    });
+
+    if (result.popupBlocked) {
+      try {
+        await navigator.clipboard.writeText(result.draftText);
+        pushToast(
+          'info',
+          'Popup WhatsApp diblokir browser',
+          'Teks pesan WhatsApp sudah disalin ke clipboard.'
+        );
+      } catch {
+        pushToast('info', 'Popup WhatsApp diblokir browser', 'Izinkan popup untuk membuka WhatsApp.');
+      }
+    }
+  };
+
   const handleSaveStatusModal = async (): Promise<void> => {
     if (!editingOrder || isSavingModal) return;
 
@@ -486,8 +538,12 @@ export function OrdersPage(): JSX.Element {
       await Promise.all([loadOrders(), refreshOrders()]);
 
       if (sendStatusWa) {
-        const waMsg = buildStatusWaText(latestOrder, getBackendStatus(latestOrder), isPaidAfterSave);
-        window.open(toWhatsAppLink(latestOrder.customerPhone, waMsg), '_blank', 'noopener,noreferrer');
+        const nextStatus = getBackendStatus(latestOrder);
+        void handleSendOrderWhatsApp(
+          latestOrder,
+          resolveOrderDraftContext(nextStatus) ?? undefined,
+          null
+        );
       }
 
       const paymentSummaryText = isPaidAfterSave
@@ -569,14 +625,6 @@ export function OrdersPage(): JSX.Element {
     }
   };
 
-  const buildQuickWaUrl = (order: OrderRecord): string => {
-    const status = getBackendStatus(order);
-    return toWhatsAppLink(
-      order.customerPhone,
-      buildStatusWaText(order, status, order.paymentStatus === 'PAID')
-    );
-  };
-
   const editingCurrentStatus = editingOrder ? getBackendStatus(editingOrder) : 'RECEIVED';
   const editingAllowedNext = editingOrder ? ORDER_STATUS_TRANSITIONS[editingCurrentStatus] : [];
   const editingIsFinal = editingAllowedNext.length === 0;
@@ -617,10 +665,30 @@ export function OrdersPage(): JSX.Element {
     setPage(1);
   };
 
-  const rowMenuItems = (order: OrderRecord) => [
-    { label: 'Kirim status ke WhatsApp', icon: <Send aria-hidden="true" />, href: buildQuickWaUrl(order), external: true },
-    { label: 'Lihat nota digital', icon: <ExternalLink aria-hidden="true" />, href: `/nota/${order.id}` },
-  ];
+  const rowMenuItems = (order: OrderRecord) => {
+    const status = getBackendStatus(order);
+    return [
+      {
+        label: 'Kirim status ke WhatsApp',
+        icon: <Send aria-hidden="true" />,
+        onSelect: () => {
+          void handleSendOrderWhatsApp(order);
+        },
+      },
+      ...(order.paymentStatus === 'UNPAID' && status !== 'CANCELLED' && isValidUuid(order.id)
+        ? [
+            {
+              label: 'Ingatkan pembayaran via WA',
+              icon: <Send aria-hidden="true" />,
+              onSelect: () => {
+                void handleSendOrderWhatsApp(order, 'PAYMENT_REMINDER');
+              },
+            },
+          ]
+        : []),
+      { label: 'Lihat nota digital', icon: <ExternalLink aria-hidden="true" />, href: `/nota/${order.id}` },
+    ];
+  };
 
   const sourceLabel = (order: OrderRecord): string => (order.orderSource === 'WHATSAPP' ? 'Antar-jemput' : 'Walk-in');
 

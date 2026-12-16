@@ -38,8 +38,8 @@ export interface ReceiptPdfInput {
   amountDue?: number;
   cashReceived: number;
   changeAmount: number;
-  estimateDateLabel: string;
-  estimateTimeLabel: string;
+  estimateDateLabel?: string;
+  estimateTimeLabel?: string;
   notes?: string | null;
   createdAt?: string;
   createdAtLabel?: string;
@@ -175,7 +175,12 @@ function renderReceiptContent(doc: jsPDF, input: ReceiptPdfInput, dryRun: boolea
     drawText(line, PAPER_WIDTH_MM / 2, y, { align: 'center' });
     y += 3.3;
   }
-  drawText(`WA: ${OUTLET_WA_DISPLAY} | ${OUTLET_HOURS}`, PAPER_WIDTH_MM / 2, y, { align: 'center' });
+  const waLines = doc.splitTextToSize(`WA: ${OUTLET_WA_DISPLAY}`, CONTENT_WIDTH_MM) as string[];
+  for (const line of waLines) {
+    drawText(line, PAPER_WIDTH_MM / 2, y, { align: 'center' });
+    y += 3.3;
+  }
+  drawText(OUTLET_HOURS, PAPER_WIDTH_MM / 2, y, { align: 'center' });
   y += 3.5;
 
   drawDashedDivider();
@@ -269,26 +274,9 @@ function renderReceiptContent(doc: jsPDF, input: ReceiptPdfInput, dryRun: boolea
     drawKvRow('Sisa Tagihan', formatRupiah(remainingDue), true);
   }
 
-  y += 0.8;
-  drawDashedDivider();
-
-  // Estimasi & Catatan
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  drawText('Estimasi Selesai:', MARGIN_MM, y);
-  y += 3.7;
-  doc.setFont('helvetica', 'normal');
-  const estimateLines = doc.splitTextToSize(
-    `${input.estimateDateLabel}, ${input.estimateTimeLabel}`,
-    CONTENT_WIDTH_MM
-  ) as string[];
-  for (const line of estimateLines) {
-    drawText(line, MARGIN_MM, y);
-    y += 3.6;
-  }
-
   if (input.notes && input.notes.trim()) {
-    y += 1;
+    y += 0.8;
+    drawDashedDivider();
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.5);
     drawText('Catatan:', MARGIN_MM, y);
@@ -309,9 +297,11 @@ function renderReceiptContent(doc: jsPDF, input: ReceiptPdfInput, dryRun: boolea
   doc.setFontSize(7);
   doc.setTextColor(71, 85, 105);
   const terms = [
-    '1. Tunjukkan nota ini saat mengambil cucian.',
-    '2. Komplain maksimal 1x24 jam setelah diambil.',
-    '3. Barang tidak diambil >30 hari di luar tanggung jawab kami.',
+    '- Cucian yang rusak, kelunturan atau menyusut karena sifat bahan pakaian, adalah resiko konsumen.',
+    '- Pengaduan atau komplain kami layani 1x24 jam setelah pengambilan. Lebih dari itu tidak kami proses.',
+    '- Penggantian atas kerusakan dan kehilangan pakaian 10 kali dari harga cucian, maksimal Rp. 100.000,-',
+    '- Harap hitung dan periksa jumlah pakaian pada saat sebelum pencucian. Pastikan yang Anda hitung sesuai dengan jumlah yang tertulis di nota.',
+    '- Barang yang tidak diambil setelah 30 hari dari tanggal pencucian, jika terjadi kerusakan atau kehilangan kami tidak bertanggung jawab atau ganti rugi.',
   ];
   for (const term of terms) {
     const wrapped = doc.splitTextToSize(term, CONTENT_WIDTH_MM) as string[];

@@ -39,8 +39,8 @@ import {
   formatRupiah,
   formatWeightId,
   getPaymentMethodLabel,
-  toWhatsAppLink,
 } from '../utils/format';
+import { openWhatsAppDraft } from '../utils/waDraftLauncher';
 import {
   fetchCashReport,
   fetchChurnRiskList,
@@ -320,7 +320,44 @@ export function CashRecapPage(): JSX.Element {
   const [isScoringChurn, setIsScoringChurn] = useState<boolean>(true);
   const [churnRiskFilter, setChurnRiskFilter] = useState<'ALL' | ChurnRiskLevel>('ALL');
   const [churnMinRecency, setChurnMinRecency] = useState<number>(0);
+  const [draftingChurnId, setDraftingChurnId] = useState<string | null>(null);
   const churnReqSeqRef = useRef<number>(0);
+
+  const handleSapaChurnCustomer = async (cust: ChurnRiskCustomer): Promise<void> => {
+    if (draftingChurnId === cust.id) return;
+    setDraftingChurnId(cust.id);
+    const fallbackMessage =
+      `Halo Kak ${cust.customerName}, apa kabar? Kami dari ${OUTLET_NAME} ingin menyapa Kakak. ` +
+      `Jika sedang ada tumpukan cucian, kami siap bantu jemput hari ini. Balas pesan ini ya Kak!`;
+
+    try {
+      const result = await openWhatsAppDraft({
+        request: {
+          context: 'CHURN_WINBACK',
+          customer_phone: cust.waNumber || cust.customerPhone,
+          customer_name: cust.customerName,
+          recency_hari: cust.recencyHari,
+        },
+        fallbackPhone: cust.waNumber || cust.customerPhone,
+        fallbackMessage,
+      });
+
+      if (result.popupBlocked) {
+        try {
+          await navigator.clipboard.writeText(result.draftText);
+          pushToast(
+            'info',
+            'Popup WhatsApp diblokir browser',
+            'Draf sapaan pelanggan sudah disalin ke clipboard.'
+          );
+        } catch {
+          pushToast('info', 'Popup WhatsApp diblokir browser', 'Izinkan popup untuk membuka WhatsApp.');
+        }
+      }
+    } finally {
+      setDraftingChurnId(null);
+    }
+  };
 
   const activeRange = useMemo(() => {
     const today = isoDateOffset(0);
@@ -733,7 +770,7 @@ export function CashRecapPage(): JSX.Element {
       setReportSource('backend');
       setLastSyncedLabel(formatClockWib(new Date()));
 
-      const filename = downloadCashReportPdf(freshReport);
+      const filename = await downloadCashReportPdf(freshReport);
 
       if (freshReport.is_empty) {
         pushToast(
@@ -1604,9 +1641,7 @@ export function CashRecapPage(): JSX.Element {
             <>
               <ul className="mt-4 divide-y divide-ink/[0.06]">
                 {visibleChurnRisks.map((cust) => {
-                  const waRetentionMsg =
-                    `Halo Kak ${cust.customerName}, apa kabar? Kami dari ${OUTLET_NAME} ingin menyapa Kakak. ` +
-                    `Jika sedang ada tumpukan cucian, kami siap bantu jemput hari ini. Balas pesan ini ya Kak!`;
+                  const isDrafting = draftingChurnId === cust.id;
                   return (
                     <li key={cust.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
                       <div className="min-w-0 flex-1">
@@ -1622,15 +1657,19 @@ export function CashRecapPage(): JSX.Element {
                         </p>
                         <p className="mt-1.5 max-w-[70ch] text-ui text-ink-2">{cust.recommendedAction}</p>
                       </div>
-                      <a
-                        href={toWhatsAppLink(cust.waNumber || cust.customerPhone, waRetentionMsg)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start rounded-full px-3.5 text-[13px] font-semibold text-success transition-colors duration-150 ease-out hover:bg-success-soft sm:self-center [&_svg]:size-4"
+                      <button
+                        type="button"
+                        disabled={isDrafting}
+                        onClick={() => void handleSapaChurnCustomer(cust)}
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start rounded-full px-3.5 text-[13px] font-semibold text-success transition-colors duration-150 ease-out hover:bg-success-soft disabled:opacity-55 sm:self-center [&_svg]:size-4"
                       >
-                        <Send aria-hidden="true" />
-                        Sapa via WA
-                      </a>
+                        {isDrafting ? (
+                          <Loader2 aria-hidden="true" className="motion-safe:animate-spin" />
+                        ) : (
+                          <Send aria-hidden="true" />
+                        )}
+                        {isDrafting ? 'Menyiapkan…' : 'Sapa via WA'}
+                      </button>
                     </li>
                   );
                 })}

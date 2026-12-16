@@ -5,6 +5,7 @@
 
 import { Request, Response } from 'express';
 import aiDsClient from '../services/aiDsClient.service';
+import { DraftMessageInput, generateContextualDraft } from '../services/aiDraft.service';
 import { PredictChurnRequest, WebsiteChatMessageInput } from '../types/aiDs.types';
 import requireUserId from '../utils/requestUser';
 import { success } from '../utils/response';
@@ -69,5 +70,19 @@ export const websiteChat = async (req: Request, res: Response): Promise<void> =>
       : 'Balasan asisten chat berhasil dimuat.',
     data: chatData,
     meta: { is_fallback: chatData.is_fallback },
+  });
+};
+
+export const draftMessage = async (req: Request, res: Response): Promise<void> => {
+  res.setHeader('Cache-Control', 'no-store');
+  const draft = await generateContextualDraft(req.body as DraftMessageInput);
+
+  success(res, {
+    statusCode: 200,
+    message: draft.is_fallback
+      ? 'Draf pesan WhatsApp dibuat menggunakan template lokal.'
+      : 'Draf pesan WhatsApp berhasil disusun.',
+    data: draft,
+    meta: { is_fallback: draft.is_fallback },
   });
 };

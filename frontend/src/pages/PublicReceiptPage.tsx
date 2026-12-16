@@ -22,6 +22,7 @@ import {
 import { uiStatusMeta } from '../utils/orderStatus';
 import { fetchPublicReceipt } from '../services/posApi';
 import { downloadReceiptPdf } from '../utils/pdfReceipt';
+import { getSavedOrderCashier } from '../utils/orderCashierStore';
 import { OUTLET_ADDRESS, OUTLET_HOURS, OUTLET_WA_DISPLAY, OUTLET_WA_PHONE } from '../config/outlet';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -175,47 +176,58 @@ export function PublicReceiptPage(): JSX.Element {
           : `${remote.service.laundry_type_name} · ${formatWeightId(remote.service.weight_kg)} kg`;
 
       hasRemoteLoadedRef.current = true;
-      setOrder((prev) => ({
-        id: remote.id,
-        orderCode: remote.order_code,
-        trackingCode: remote.tracking_code ?? prev?.trackingCode ?? null,
-        customerName: remote.customer_name,
-        customerPhone: prev?.customerPhone || remote.customer_phone_masked || OUTLET_WA_PHONE,
-        orderSource: remote.order_source,
-        serviceSummary,
-        serviceTab: remote.service.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
-        washModeLabel: remote.service.laundry_type_name,
-        packageLabel: remote.service.laundry_type,
-        weightKg: remote.service.weight_kg,
-        pricePerKg: remote.pricing.price_per_kg,
-        rawKiloanPrice: remote.pricing.kiloan_subtotal,
-        additionalFee: remote.pricing.additional_fee,
-        customSatuanPrice: remote.pricing.satuan_price,
-        selectedSatuan: prev?.selectedSatuan ?? [],
-        customDryCleanPrice: prev?.customDryCleanPrice ?? 0,
-        selectedDryClean: prev?.selectedDryClean ?? [],
-        subtotalRaw: remote.pricing.total_price,
-        roundingDelta: 0,
-        totalPrice: remote.pricing.total_price,
-        paymentStatus: remote.payment.status,
-        paymentMethod:
-          (remote.payment.methods?.[0] as OrderRecord['paymentMethod']) ??
-          prev?.paymentMethod ??
-          null,
-        amountPaid: remote.payment.amount_paid,
-        amountDue: remote.payment.amount_due,
-        cashReceived: prev?.cashReceived ?? remote.payment.amount_paid,
-        changeAmount: prev?.changeAmount ?? 0,
-        status: mappedStatus,
-        statusReason: remote.status_reason ?? null,
-        estimateSource: remote.estimated_completion.source ?? null,
-        createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
-        estimateDateLabel: est.dateLabel,
-        estimateTimeLabel: est.timeLabel,
-        estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
-        cashierName: prev?.cashierName || 'Kasir JB Laundry',
-        notes: prev?.notes || '',
-      }));
+      setOrder((prev) => {
+        const prevCashier =
+          prev?.cashierName &&
+          prev.cashierName !== 'Kasir Outlet' &&
+          prev.cashierName !== 'Kasir JB Laundry'
+            ? prev.cashierName
+            : null;
+        const resolvedCashier =
+          remote.cashier_name || getSavedOrderCashier(remote.id) || prevCashier || 'Kasir JB Laundry';
+
+        return {
+          id: remote.id,
+          orderCode: remote.order_code,
+          trackingCode: remote.tracking_code ?? prev?.trackingCode ?? null,
+          customerName: remote.customer_name,
+          customerPhone: prev?.customerPhone || remote.customer_phone_masked || OUTLET_WA_PHONE,
+          orderSource: remote.order_source,
+          serviceSummary,
+          serviceTab: remote.service.clothing_type === 'SATUAN' ? 'SATUAN' : 'KILOAN',
+          washModeLabel: remote.service.laundry_type_name,
+          packageLabel: remote.service.laundry_type,
+          weightKg: remote.service.weight_kg,
+          pricePerKg: remote.pricing.price_per_kg,
+          rawKiloanPrice: remote.pricing.kiloan_subtotal,
+          additionalFee: remote.pricing.additional_fee,
+          customSatuanPrice: remote.pricing.satuan_price,
+          selectedSatuan: prev?.selectedSatuan ?? [],
+          customDryCleanPrice: prev?.customDryCleanPrice ?? 0,
+          selectedDryClean: prev?.selectedDryClean ?? [],
+          subtotalRaw: remote.pricing.total_price,
+          roundingDelta: 0,
+          totalPrice: remote.pricing.total_price,
+          paymentStatus: remote.payment.status,
+          paymentMethod:
+            (remote.payment.methods?.[0] as OrderRecord['paymentMethod']) ??
+            prev?.paymentMethod ??
+            null,
+          amountPaid: remote.payment.amount_paid,
+          amountDue: remote.payment.amount_due,
+          cashReceived: prev?.cashReceived ?? remote.payment.amount_paid,
+          changeAmount: prev?.changeAmount ?? 0,
+          status: mappedStatus,
+          statusReason: remote.status_reason ?? null,
+          estimateSource: remote.estimated_completion.source ?? null,
+          createdAtLabel: `${dateInfo.shortDate} · ${dateInfo.timeWib.replace(' WIB', '')}`,
+          estimateDateLabel: est.dateLabel,
+          estimateTimeLabel: est.timeLabel,
+          estimateShortLabel: est.dateLabel.split(', ')[1] || est.dateLabel,
+          cashierName: resolvedCashier,
+          notes: prev?.notes || '',
+        };
+      });
     },
     []
   );
@@ -341,15 +353,12 @@ export function PublicReceiptPage(): JSX.Element {
   const receiptSteps = getReceiptSteps(order.orderSource);
   const activeStepIndex = getActiveStepIndex(order.status);
   const amountDue = order.amountDue ?? (order.paymentStatus === 'PAID' ? 0 : order.totalPrice);
-  const estimateTime = order.estimateTimeLabel.replace('pukul ', '').replace(' WIB', '');
 
   const shareText = `Nota Digital JB Laundry\nNo. Nota: #${order.orderCode}${
     order.trackingCode ? `\nKode Lacak: ${order.trackingCode}` : ''
   }\nPelanggan: ${order.customerName}\nTotal: ${formatRupiah(
     order.totalPrice
-  )} (${order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum lunas'})\nEstimasi selesai: ${order.estimateDateLabel} ${
-    order.estimateTimeLabel
-  }\nTautan: ${window.location.href}`;
+  )} (${order.paymentStatus === 'PAID' ? 'Lunas' : 'Belum lunas'})\nTautan: ${window.location.href}`;
   // Halaman publik hanya menerima nomor tersamar; tanpa nomor utuh, WhatsApp dibuka untuk memilih kontak sendiri.
   const canSendToCustomer =
     isAuthenticated && !order.customerPhone.includes('*') && isValidIndonesianPhone(order.customerPhone);
@@ -394,15 +403,6 @@ export function PublicReceiptPage(): JSX.Element {
                     <p>
                       <span className="font-bold">Pesanan dibatalkan.</span>{' '}
                       {order.statusReason || 'Hubungi kasir bila ada pertanyaan.'}
-                    </p>
-                  </div>
-                )}
-
-                {activeStepIndex >= 0 && activeStepIndex < receiptSteps.length && (
-                  <div className="mt-7 rounded-inset bg-canvas px-4 py-3.5">
-                    <p className="text-caption font-semibold text-ink-3">Estimasi selesai</p>
-                    <p className="mt-0.5 text-section font-bold text-ink">
-                      {order.estimateDateLabel} · pukul {estimateTime}
                     </p>
                   </div>
                 )}
@@ -515,9 +515,11 @@ export function PublicReceiptPage(): JSX.Element {
                 Ketentuan pengambilan
               </h2>
               <ul className="mt-2 list-disc space-y-1 pl-5 text-ui text-ink-2 marker:text-ink-3">
-                <li>Tunjukkan nota ini (layar HP atau cetak) saat mengambil cucian.</li>
-                <li>Cek cucian di tempat. Keluhan paling lambat 1×24 jam setelah diambil.</li>
-                <li>Cucian yang tidak diambil lebih dari 30 hari di luar tanggung jawab kami.</li>
+                <li>Cucian yang rusak, kelunturan atau menyusut karena sifat bahan pakaian, adalah resiko konsumen.</li>
+                <li>Pengaduan atau komplain kami layani 1x24 jam setelah pengambilan. Lebih dari itu tidak kami proses.</li>
+                <li>Penggantian atas kerusakan dan kehilangan pakaian 10 kali dari harga cucian, maksimal Rp. 100.000,-</li>
+                <li>Harap hitung dan periksa jumlah pakaian pada saat sebelum pencucian. Pastikan yang Anda hitung sesuai dengan jumlah yang tertulis di nota.</li>
+                <li>Barang yang tidak diambil setelah 30 hari dari tanggal pencucian, jika terjadi kerusakan atau kehilangan kami tidak bertanggung jawab atau ganti rugi.</li>
               </ul>
               {order.notes && (
                 <p className="mt-3 text-ui text-ink-3">
@@ -543,7 +545,9 @@ export function PublicReceiptPage(): JSX.Element {
             </div>
 
             <p className="no-print mt-8 text-center text-caption text-ink-3">
-              {OUTLET_ADDRESS} · {OUTLET_HOURS}
+              {OUTLET_ADDRESS}
+              <br />
+              WA: {OUTLET_WA_DISPLAY} · {OUTLET_HOURS}
               <br />
               Halaman ini bisa dibuka tanpa login.
             </p>

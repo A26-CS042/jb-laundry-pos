@@ -91,7 +91,7 @@ export const resetDatabase = async (): Promise<void> => {
     throw new Error(`Menolak mengosongkan database "${db}" karena bukan database uji (_test).`);
   }
   await prisma.$executeRawUnsafe(
-    'TRUNCATE TABLE "ai_parsing_logs", "transactions", "orders", "daily_cash_recap", "services", "settings", "users" RESTART IDENTITY CASCADE'
+    'TRUNCATE TABLE "ai_parsing_logs", "transactions", "orders", "services", "settings", "users" RESTART IDENTITY CASCADE'
   );
   await prisma.service.createMany({ data: tariffs });
   await prisma.setting.createMany({ data: settings });

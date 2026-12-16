@@ -131,10 +131,11 @@ export function OrderSummaryPayment({
   const isExactCashSelected =
     pricing.totalPrice > 0 && cashReceived === pricing.totalPrice;
 
+  const roundingUnitLabel = formatRupiah(roundingRule.unit);
   const roundingLabel =
     roundingRule.mode === 'FLOOR'
-      ? 'Pembulatan tunai ke bawah (ribuan)'
-      : 'Pembulatan tunai (ribuan terdekat)';
+      ? `Pembulatan kiloan ke bawah (${roundingUnitLabel})`
+      : `Pembulatan kiloan (${roundingUnitLabel} terdekat)`;
 
   const totalPriceFormatted = formatRupiah(pricing.totalPrice);
 
@@ -283,13 +284,6 @@ export function OrderSummaryPayment({
               <span className="tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                 {formatRupiah(pricing.roundingDelta)}
               </span>
-            </div>
-          )}
-
-          {!payLater && paymentMethod !== 'CASH' && pricing.subtotalRaw % 1000 !== 0 && (
-            <div className="flex items-center justify-between gap-2 text-xs text-slate-500 leading-[18px]">
-              <span>Pembulatan</span>
-              <span>Tidak berlaku ({paymentMethod === 'QRIS' ? 'QRIS' : 'Transfer'} bayar penuh)</span>
             </div>
           )}
 

@@ -14,7 +14,7 @@ import AppError from '../utils/appError';
 import { formatDateTimeId, formatRupiah, formatWeightKg, PAYMENT_METHOD_LABELS } from '../utils/format';
 import { maskPhone, toWaNumber } from '../utils/phone';
 import { normalizeTrackingCode } from '../utils/orderCode';
-import { IRONING_SERVICES, resolveSlaHours } from './pricing.service';
+import { IRONING_SERVICES, isWashOnlyReguler, resolveSlaHours } from './pricing.service';
 
 const HOUR_MS = 3_600_000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -27,7 +27,10 @@ export interface ReceiptServiceInfo {
   additional?: ServiceInfo;
 }
 
-export type OrderWithTransactions = Order & { transactions: Transaction[] };
+export type OrderWithTransactions = Order & {
+  transactions: Transaction[];
+  creator?: { name: string } | null;
+};
 
 const humanizeCode = (code: string): string =>
   code
@@ -48,14 +51,16 @@ const cleanText = (value: string): string =>
  * untuk KHUSUS (setrika saja) SLA mengikuti varian setrika yang dipilih.
  */
 export const estimateCompletion = (
-  order: Pick<Order, 'estimated_completion_at' | 'estimate_source' | 'created_at' | 'laundry_type'>,
+  order: Pick<Order, 'estimated_completion_at' | 'estimate_source' | 'created_at' | 'laundry_type'> & {
+    additional_service?: Order['additional_service'];
+  },
   info: ReceiptServiceInfo
 ): { at: Date | null; source: EstimateSource | null } => {
   if (order.estimated_completion_at) {
     // Sebelum snapshot SLA ada, kolom ini hanya diisi prediksi DS, jadi nilai lama tanpa sumber dianggap MODEL.
     return { at: order.estimated_completion_at, source: order.estimate_source ?? 'MODEL' };
   }
-  const hours = resolveSlaHours(order.laundry_type, info.laundry, info.additional);
+  const hours = resolveSlaHours(order.laundry_type, info.laundry, info.additional, order.additional_service);
   if (!hours) {
     return { at: null, source: null };
   }
@@ -83,6 +88,7 @@ export const buildReceipt = (
     customer_phone_masked: maskPhone(order.customer_phone),
     order_source: order.order_source,
     order_status: order.order_status,
+    cashier_name: order.creator?.name ?? null,
     created_at: order.created_at,
     service: {
       clothing_type: order.clothing_type,
@@ -116,7 +122,14 @@ export type Receipt = ReturnType<typeof buildReceipt>;
 const serviceLine = (receipt: Receipt): string => {
   const { service } = receipt;
   const isIroningOnly = service.laundry_type === 'KHUSUS' && IRONING_SERVICES.has(service.additional_service);
-  const label = isIroningOnly ? service.additional_service_name : service.laundry_type_name;
+  const useAdditionalName =
+    isIroningOnly ||
+    (service.clothing_type !== 'SATUAN' &&
+      isWashOnlyReguler(
+        service.laundry_type as Order['laundry_type'],
+        service.additional_service as Order['additional_service']
+      ));
+  const label = useAdditionalName ? service.additional_service_name : service.laundry_type_name;
   const weight = formatWeightKg(service.weight_kg);
 
   if (service.clothing_type === 'SATUAN') return `Layanan: Cucian satuan (${label})`;
@@ -164,7 +177,14 @@ export const buildWhatsAppText = (receipt: Receipt): string => {
   const { service } = receipt;
   const hasExtra =
     service.additional_service !== 'TIDAK_ADA' &&
-    !(service.laundry_type === 'KHUSUS' && IRONING_SERVICES.has(service.additional_service));
+    !(service.laundry_type === 'KHUSUS' && IRONING_SERVICES.has(service.additional_service)) &&
+    !(
+      service.clothing_type !== 'SATUAN' &&
+      isWashOnlyReguler(
+        service.laundry_type as Order['laundry_type'],
+        service.additional_service as Order['additional_service']
+      )
+    );
   const status = statusLine(receipt);
 
   const lines = [
@@ -274,7 +294,10 @@ const loadOrderByWhere = async (
 ): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> => {
   const order = await prisma.order.findUnique({
     where,
-    include: { transactions: { orderBy: { paid_at: 'asc' } } },
+    include: {
+      transactions: { orderBy: { paid_at: 'asc' } },
+      creator: { select: { name: true } },
+    },
   });
   if (!order) {
     throw new AppError(404, notFoundMessage);
@@ -300,7 +323,7 @@ const loadOrderByWhere = async (
   };
 };
 
-const loadOrder = async (id: string): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> =>
+export const loadOrder = async (id: string): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> =>
   loadOrderByWhere({ id }, 'Nota tidak ditemukan. Periksa kembali tautan nota Anda.');
 
 export const trackPublicOrder = async (rawCode: string): Promise<PublicOrderTrack> => {

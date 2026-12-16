@@ -62,6 +62,7 @@ import {
   fetchTariffCatalog,
 } from '../services/posApi';
 import { generatePaymentIdempotencyKey } from '../utils/transactions';
+import { saveOrderCashier } from '../utils/orderCashierStore';
 
 interface ApiErrorShape {
   message?: string;
@@ -278,7 +279,7 @@ export function CashierPosPage(): JSX.Element {
     );
   }, [dryCleanQuantities]);
 
-  const applyRounding = paymentSchedule !== 'LATER' && paymentMethod === 'CASH';
+  const applyRounding = true;
 
   const pricing = useMemo(
     () =>
@@ -723,6 +724,13 @@ export function CashierPosPage(): JSX.Element {
       }
 
       const finalTotal = authoritativeTotal;
+      const finalPricePerKg = activeOrder.price_per_kg || pricing.pricePerKg;
+      const finalRawKiloan =
+        serviceTab === 'KILOAN' && validWeightKg > 0
+          ? Math.round((Math.round(validWeightKg * 100) * finalPricePerKg) / 100)
+          : 0;
+      const finalAdditionalFee = activeOrder.additional_fee ?? pricing.additionalFee;
+      const finalSubtotalRaw = finalRawKiloan + finalAdditionalFee + pricing.combinedSatuanPrice;
       const finalChange =
         paymentSchedule === 'FULL' && paymentMethod === 'CASH'
           ? Math.max(0, cashReceived - finalTotal)
@@ -742,15 +750,15 @@ export function CashierPosPage(): JSX.Element {
         washModeLabel,
         packageLabel,
         weightKg: validWeightKg,
-        pricePerKg: activeOrder.price_per_kg || pricing.pricePerKg,
-        rawKiloanPrice: pricing.rawKiloanPrice,
-        additionalFee: activeOrder.additional_fee ?? pricing.additionalFee,
+        pricePerKg: finalPricePerKg,
+        rawKiloanPrice: finalRawKiloan,
+        additionalFee: finalAdditionalFee,
         customSatuanPrice,
         customDryCleanPrice,
         selectedSatuan,
         selectedDryClean,
-        subtotalRaw: pricing.subtotalRaw,
-        roundingDelta: finalTotal - pricing.subtotalRaw,
+        subtotalRaw: finalSubtotalRaw,
+        roundingDelta: finalTotal - finalSubtotalRaw,
         totalPrice: finalTotal,
         paymentStatus: recordedPaymentStatus,
         paymentMethod: paymentSchedule === 'LATER' ? null : paymentMethod,
@@ -763,9 +771,12 @@ export function CashierPosPage(): JSX.Element {
         changeAmount: finalChange,
         estimateDateLabel: finalEstimate.dateLabel,
         estimateTimeLabel: finalEstimate.timeLabel,
+        cashierName: activeOrder.cashier_name || user.name,
         notes: notes.trim(),
         createdAt: activeOrder.created_at,
       };
+
+      saveOrderCashier(activeOrder.id, receiptObj.cashierName || user.name);
 
       const satuanShortList = [
         ...selectedSatuan.map((s) => `${s.item.name} ×${s.quantity}`),
@@ -794,13 +805,13 @@ export function CashierPosPage(): JSX.Element {
         packageLabel: `${packageLabel} (${activeTariffMap[speedPackage].durationLabel})`,
         weightKg: validWeightKg,
         pricePerKg: receiptObj.pricePerKg,
-        rawKiloanPrice: pricing.rawKiloanPrice,
+        rawKiloanPrice: finalRawKiloan,
         additionalFee: receiptObj.additionalFee,
         customSatuanPrice,
         customDryCleanPrice,
         selectedSatuan,
         selectedDryClean,
-        subtotalRaw: pricing.subtotalRaw,
+        subtotalRaw: finalSubtotalRaw,
         roundingDelta: receiptObj.roundingDelta,
         totalPrice: finalTotal,
         paymentStatus: receiptObj.paymentStatus,
@@ -814,7 +825,7 @@ export function CashierPosPage(): JSX.Element {
         estimateDateLabel: finalEstimate.dateLabel,
         estimateTimeLabel: finalEstimate.timeLabel,
         estimateShortLabel: `${finalEstimate.dateLabel.split(', ')[1] || finalEstimate.dateLabel} · ${finalEstimate.timeLabel.replace('pukul ', '').replace(' WIB', '')}`,
-        cashierName: user.name,
+        cashierName: activeOrder.cashier_name || user.name,
         notes: notes.trim(),
       });
 
@@ -984,7 +995,7 @@ export function CashierPosPage(): JSX.Element {
                 setServiceTab(tab);
               }}
               onWashModeChange={(mode) => {
-                if (mode === 'IRON_ONLY') setHasTreatment(false);
+                if (mode !== 'COMPLETE') setHasTreatment(false);
                 setWashMode(mode);
               }}
               onSpeedPackageChange={setSpeedPackage}

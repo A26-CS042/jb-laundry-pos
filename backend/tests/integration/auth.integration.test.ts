@@ -60,6 +60,7 @@ const cashierCalls = (orderId: string): Call[] => [
   ['GET', '/orders'],
   ['GET', `/orders/${orderId}`],
   ['GET', `/orders/${orderId}/whatsapp-link`],
+  ['GET', '/transactions'],
   ['POST', '/transactions', { order_id: orderId, payment_method: 'CASH', amount: 1000 }],
   ['POST', '/ai/parse-whatsapp', { raw_chat_text: 'Halo kak mau cuci kiloan 5 kg ya' }],
   ['GET', '/auth/me'],

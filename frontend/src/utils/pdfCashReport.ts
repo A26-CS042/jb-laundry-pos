@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { CashReportData } from '../types/pos';
 import { OUTLET_ADDRESS, OUTLET_WA_DISPLAY } from '../config/outlet';
+import jbWordmarkPng from '../assets/brand/jb-wordmark.png';
 import { formatRupiah, formatWeightId } from './format';
 
 const PAGE_WIDTH_MM = 210;
@@ -8,6 +9,45 @@ const PAGE_HEIGHT_MM = 297;
 const MARGIN_MM = 14;
 const CONTENT_WIDTH_MM = PAGE_WIDTH_MM - MARGIN_MM * 2;
 const BOTTOM_SAFE_Y = PAGE_HEIGHT_MM - 18;
+// Rasio PNG resmi jb-wordmark.png (1355 x 298)
+const WORDMARK_WIDTH_MM = 42;
+const WORDMARK_HEIGHT_MM = Number(((WORDMARK_WIDTH_MM * 298) / 1355).toFixed(2));
+
+let cachedWordmarkDataUrl: string | null | undefined;
+
+async function loadWordmarkPngDataUrl(): Promise<string | null> {
+  if (cachedWordmarkDataUrl !== undefined) {
+    return cachedWordmarkDataUrl;
+  }
+  if (typeof window === 'undefined' || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth || 1355;
+        canvas.height = img.naturalHeight || 298;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0);
+        const dataUrl = canvas.toDataURL('image/png');
+        cachedWordmarkDataUrl = dataUrl;
+        resolve(dataUrl);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = jbWordmarkPng;
+  });
+}
 
 function formatSharePercent(amount: number, total: number): string {
   if (total <= 0) return '0,0%';
@@ -30,7 +70,10 @@ function fitTextSingleLine(doc: jsPDF, text: string, maxWidth: number): string {
 /**
  * Membangun dokumen PDF Laporan Rekapitulasi Kas ukuran A4 menggunakan jsPDF.
  */
-export function buildCashReportPdfDocument(report: CashReportData): jsPDF {
+export function buildCashReportPdfDocument(
+  report: CashReportData,
+  logoDataUrl?: string | null
+): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -48,49 +91,74 @@ export function buildCashReportPdfDocument(report: CashReportData): jsPDF {
     }
   };
 
-  // Kop Resmi JB Laundry
-  doc.setFillColor(12, 74, 166);
-  doc.roundedRect(MARGIN_MM, y, 10, 10, 2, 2, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
-  doc.text('JB', MARGIN_MM + 5, y + 6.4, { align: 'center' });
+  // Kop Resmi JB Laundry: 2 kolom tegas terpisah (kiri 100mm, gutter 8mm, kanan 74mm)
+  const leftMaxWidth = 100;
+  const rightMaxWidth = 74;
+  const rightX = PAGE_WIDTH_MM - MARGIN_MM;
 
-  doc.setTextColor(15, 23, 42);
-  doc.setFontSize(13);
-  doc.text(report.report.business_name || 'JB Laundry', MARGIN_MM + 13, y + 4.5);
+  let leftY = y;
+  if (logoDataUrl) {
+    doc.addImage(logoDataUrl, 'PNG', MARGIN_MM, y, WORDMARK_WIDTH_MM, WORDMARK_HEIGHT_MM, undefined, 'FAST');
+    leftY = y + WORDMARK_HEIGHT_MM + 3.4;
+  } else {
+    doc.setFillColor(12, 74, 166);
+    doc.roundedRect(MARGIN_MM, y, 9, 9, 1.8, 1.8, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.text('JB', MARGIN_MM + 4.5, y + 5.8, { align: 'center' });
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(12);
+    doc.text(report.report.business_name || 'JB Laundry', MARGIN_MM + 11.5, y + 6);
+    leftY = y + 12.2;
+  }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(100, 116, 139);
-  doc.text(
-    `Java Brothers | ${OUTLET_ADDRESS} | WA ${OUTLET_WA_DISPLAY}`,
-    MARGIN_MM + 13,
-    y + 9
-  );
+  const addressLines = doc.splitTextToSize(OUTLET_ADDRESS, leftMaxWidth) as string[];
+  for (const line of addressLines) {
+    doc.text(line, MARGIN_MM, leftY);
+    leftY += 3.6;
+  }
+  const waLines = doc.splitTextToSize(`WA: ${OUTLET_WA_DISPLAY}`, leftMaxWidth) as string[];
+  for (const line of waLines) {
+    doc.text(line, MARGIN_MM, leftY);
+    leftY += 3.6;
+  }
 
+  let rightY = y + 4.2;
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text(report.report.title, PAGE_WIDTH_MM - MARGIN_MM, y + 4.2, { align: 'right' });
+  const titleLines = doc.splitTextToSize(report.report.title, rightMaxWidth) as string[];
+  for (const line of titleLines) {
+    doc.text(line, rightX, rightY, { align: 'right' });
+    rightY += 4.6;
+  }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
-  doc.text(
+  const periodLines = doc.splitTextToSize(
     `Periode: ${report.report.period.label} (${report.report.period.days} hari)`,
-    PAGE_WIDTH_MM - MARGIN_MM,
-    y + 8.2,
-    { align: 'right' }
-  );
-  doc.text(
+    rightMaxWidth
+  ) as string[];
+  for (const line of periodLines) {
+    doc.text(line, rightX, rightY, { align: 'right' });
+    rightY += 3.8;
+  }
+  const generatedLines = doc.splitTextToSize(
     `Dicetak: ${report.report.generated_at_label}`,
-    PAGE_WIDTH_MM - MARGIN_MM,
-    y + 12,
-    { align: 'right' }
-  );
+    rightMaxWidth
+  ) as string[];
+  for (const line of generatedLines) {
+    doc.text(line, rightX, rightY, { align: 'right' });
+    rightY += 3.8;
+  }
 
-  y += 15;
+  y = Math.max(leftY, rightY) + 1.5;
   doc.setDrawColor(12, 74, 166);
   doc.setLineWidth(0.6);
   doc.line(MARGIN_MM, y, PAGE_WIDTH_MM - MARGIN_MM, y);
@@ -378,8 +446,9 @@ export function buildCashReportPdfDocument(report: CashReportData): jsPDF {
 /**
  * Mengunduh Laporan Rekap Kas sebagai file PDF A4 langsung ke perangkat pengguna.
  */
-export function downloadCashReportPdf(report: CashReportData): string {
-  const doc = buildCashReportPdfDocument(report);
+export async function downloadCashReportPdf(report: CashReportData): Promise<string> {
+  const logoDataUrl = await loadWordmarkPngDataUrl();
+  const doc = buildCashReportPdfDocument(report, logoDataUrl);
   const { from, to } = report.report.period;
   const filename =
     from === to

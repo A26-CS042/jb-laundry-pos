@@ -2,6 +2,7 @@ import React from 'react';
 import { CashReportData } from '../../types/pos';
 import { OUTLET_ADDRESS, OUTLET_WA_DISPLAY } from '../../config/outlet';
 import { formatRupiah, formatWeightId } from '../../utils/format';
+import { Wordmark } from '../brand/Wordmark';
 
 export interface CashReportPrintTemplateProps {
   report: CashReportData;
@@ -41,22 +42,14 @@ export function CashReportPrintTemplate({
   return (
     <div className="hidden print:block bg-white text-slate-900">
       {/* Kop Resmi JB Laundry */}
-      <header className="print-avoid-break pb-4 border-b-2 border-brand-600 flex items-start justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-brand-600 text-white flex items-center justify-center font-extrabold text-sm shrink-0">
-            JB
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-slate-900 leading-tight">
-              {report.report.business_name}
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Java Brothers · {OUTLET_ADDRESS} · WA {OUTLET_WA_DISPLAY}
-            </p>
-          </div>
+      <header className="print-avoid-break pb-4 border-b-2 border-brand-600 flex items-start justify-between gap-6">
+        <div className="max-w-[58%] min-w-0">
+          <Wordmark className="h-8 w-auto" />
+          <p className="text-xs text-slate-600 mt-1.5 leading-snug">{OUTLET_ADDRESS}</p>
+          <p className="text-xs text-slate-500 mt-0.5">WA: {OUTLET_WA_DISPLAY}</p>
         </div>
 
-        <div className="text-right">
+        <div className="max-w-[38%] shrink-0 text-right">
           <p className="text-sm font-bold text-slate-900">{report.report.title}</p>
           <p className="text-xs text-slate-600 mt-0.5">
             Periode: {report.report.period.label} ({report.report.period.days} hari)

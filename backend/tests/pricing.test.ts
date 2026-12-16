@@ -31,7 +31,7 @@ const tariffs: TariffTable = {
     SETRIKA_EXPRESS: { pricing_unit: 'PER_KG', price: 8000 },
     SETRIKA_KILAT: { pricing_unit: 'PER_KG', price: 10000 },
     TREATMENT: { pricing_unit: 'PER_ORDER', price: 10000 },
-    LAINNYA: { pricing_unit: 'PER_ORDER', price: 0 },
+    LAINNYA: { pricing_unit: 'PER_KG', price: 5000, default_duration_hours: 48 },
   },
 };
 
@@ -169,4 +169,72 @@ test('rejects a laundry type whose tariff is missing or inactive', () => {
     422,
     'laundry_type'
   );
+});
+
+test('rejects SATUAN order when selected laundry_type tariff is inactive or missing', () => {
+  const withoutKilat: TariffTable = { ...tariffs, laundry: { ...tariffs.laundry, KILAT: undefined } };
+  assertAppError(
+    () =>
+      calculateOrderPrice(
+        {
+          clothing_type: 'SATUAN',
+          laundry_type: 'KILAT',
+          additional_service: 'TIDAK_ADA',
+          weight_kg: 0,
+          satuan_price: 35_000,
+        },
+        withoutKilat,
+        nearest
+      ),
+    422,
+    'laundry_type'
+  );
+});
+
+test('rejects SATUAN order when selected additional_service tariff is inactive or missing', () => {
+  const withoutTreatment: TariffTable = { ...tariffs, additional: { ...tariffs.additional, TREATMENT: undefined } };
+  assertAppError(
+    () =>
+      calculateOrderPrice(
+        {
+          clothing_type: 'SATUAN',
+          laundry_type: 'KHUSUS',
+          additional_service: 'TREATMENT',
+          weight_kg: 0,
+          satuan_price: 35_000,
+        },
+        withoutTreatment,
+        nearest
+      ),
+    422,
+    'additional_service'
+  );
+});
+
+test('Cuci Saja / Cuci Kering (REGULER + LAINNYA) uses LAINNYA PER_KG tariff and 48h SLA', () => {
+  const withSla: TariffTable = {
+    laundry: { ...tariffs.laundry, REGULER: { pricing_unit: 'PER_KG', price: 7000, default_duration_hours: 72 } },
+    additional: { ...tariffs.additional },
+  };
+  const breakdown = calculateOrderPrice(
+    { clothing_type: 'BIASA', laundry_type: 'REGULER', additional_service: 'LAINNYA', weight_kg: 3.5, satuan_price: 0 },
+    withSla,
+    nearest
+  );
+  assert.deepEqual(breakdown, {
+    price_per_kg: 5000,
+    kiloan_subtotal: 18000, // 3.5 * 5000 = 17.500 -> nearest half-up 18.000
+    additional_fee: 0,
+    satuan_price: 0,
+    total_price: 18000,
+  });
+  assert.equal(resolveSlaHours('REGULER', withSla.laundry.REGULER, withSla.additional.LAINNYA, 'LAINNYA'), 48);
+
+  const expressPlusLainnya = calculateOrderPrice(
+    { clothing_type: 'BIASA', laundry_type: 'EXPRESS', additional_service: 'LAINNYA', weight_kg: 3, satuan_price: 0 },
+    withSla,
+    nearest
+  );
+  assert.equal(expressPlusLainnya.price_per_kg, 10000);
+  assert.equal(expressPlusLainnya.total_price, 30000);
 });

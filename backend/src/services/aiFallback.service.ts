@@ -3,7 +3,7 @@
  * Dipakai saat microservice FastAPI offline, timeout, atau mengembalikan format tidak valid.
  */
 
-import { AdditionalService, ClothingType, LaundryType } from '@prisma/client';
+import { AdditionalService, ClothingType, LaundryType, Service } from '@prisma/client';
 import {
   ParseChatData,
   PredictChurnRequest,
@@ -13,6 +13,7 @@ import {
   WhatsAppIntent,
 } from '../types/aiDs.types';
 import { extractTrackingCodeFromText } from '../utils/orderCode';
+import { getActiveServices } from './tariff.service';
 
 const EMBEDDED_UUID_RE = /(?<![0-9a-fA-F])([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?![0-9a-fA-F])/i;
 
@@ -118,8 +119,11 @@ export const parseLocally3D = (rawChatText: string): ParseChatData => {
     if (/treatment|noda/.test(lower)) {
       additionalService = 'TREATMENT';
       serviceName = `${serviceName} + Treatment`;
-    } else if (/cuci\s*(?:aja|saja)|tanpa\s*setrika/.test(lower)) {
+    } else if (/cuci\s*(?:aja|saja|kering|lipat)|tanpa\s*setrika/.test(lower)) {
       additionalService = 'LAINNYA';
+      if (laundryType === 'REGULER') {
+        serviceName = 'Cuci Kering / Cuci Saja';
+      }
     }
   }
 
@@ -220,64 +224,140 @@ const buildFaqReply = (rawText: string): string => {
   return 'Halo, Kak! Selamat datang di JB Laundry. Saya bisa bantu cek daftar tarif layanan, ajukan jemput cucian lewat Form Pick-Up, atau lacak status nota Anda.';
 };
 
-const KILOAN_TARIFF_GROUP = {
-  items: [
-    { label: 'Cuci Komplit Reguler', meta: '3 hari', price: 'Rp7.000/kg', highlighted: false },
-    { label: 'Cuci Komplit Express', meta: '24 jam', price: 'Rp10.000/kg', highlighted: true },
-    { label: 'Cuci Komplit Kilat', meta: '12 jam', price: 'Rp12.000/kg', highlighted: false },
-    { label: 'Treatment Noda / Khusus', meta: 'Per nota', price: '+Rp10.000', highlighted: false },
-  ],
+interface FallbackPriceItem {
+  label: string;
+  meta: string;
+  price: string;
+  highlighted: boolean;
+}
+
+interface FallbackPriceGroup {
+  items: FallbackPriceItem[];
+}
+
+export const STATIC_FALLBACK_PRICE_GROUPS: {
+  kiloan: FallbackPriceGroup;
+  setrika: FallbackPriceGroup;
+  satuan: FallbackPriceGroup;
+} = {
+  kiloan: {
+    items: [
+      { label: 'Cuci Komplit Reguler', meta: '3 hari', price: 'Rp7.000/kg', highlighted: false },
+      { label: 'Cuci Komplit Express', meta: '24 jam', price: 'Rp10.000/kg', highlighted: true },
+      { label: 'Cuci Komplit Kilat', meta: '12 jam', price: 'Rp12.000/kg', highlighted: false },
+      { label: 'Cuci Kering / Cuci Saja (Tanpa Setrika)', meta: '2 hari', price: 'Rp5.000/kg', highlighted: false },
+      { label: 'Treatment Noda / Khusus', meta: 'Per nota', price: '+Rp10.000', highlighted: false },
+    ],
+  },
+  setrika: {
+    items: [
+      { label: 'Setrika', meta: 'Per kg', price: 'Rp6.000/kg', highlighted: false },
+      { label: 'Setrika Express', meta: '24 jam', price: 'Rp8.000/kg', highlighted: true },
+      { label: 'Setrika Kilat', meta: '12 jam', price: 'Rp10.000/kg', highlighted: false },
+      { label: 'Treatment Noda / Khusus', meta: 'Per nota', price: '+Rp10.000', highlighted: false },
+    ],
+  },
+  satuan: {
+    items: [
+      { label: 'Bed Cover / Selimut', meta: 'Per pcs', price: 'Mulai Rp25.000', highlighted: false },
+      { label: 'Sprei', meta: 'Per pcs', price: 'Mulai Rp15.000', highlighted: false },
+      { label: 'Jas / Blazer / Gaun', meta: 'Per pcs', price: 'Mulai Rp25.000', highlighted: false },
+      { label: 'Dry Clean', meta: 'Per item', price: '+Rp14.000/item', highlighted: true },
+    ],
+  },
 };
 
-const SETRIKA_TREATMENT_GROUP = {
-  items: [
-    { label: 'Setrika', meta: 'Per kg', price: 'Rp6.000/kg', highlighted: false },
-    { label: 'Setrika Express', meta: '24 jam', price: 'Rp8.000/kg', highlighted: true },
-    { label: 'Setrika Kilat', meta: '12 jam', price: 'Rp10.000/kg', highlighted: false },
-    { label: 'Treatment Noda / Khusus', meta: 'Per nota', price: '+Rp10.000', highlighted: false },
-  ],
+const formatDurationMeta = (hours: number | null | undefined, pricingUnit: Service['pricing_unit']): string => {
+  if (pricingUnit === 'PER_ORDER') return 'Per nota';
+  if (!hours || hours <= 0) return 'Per kg';
+  if (hours >= 48 && hours % 24 === 0) return `${hours / 24} hari`;
+  return `${hours} jam`;
 };
 
-const SATUAN_TARIFF_GROUP = {
-  items: [
-    { label: 'Bed Cover / Selimut', meta: 'Per pcs', price: 'Mulai Rp25.000', highlighted: false },
-    { label: 'Sprei', meta: 'Per pcs', price: 'Mulai Rp15.000', highlighted: false },
-    { label: 'Jas / Blazer / Gaun', meta: 'Per pcs', price: 'Mulai Rp25.000', highlighted: false },
-    { label: 'Dry Clean', meta: 'Per item', price: '+Rp14.000/item', highlighted: true },
-  ],
+const formatTariffPriceLabel = (price: number, pricingUnit: Service['pricing_unit']): string => {
+  const formatted = `Rp${price.toLocaleString('id-ID')}`;
+  return pricingUnit === 'PER_ORDER' ? `+${formatted}` : `${formatted}/kg`;
 };
 
-const buildTariffFallback = (rawText: string): { text: string; block: Record<string, unknown> } => {
+const buildDynamicPriceGroups = (services: Service[]): {
+  kiloan: FallbackPriceGroup;
+  setrika: FallbackPriceGroup;
+  satuan: FallbackPriceGroup;
+} | null => {
+  // Filter price > 0 agar item nol struktural (KHUSUS / TIDAK_ADA) tidak muncul Rp0 di tabel harga.
+  const paid = services.filter((s) => s.is_active && s.price > 0);
+  if (paid.length === 0) return null;
+
+  const toItem = (s: Service): FallbackPriceItem => ({
+    label: s.name,
+    meta: formatDurationMeta(s.default_duration_hours, s.pricing_unit),
+    price: formatTariffPriceLabel(s.price, s.pricing_unit),
+    highlighted: s.code === 'EXPRESS' || s.code === 'SETRIKA_EXPRESS',
+  });
+
+  const laundry = paid.filter((s) => s.dimension === 'LAUNDRY_TYPE').map(toItem);
+  const washOnly = paid.filter((s) => s.dimension === 'ADDITIONAL_SERVICE' && s.code === 'LAINNYA').map(toItem);
+  const treatment = paid.filter((s) => s.dimension === 'ADDITIONAL_SERVICE' && s.code === 'TREATMENT').map(toItem);
+  const setrika = paid
+    .filter((s) => s.dimension === 'ADDITIONAL_SERVICE' && s.code.startsWith('SETRIKA'))
+    .map(toItem);
+
+  return {
+    kiloan: { items: [...laundry, ...washOnly, ...treatment] },
+    setrika: { items: [...setrika, ...treatment] },
+    satuan: STATIC_FALLBACK_PRICE_GROUPS.satuan,
+  };
+};
+
+const buildTariffFallback = async (
+  rawText: string,
+  loadServices: () => Promise<Service[]>
+): Promise<{ text: string; block: Record<string, unknown>; kbSource: 'db_dynamic_fallback' | 'local_static_fallback' }> => {
+  let priceGroups = STATIC_FALLBACK_PRICE_GROUPS;
+  let kbSource: 'db_dynamic_fallback' | 'local_static_fallback' = 'local_static_fallback';
+
+  try {
+    const dbServices = await loadServices();
+    const dynamic = buildDynamicPriceGroups(dbServices);
+    if (dynamic) {
+      priceGroups = dynamic;
+      kbSource = 'db_dynamic_fallback';
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[WARN] [AI Chat Fallback] Gagal memuat tarif DB; memakai tarif statis: ${msg}`);
+  }
+
   const lower = rawText.toLowerCase();
   const asksSetrika = /setrika|gosok|treatment|noda/.test(lower);
   const asksSatuan = /satuan|dry\s*clean|bed\s*cover|bedcover|sprei|selimut|gorden|jas|blazer|sepatu|tas|boneka/.test(lower);
-  const asksKiloan = /kilo|kg|reguler|express|ekspres|kilat|komplit/.test(lower);
+  const asksKiloan = /kilo|kg|reguler|express|ekspres|kilat|komplit|cuci\s*(?:saja|aja|kering|lipat)/.test(lower);
 
-  const groups: Array<{ items: Array<{ label: string; meta: string; price: string; highlighted: boolean }> }> = [];
+  const groups: FallbackPriceGroup[] = [];
   let text =
     'Berikut daftar tarif resmi JB Laundry. Harga kiloan final dihitung setelah cucian ditimbang di outlet ya, Kak.';
   let footnote = 'Harga final setelah ditimbang di outlet.';
 
   if (asksSetrika && !asksSatuan && !asksKiloan) {
-    groups.push(SETRIKA_TREATMENT_GROUP);
+    if (priceGroups.setrika.items.length > 0) groups.push(priceGroups.setrika);
     text = 'Berikut tarif layanan setrika (tanpa cuci) & treatment noda di JB Laundry ya, Kak.';
     footnote = 'Khusus layanan setrika (non-cuci) & penanganan noda membandel.';
   } else if (asksSatuan && !asksKiloan && !asksSetrika) {
-    groups.push(SATUAN_TARIFF_GROUP);
+    groups.push(priceGroups.satuan);
     text = 'Berikut estimasi tarif layanan satuan & dry clean di JB Laundry ya, Kak.';
     footnote = 'Tarif satuan menyesuaikan ukuran & bahan. Dry Clean tersedia +Rp14.000/item.';
   } else {
-    if (asksKiloan || !asksSatuan) {
-      groups.push(KILOAN_TARIFF_GROUP);
+    if ((asksKiloan || !asksSatuan) && priceGroups.kiloan.items.length > 0) {
+      groups.push(priceGroups.kiloan);
     }
-    if (asksSetrika) {
-      groups.push(SETRIKA_TREATMENT_GROUP);
+    if (asksSetrika && priceGroups.setrika.items.length > 0) {
+      groups.push(priceGroups.setrika);
     }
     if (asksSatuan) {
-      groups.push(SATUAN_TARIFF_GROUP);
+      groups.push(priceGroups.satuan);
     }
     if (groups.length === 0) {
-      groups.push(KILOAN_TARIFF_GROUP);
+      groups.push(priceGroups.kiloan.items.length > 0 ? priceGroups.kiloan : priceGroups.satuan);
     }
   }
 
@@ -288,13 +368,15 @@ const buildTariffFallback = (rawText: string): { text: string; block: Record<str
       groups,
       footnote,
     },
+    kbSource,
   };
 };
 
-export const buildChatFallback = (
+export const buildChatFallback = async (
   sessionId: string | null,
-  messages: WebsiteChatMessageInput[]
-): WebsiteChatFastApiResponse => {
+  messages: WebsiteChatMessageInput[],
+  loadServices: () => Promise<Service[]> = getActiveServices
+): Promise<WebsiteChatFastApiResponse> => {
   const lastText = messages[messages.length - 1]?.content ?? '';
   const intent = detectChatFallbackIntent(lastText);
 
@@ -303,14 +385,16 @@ export const buildChatFallback = (
   const blocks: Array<Record<string, unknown>> = [];
   let quickReplies = ['Buka Form Pick-Up', 'Daftar Tarif', 'Lacak Cucian'];
   let serverAction: WebsiteChatFastApiResponse['server_action'] = null;
+  let kbSource = 'local_static_fallback';
 
   if (intent === 'INFO_FAQ') {
     text = buildFaqReply(lastText);
     quickReplies = ['Daftar Tarif', 'Buka Form Pick-Up', 'Lacak Cucian'];
   } else if (intent === 'TANYA_TARIF') {
-    const tariff = buildTariffFallback(lastText);
+    const tariff = await buildTariffFallback(lastText, loadServices);
     text = tariff.text;
     blocks.push(tariff.block);
+    kbSource = tariff.kbSource;
     quickReplies = ['Mau pesan pick-up', 'Lacak cucian'];
   } else if (intent === 'PEMESANAN') {
     text = 'Siap, Kak! Supaya kasir bisa langsung jemput dan menimbang cucian, silakan isi Form Pick-Up berikut ya.';
@@ -366,7 +450,7 @@ export const buildChatFallback = (
         source_label: 'Fallback Lokal Express',
         rag_used: false,
         retrieved_doc_ids: [],
-        kb_source: 'local_fallback',
+        kb_source: kbSource,
         is_fallback: true,
         processing_time_ms: 0,
       },

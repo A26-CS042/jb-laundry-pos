@@ -236,8 +236,6 @@ export function AiIntentChatPage(): JSX.Element {
     );
   };
 
-  const senderRoleLabel = user.role === 'OWNER' ? 'Owner' : 'Kasir';
-
   return (
     <AppShell
       pageTitle="Chat Pelanggan"
@@ -534,14 +532,11 @@ export function AiIntentChatPage(): JSX.Element {
                     <span>Salin</span>
                   </button>
                 </div>
-                <p className="text-[11px] text-slate-500 mb-2">
-                  Membalas sebagai <strong className="text-slate-700">{senderRoleLabel}</strong> ({user.name}) · Asisten AI otomatis dimatikan saat Anda mengirim balasan.
-                </p>
                 <textarea
                   id="ai-reply-textarea"
                   rows={4}
                   value={activeReply}
-                  placeholder={`Ketik balasan ${senderRoleLabel.toLowerCase()} untuk pelanggan... (Ctrl+Enter untuk kirim)`}
+                  placeholder="Ketik balasan untuk pelanggan... (Ctrl+Enter untuk kirim)"
                   onKeyDown={(e) => {
                     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                       e.preventDefault();

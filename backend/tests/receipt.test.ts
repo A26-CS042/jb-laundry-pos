@@ -50,7 +50,7 @@ const order = (overrides: Partial<Order> = {}): Order => ({
 const payment = (amount: number, method: Transaction['payment_method'], paidAt: string): Transaction => ({
   id: `trx-${amount}-${method}`,
   order_id: '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f',
-  daily_recap_id: null,
+  idempotency_key: null,
   payment_method: method,
   amount,
   paid_at: new Date(paidAt),

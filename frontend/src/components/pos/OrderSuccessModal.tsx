@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, CheckCircle2, Copy, Download, ExternalLink, MessageCircle, Plus, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Download, ExternalLink, Loader2, MessageCircle, Plus, X } from 'lucide-react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { SubmittedReceipt } from '../../types/pos';
@@ -9,9 +9,9 @@ import {
   formatRupiah,
   formatWeightId,
   getPaymentMethodLabel,
-  toWhatsAppLink,
 } from '../../utils/format';
 import { downloadReceiptPdf } from '../../utils/pdfReceipt';
+import { isValidUuid, openWhatsAppDraft } from '../../utils/waDraftLauncher';
 
 export interface OrderSuccessModalProps {
   receipt: SubmittedReceipt | null;
@@ -25,6 +25,7 @@ export function OrderSuccessModal({
   onNotifyCopied,
 }: OrderSuccessModalProps): JSX.Element | null {
   const [copied, setCopied] = useState<boolean>(false);
+  const [isPreparingWa, setIsPreparingWa] = useState<boolean>(false);
 
   if (!receipt) return null;
 
@@ -57,7 +58,37 @@ export function OrderSuccessModal({
     notes: receipt.notes,
   });
 
-  const waHref = toWhatsAppLink(receipt.customerPhone, receiptText);
+  const handleOpenWhatsApp = async (): Promise<void> => {
+    if (isPreparingWa) return;
+    setIsPreparingWa(true);
+    try {
+      const request = isValidUuid(receipt.orderId)
+        ? {
+            context: 'ORDER_CONFIRMATION' as const,
+            order_id: receipt.orderId,
+          }
+        : {
+            context: 'ORDER_CONFIRMATION' as const,
+            order_code: receipt.orderCode,
+            customer_name: receipt.customerName,
+            customer_phone: receipt.customerPhone,
+            service_name: `${receipt.washModeLabel} (${receipt.packageLabel})`,
+            total_price: receipt.totalPrice,
+            estimated_completion: `${receipt.estimateDateLabel}, ${receipt.estimateTimeLabel}`,
+            payment_status: (receipt.paymentStatus === 'PAID' ? 'LUNAS' : 'BELUM_LUNAS') as
+              | 'LUNAS'
+              | 'BELUM_LUNAS',
+          };
+
+      await openWhatsAppDraft({
+        request,
+        fallbackPhone: receipt.customerPhone,
+        fallbackMessage: receiptText,
+      });
+    } finally {
+      setIsPreparingWa(false);
+    }
+  };
 
   const handleCopy = async (): Promise<void> => {
     try {
@@ -244,15 +275,19 @@ export function OrderSuccessModal({
 
         {/* Tombol Aksi */}
         <div className="px-6 pb-6 pt-2 flex flex-col gap-2">
-          <a
-            href={waHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg border border-green-600 bg-white text-green-700 hover:bg-green-50 font-semibold text-[15px] active:scale-[0.98] transition-all"
+          <button
+            type="button"
+            disabled={isPreparingWa}
+            onClick={() => void handleOpenWhatsApp()}
+            className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg border border-green-600 bg-white text-green-700 hover:bg-green-50 font-semibold text-[15px] active:scale-[0.98] transition-all disabled:opacity-55"
           >
-            <MessageCircle className="w-[18px] h-[18px]" />
-            <span>Kirim Nota via WhatsApp</span>
-          </a>
+            {isPreparingWa ? (
+              <Loader2 className="w-[18px] h-[18px] animate-spin" />
+            ) : (
+              <MessageCircle className="w-[18px] h-[18px]" />
+            )}
+            <span>{isPreparingWa ? 'Menyiapkan Pesan WA...' : 'Kirim Nota via WhatsApp'}</span>
+          </button>
 
           <div className="grid grid-cols-2 gap-2">
             <Button variant="secondary" size="md" onClick={handleCopy} className="w-full">

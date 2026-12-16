@@ -26,7 +26,8 @@ export const tariffs: Array<{
   { dimension: 'ADDITIONAL_SERVICE', code: 'SETRIKA_EXPRESS', name: 'Setrika Express', pricing_unit: 'PER_KG', price: 8000, default_duration_hours: null },
   { dimension: 'ADDITIONAL_SERVICE', code: 'SETRIKA_KILAT', name: 'Setrika Kilat', pricing_unit: 'PER_KG', price: 10000, default_duration_hours: null },
   { dimension: 'ADDITIONAL_SERVICE', code: 'TREATMENT', name: 'Treatment Noda / Khusus', pricing_unit: 'PER_ORDER', price: 10000, default_duration_hours: null },
-  { dimension: 'ADDITIONAL_SERVICE', code: 'LAINNYA', name: 'Lainnya (Sesuai Nota)', pricing_unit: 'PER_ORDER', price: 0, default_duration_hours: null },
+  // Cuci Kering / Cuci Saja (tanpa setrika): dipetakan lewat REGULER + LAINNYA sesuai standar DS & AI RAG.
+  { dimension: 'ADDITIONAL_SERVICE', code: 'LAINNYA', name: 'Cuci Kering / Cuci Saja (Tanpa Setrika)', pricing_unit: 'PER_KG', price: 5000, default_duration_hours: 48 },
 ];
 
 export const settings: Array<{ key: string; value: string; description: string }> = [

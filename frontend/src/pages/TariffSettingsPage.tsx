@@ -23,9 +23,15 @@ import {
 import { RoundingMode } from '../types/pos';
 import { formatRupiah } from '../utils/format';
 import { roundPriceToRule } from '../utils/pricing';
+import {
+  isLocalWashOnlyServiceId,
+  loadWashOnlyTariffs,
+  updateWashOnlyTariff,
+} from '../utils/washOnlyTariffs';
 
 const NON_DEACTIVATABLE_KEYS = new Set<string>([
   'LAUNDRY_TYPE:REGULER',
+  'LAUNDRY_TYPE:WASH_REGULER',
   'LAUNDRY_TYPE:KHUSUS',
   'ADDITIONAL_SERVICE:TIDAK_ADA',
   'ADDITIONAL_SERVICE:LAINNYA',
@@ -231,7 +237,9 @@ export function TariffSettingsPage(): JSX.Element {
         fetchManagedServices(),
         fetchRoundingSettings(),
       ]);
-      setLaundryTypes(servicesRes.laundryTypes);
+      const baseLaundryTypes = servicesRes.laundryTypes.filter((item) => item.code !== 'KHUSUS');
+      const washOnlyTypes = loadWashOnlyTariffs();
+      setLaundryTypes([...baseLaundryTypes, ...washOnlyTypes]);
       setAdditionalServices(servicesRes.additionalServices);
       setSavedRounding(settingsRes);
       setDraftRounding(settingsRes);
@@ -264,7 +272,9 @@ export function TariffSettingsPage(): JSX.Element {
     setTogglingId(item.id);
     try {
       const targetActive = !item.is_active;
-      const res = await updateServiceTariff(item.id, { is_active: targetActive });
+      const res = isLocalWashOnlyServiceId(item.id)
+        ? updateWashOnlyTariff(item.id, { is_active: targetActive })
+        : await updateServiceTariff(item.id, { is_active: targetActive });
       applyServiceUpdateLocally(res.data);
       pushToast(
         'success',
@@ -443,7 +453,9 @@ export function TariffSettingsPage(): JSX.Element {
     setDrawerGeneralError(null);
 
     try {
-      const res = await updateServiceTariff(editingItem.id, drawerDiffPayload);
+      const res = isLocalWashOnlyServiceId(editingItem.id)
+        ? updateWashOnlyTariff(editingItem.id, drawerDiffPayload)
+        : await updateServiceTariff(editingItem.id, drawerDiffPayload);
       applyServiceUpdateLocally(res.data);
       setEditingItem(null);
       pushToast('success', 'Tarif layanan diperbarui', res.message);
@@ -564,7 +576,7 @@ export function TariffSettingsPage(): JSX.Element {
                     options={ROUNDING_MODE_OPTIONS}
                     ariaLabel="Mode pembulatan harga"
                     layoutId="settings-rounding-mode"
-                    className="w-full sm:w-fit"
+                    className="w-fit max-w-full"
                   />
                 </div>
 
@@ -580,14 +592,14 @@ export function TariffSettingsPage(): JSX.Element {
                     options={ROUNDING_UNIT_OPTIONS}
                     ariaLabel="Unit pembulatan harga"
                     layoutId="settings-rounding-unit"
-                    className="w-full sm:w-fit"
+                    className="w-fit max-w-full"
                   />
                 </div>
               </div>
 
               <div className="mt-5 flex flex-col gap-4 border-t border-ink/[0.08] pt-4 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-ui tabular-nums text-ink-2">
-                  Simulasi:{' '}
+                  Contoh:{' '}
                   <span className="font-semibold text-ink">Rp24.600</span> →{' '}
                   <span className="font-bold text-brand-700">
                     {formatRupiah(roundPriceToRule(24600, roundingRulePreview))}

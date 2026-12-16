@@ -154,12 +154,16 @@ interface AppContextValue {
   markOwnerNotified: (inboxId: string) => void;
   sendCustomerChatMessage: (params: SendCustomerChatParams) => void;
   sendAdminReplyToChat: (inboxId: string, replyText: string) => void;
+  toggleChatAi: (inboxId: string, enabled?: boolean) => void;
   markAdminInboxRead: (inboxId: string) => void;
   markCustomerChatRead: (sessionId: string) => void;
   resetCustomerChatThread: (sessionId: string) => void;
   isChatOpen: boolean;
   openChatWidget: () => void;
   closeChatWidget: () => void;
+  isMobileReportSheetOpen: boolean;
+  openMobileReportSheet: () => void;
+  closeMobileReportSheet: () => void;
   chatHistory: ChatParserHistoryItem[];
   addChatHistory: (item: ChatParserHistoryItem) => void;
   toasts: ToastItem[];
@@ -226,6 +230,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [isAuthChecking, setIsAuthChecking] = useState<boolean>(true);
   const [isChatOpen, setIsChatOpen] = useState<boolean>(false);
+  const [isMobileReportSheetOpen, setIsMobileReportSheetOpen] = useState<boolean>(false);
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersTotalCount, setOrdersTotalCount] = useState<number>(0);
@@ -235,7 +240,13 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
   });
   const [aiInbox, setAiInbox] = useState<AiInboxMessage[]>(() => {
     const stored = readStoredArray<AiInboxMessage>(LIVE_CHAT_STORAGE_KEY, []);
-    return stored.filter((item) => !LEGACY_DUMMY_INBOX_IDS.has(item.id));
+    const filtered = stored.filter(
+      (item) => !LEGACY_DUMMY_INBOX_IDS.has(item.id) && item.source === 'WEB_CHAT'
+    );
+    if (filtered.length !== stored.length) {
+      writeStoredArray(LIVE_CHAT_STORAGE_KEY, filtered);
+    }
+    return filtered;
   });
   const [chatHistory, setChatHistory] = useState<ChatParserHistoryItem[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -258,6 +269,14 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
 
   const closeChatWidget = useCallback(() => {
     setIsChatOpen(false);
+  }, []);
+
+  const openMobileReportSheet = useCallback(() => {
+    setIsMobileReportSheetOpen(true);
+  }, []);
+
+  const closeMobileReportSheet = useCallback(() => {
+    setIsMobileReportSheetOpen(false);
   }, []);
 
   // Cek sesi awal ke backend (GET /api/v1/auth/me) memakai cookie HttpOnly jbl_session
@@ -301,6 +320,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         return false;
       });
       setUser(DEFAULT_STAFF_USER);
+      setIsMobileReportSheetOpen(false);
       setOrders([]);
       setOrdersTotalCount(0);
     };
@@ -316,7 +336,11 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         try {
           const parsed = JSON.parse(event.newValue);
           if (Array.isArray(parsed)) {
-            setAiInbox(parsed as AiInboxMessage[]);
+            setAiInbox(
+              (parsed as AiInboxMessage[]).filter(
+                (item) => !LEGACY_DUMMY_INBOX_IDS.has(item.id) && item.source === 'WEB_CHAT'
+              )
+            );
           }
         } catch {
           // Abaikan JSON invalid
@@ -385,6 +409,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     clearLegacyStoredAuth();
     setUser(DEFAULT_STAFF_USER);
     setIsAuthenticated(false);
+    setIsMobileReportSheetOpen(false);
     setOrders([]);
     setOrdersTotalCount(0);
   }, []);
@@ -525,6 +550,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
           routeLabel: params.routeLabel ?? existing.routeLabel,
           suggestedReply: params.suggestedReply ?? existing.suggestedReply,
           messages: appended,
+          aiEnabled: existing.aiEnabled ?? true,
           unreadByAdmin: (existing.unreadByAdmin ?? 0) + 1,
         };
         next = [updated, ...prev.filter((item) => item.id !== existing.id)];
@@ -533,7 +559,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
           id: `webchat-${params.sessionId}`,
           initials: getInitials(cleanName),
           customerName: cleanName,
-          customerPhone: 'Web Chat (Tanpa Login)',
+          customerPhone: '',
           timeLabel: params.timeLabel,
           rawText: params.text,
           intent: params.intent,
@@ -545,6 +571,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
           source: 'WEB_CHAT',
           sessionId: params.sessionId,
           messages: params.botReply ? [customerMsg, params.botReply] : [customerMsg],
+          aiEnabled: true,
           unreadByAdmin: 1,
           unreadByCustomer: 0,
         };
@@ -567,6 +594,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         id: `admin-${now.getTime()}-${Math.random().toString(36).slice(2, 5)}`,
         sender: 'admin',
         senderName: user.name,
+        senderRole: user.role,
         text: trimmed,
         timeLabel,
         state: 'text',
@@ -588,6 +616,7 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
           return {
             ...item,
             status: 'DIBALAS_ADMIN' as AiInboxStatus,
+            aiEnabled: false,
             timeLabel,
             messages: [...baseMessages, adminMsg],
             unreadByAdmin: 0,
@@ -598,8 +627,23 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         return next;
       });
     },
-    [user.name]
+    [user.name, user.role]
   );
+
+  const toggleChatAi = useCallback((inboxId: string, enabled?: boolean) => {
+    setAiInbox((prev) => {
+      const next = prev.map((item) => {
+        if (item.id !== inboxId) return item;
+        const currentEnabled = item.aiEnabled ?? true;
+        return {
+          ...item,
+          aiEnabled: typeof enabled === 'boolean' ? enabled : !currentEnabled,
+        };
+      });
+      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
+      return next;
+    });
+  }, []);
 
   const markAdminInboxRead = useCallback((inboxId: string) => {
     setAiInbox((prev) => {
@@ -667,12 +711,16 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         markOwnerNotified,
         sendCustomerChatMessage,
         sendAdminReplyToChat,
+        toggleChatAi,
         markAdminInboxRead,
         markCustomerChatRead,
         resetCustomerChatThread,
         isChatOpen,
         openChatWidget,
         closeChatWidget,
+        isMobileReportSheetOpen,
+        openMobileReportSheet,
+        closeMobileReportSheet,
         chatHistory,
         addChatHistory,
         toasts,

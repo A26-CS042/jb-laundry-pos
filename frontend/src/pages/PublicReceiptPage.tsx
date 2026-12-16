@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { ArrowLeft, Check, Printer, RefreshCw, Send, XCircle } from 'lucide-react';
+import { ArrowLeft, Check, Download, RefreshCw, Send, XCircle } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { StatusDot, PaymentLabel } from '../components/ui/status';
 import { Skeleton, SkeletonRegion } from '../components/ui/skeleton';
@@ -21,6 +21,7 @@ import {
 } from '../utils/format';
 import { uiStatusMeta } from '../utils/orderStatus';
 import { fetchPublicReceipt } from '../services/posApi';
+import { downloadReceiptPdf } from '../utils/pdfReceipt';
 import { OUTLET_ADDRESS, OUTLET_HOURS, OUTLET_WA_DISPLAY, OUTLET_WA_PHONE } from '../config/outlet';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -535,9 +536,9 @@ export function PublicReceiptPage(): JSX.Element {
                 <Send aria-hidden="true" />
                 {canSendToCustomer ? 'Kirim ke WhatsApp pelanggan' : 'Bagikan lewat WhatsApp'}
               </a>
-              <Button variant="secondary" onClick={() => window.print()} className="h-12 w-full">
-                <Printer aria-hidden="true" />
-                Download / Cetak Nota
+              <Button variant="secondary" onClick={() => downloadReceiptPdf(order)} className="h-12 w-full">
+                <Download aria-hidden="true" />
+                Download Nota
               </Button>
             </div>
 

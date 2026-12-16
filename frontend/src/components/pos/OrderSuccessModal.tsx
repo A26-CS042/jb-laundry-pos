@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, CheckCircle2, Copy, ExternalLink, MessageCircle, Plus, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Download, ExternalLink, MessageCircle, Plus, X } from 'lucide-react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { SubmittedReceipt } from '../../types/pos';
@@ -11,6 +11,7 @@ import {
   getPaymentMethodLabel,
   toWhatsAppLink,
 } from '../../utils/format';
+import { downloadReceiptPdf } from '../../utils/pdfReceipt';
 
 export interface OrderSuccessModalProps {
   receipt: SubmittedReceipt | null;
@@ -47,6 +48,8 @@ export function OrderSuccessModal({
     totalPrice: receipt.totalPrice,
     paymentStatus: receipt.paymentStatus,
     paymentMethod: receipt.paymentMethod,
+    amountPaid: receipt.amountPaid,
+    amountDue: receipt.amountDue,
     cashReceived: receipt.cashReceived,
     changeAmount: receipt.changeAmount,
     estimateDateLabel: receipt.estimateDateLabel,
@@ -66,6 +69,9 @@ export function OrderSuccessModal({
       // Fallback jika clipboard diblokir browser
     }
   };
+
+  const isPartialPaid = receipt.paymentStatus === 'UNPAID' && (receipt.amountPaid ?? 0) > 0;
+  const remainingDue = receipt.amountDue ?? Math.max(0, receipt.totalPrice - (receipt.amountPaid ?? 0));
 
   return (
     <div
@@ -115,7 +121,11 @@ export function OrderSuccessModal({
               <p className="text-xs text-slate-500">{receipt.customerPhone}</p>
             </div>
             <Badge variant={receipt.paymentStatus === 'PAID' ? 'success' : 'warning'}>
-              {receipt.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas'}
+              {receipt.paymentStatus === 'PAID'
+                ? 'Lunas'
+                : isPartialPaid
+                ? 'DP / Cicilan'
+                : 'Belum Lunas'}
             </Badge>
           </div>
 
@@ -209,6 +219,19 @@ export function OrderSuccessModal({
                   <span className="tabular-nums">{formatRupiah(receipt.changeAmount)}</span>
                 </div>
               )}
+
+            {isPartialPaid && (
+              <>
+                <div className="flex items-center justify-between text-xs text-slate-700 font-semibold">
+                  <span>DP Dibayar</span>
+                  <span className="tabular-nums">{formatRupiah(receipt.amountPaid ?? 0)}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs text-amber-700 font-semibold">
+                  <span>Sisa Tagihan</span>
+                  <span className="tabular-nums">{formatRupiah(remainingDue)}</span>
+                </div>
+              </>
+            )}
           </div>
 
           <p className="text-xs text-slate-500">
@@ -249,6 +272,16 @@ export function OrderSuccessModal({
               <span>Lihat Nota</span>
             </Link>
           </div>
+
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => downloadReceiptPdf(receipt)}
+            className="w-full"
+          >
+            <Download className="w-4 h-4 text-brand-600" />
+            <span>Download Nota</span>
+          </Button>
 
           <Button
             variant="primary"

@@ -13,9 +13,11 @@ import {
   CreatedTransactionData,
   CreateOrderPayload,
   CreateTransactionPayload,
+  CreateTransactionResult,
   CustomerPhoneChurnRiskData,
   FetchChurnRiskListParams,
   FetchOrdersParams,
+  FetchTransactionsParams,
   KiloanWashMode,
   LaundryType,
   OrdersListResult,
@@ -26,11 +28,21 @@ import {
   RoundingRule,
   SpeedPackage,
   TariffCatalog,
+  TransactionLedgerItem,
+  TransactionsListResult,
   UpdateOrderStatusPayload,
   UpdateOrderStatusResult,
   UserRole,
 } from '../types/pos';
 import { DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from '../utils/pricing';
+import { isValidIdempotencyKey } from '../utils/transactions';
+import { applyWashOnlyOverridesToCatalog } from '../utils/washOnlyTariffs';
+import {
+  extractOrderReferenceFromChat,
+  hasComplaintSignal,
+  isExplicitStatusCheckChat,
+  shouldOverrideIntentToStatusCheck,
+} from '../utils/waStatusCheck';
 
 interface ApiEnvelope<T, M = Record<string, unknown>> {
   status: string;
@@ -177,7 +189,7 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
       BackendServices3DData | LegacyServiceItem[]
     >;
     const payload = res?.data;
-    if (!payload) return cloneDefaultCatalog();
+    if (!payload) return applyWashOnlyOverridesToCatalog(cloneDefaultCatalog(), formatDurationHours);
 
     const catalog = cloneDefaultCatalog();
     catalog.source = 'backend';
@@ -206,7 +218,7 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
           };
         }
       }
-      return catalog;
+      return applyWashOnlyOverridesToCatalog(catalog, formatDurationHours);
     }
 
     const hasKhususEntry = Array.isArray(payload.laundry_types)
@@ -306,9 +318,9 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
       catalog.rounding = { mode, unit };
     }
 
-    return catalog;
+    return applyWashOnlyOverridesToCatalog(catalog, formatDurationHours);
   } catch {
-    return cloneDefaultCatalog();
+    return applyWashOnlyOverridesToCatalog(cloneDefaultCatalog(), formatDurationHours);
   }
 }
 
@@ -544,15 +556,75 @@ export async function updateOrderStatusApi(
 }
 
 export async function createTransaction(
-  payload: CreateTransactionPayload
-): Promise<{ data: CreatedTransactionData; message: string }> {
-  const res = (await apiClient.post(
-    '/transactions',
-    payload
-  )) as unknown as ApiEnvelope<CreatedTransactionData>;
+  payload: CreateTransactionPayload,
+  options?: { idempotencyKey?: string }
+): Promise<CreateTransactionResult> {
+  const cleanKey = options?.idempotencyKey?.trim();
+  const headers = isValidIdempotencyKey(cleanKey)
+    ? { 'Idempotency-Key': cleanKey }
+    : undefined;
+
+  const response = (await apiClient.post('/transactions', payload, {
+    headers,
+    returnFullResponse: true,
+  })) as unknown as {
+    status: number;
+    headers?: Record<string, string | undefined>;
+    data: ApiEnvelope<CreatedTransactionData>;
+  };
+
+  const body = response.data;
+  const replayedHeader = String(response.headers?.['idempotency-replayed'] ?? '').toLowerCase();
+  const replayed = replayedHeader === 'true' || response.status === 200;
+
   return {
-    data: res.data,
-    message: res.message || 'Pembayaran berhasil dicatat.',
+    data: body.data,
+    message: body.message || 'Pembayaran berhasil dicatat.',
+    replayed,
+  };
+}
+
+function buildTransactionsQueryParams(
+  params: FetchTransactionsParams
+): Record<string, string | number | boolean> {
+  const clean: Record<string, string | number | boolean> = {
+    page: params.page ?? 1,
+    limit: Math.min(100, Math.max(1, params.limit ?? 20)),
+  };
+  if (params.from) clean.from = params.from;
+  if (params.to) clean.to = params.to;
+  if (params.payment_method) clean.payment_method = params.payment_method;
+  if (params.order_id) clean.order_id = params.order_id;
+  if (params.recorded_by) clean.recorded_by = params.recorded_by;
+  if (params.q && params.q.trim()) clean.q = params.q.trim().slice(0, 100);
+  if (params.include_cancelled) clean.include_cancelled = true;
+  return clean;
+}
+
+export async function fetchTransactionsLedger(
+  params: FetchTransactionsParams = {}
+): Promise<TransactionsListResult> {
+  const res = (await apiClient.get('/transactions', {
+    params: buildTransactionsQueryParams(params),
+  })) as unknown as ApiEnvelope<
+    TransactionLedgerItem[],
+    { total_amount?: number }
+  >;
+
+  const items = Array.isArray(res?.data) ? res.data : [];
+  const page = res?.meta?.page ?? params.page ?? 1;
+  const limit = res?.meta?.limit ?? params.limit ?? 20;
+  const total = res?.meta?.total ?? items.length;
+  const total_pages = Math.max(
+    1,
+    res?.meta?.total_pages ?? Math.ceil(total / Math.max(1, limit))
+  );
+  const total_amount =
+    typeof res?.meta?.total_amount === 'number' ? res.meta.total_amount : 0;
+
+  return {
+    items,
+    meta: { page, limit, total, total_pages, total_amount },
   };
 }
 
@@ -667,26 +739,46 @@ export async function fetchPublicReceipt(orderId: string): Promise<BackendPublic
 // AI Gateway: Parser WhatsApp 3D & Prediksi Risiko Churn (CS042-45, CS042-79)
 // ---------------------------------------------------------------------------
 
-function normalizeIntent(rawIntent?: string | null): AiIntentType {
-  const upper = (rawIntent || '').toUpperCase();
-  if (upper === 'TANYA_STATUS') return 'TANYA_STATUS';
-  if (upper === 'TANYA_TARIF') return 'TANYA_TARIF';
-  if (upper === 'KELUHAN') return 'KELUHAN';
-  if (upper === 'OUT_OF_DOMAIN' || upper === 'LAINNYA') return 'OUT_OF_DOMAIN';
+export function normalizeIntent(rawIntent?: string | null): AiIntentType {
+  const upper = (rawIntent || '').trim().toUpperCase();
+  if (
+    upper === 'TANYA_STATUS' ||
+    upper === 'CEK_STATUS' ||
+    upper === 'LACAK_STATUS' ||
+    upper === 'INFO_STATUS' ||
+    upper === 'STATUS' ||
+    upper === 'CEK_NOTA'
+  ) {
+    return 'TANYA_STATUS';
+  }
+  if (
+    upper === 'TANYA_TARIF' ||
+    upper === 'TANYA_LAYANAN' ||
+    upper === 'INFO_LAYANAN' ||
+    upper === 'INFO_FAQ' ||
+    upper === 'TANYA_HARGA'
+  ) {
+    return 'TANYA_TARIF';
+  }
+  if (upper === 'KELUHAN' || upper === 'KOMPLAIN') return 'KELUHAN';
+  if (upper === 'OUT_OF_DOMAIN' || upper === 'LAINNYA' || upper === 'SAPAAN') {
+    return 'OUT_OF_DOMAIN';
+  }
   return 'PEMESANAN';
 }
 
 export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6): AiParsedDraft {
   const lower = rawText.toLowerCase();
+  const orderRef = extractOrderReferenceFromChat(rawText)?.normalized ?? null;
 
   let intent: AiIntentType = 'PEMESANAN';
-  if (/komplain|keluh|rusak|luntur|hilang|kecewa|bau\s*apek/.test(lower)) {
+  if (hasComplaintSignal(rawText)) {
     intent = 'KELUHAN';
-  } else if (/status|sudah selesai|jadi belum|kapan selesai/.test(lower)) {
+  } else if (isExplicitStatusCheckChat(rawText)) {
     intent = 'TANYA_STATUS';
   } else if (/harga|tarif|berapa per kilo|perkilo|daftar harga/.test(lower)) {
     intent = 'TANYA_TARIF';
-  } else if (!/laundry|cuci|setrika|gosok|jemput|antar|sprei|bed\s*cover|sepatu|jas|kg/.test(lower)) {
+  } else if (!/laundry|cuci|setrika|gosok|jemput|antar|sprei|bed\s*cover|sepatu|jas|kg|nota|pesanan|order/.test(lower)) {
     intent = 'OUT_OF_DOMAIN';
   }
 
@@ -743,13 +835,22 @@ export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6):
   else if (satuanItems.length > 0 && estimatedWeightKg <= 0) clothingType = 'SATUAN';
 
   const noteMatch = rawText.match(/(?:noda|pisahkan|jangan|tolong\s+dipisah|dipisah)[^\n]*/i);
-  const notes = noteMatch ? noteMatch[0].trim() : '';
+  const notes =
+    intent === 'TANYA_STATUS'
+      ? orderRef
+        ? `Pengecekan status nota ${orderRef}.`
+        : 'Pelanggan menanyakan status pesanan.'
+      : noteMatch
+      ? noteMatch[0].trim()
+      : '';
 
   const scheduleMatch = rawText.match(/(?:besok|hari ini)[^.\n]*(?:jam\s*\d{1,2}(?:[.:]\d{2})?)?/i);
   const needsManualReview =
-    intent !== 'PEMESANAN' ||
-    clothingType !== 'BIASA' ||
-    (clothingType === 'BIASA' && estimatedWeightKg <= 0);
+    intent === 'TANYA_STATUS'
+      ? !orderRef
+      : intent !== 'PEMESANAN' ||
+        clothingType !== 'BIASA' ||
+        (clothingType === 'BIASA' && estimatedWeightKg <= 0);
 
   return {
     intent,
@@ -775,6 +876,7 @@ export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6):
     notes,
     notesConf: notes ? 88 : 60,
     needsManualReview,
+    orderReference: orderRef,
   };
 }
 
@@ -801,16 +903,27 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
     const res = (await apiClient.post(
       '/ai/parse-whatsapp',
       { raw_chat_text: rawChatText },
-      { timeout: 3500 }
+      { timeout: 10000 }
     )) as unknown as ApiEnvelope<BackendParseWhatsAppResponse>;
 
     const elapsedSeconds = Math.max(0.2, Number(((performance.now() - started) / 1000).toFixed(1)));
     const fallback = parseWhatsAppChatLocally(rawChatText, elapsedSeconds);
     const data = res?.data;
-    if (!data?.entities) return fallback;
+    if (!data || (!data.intent && !data.entities)) return fallback;
 
-    const entities = data.entities;
+    const entities = data.entities ?? {};
+    const confidence =
+      typeof data.confidence === 'number'
+        ? Math.round(data.confidence <= 1 ? data.confidence * 100 : data.confidence)
+        : fallback.confidence;
     const mappedIntent = normalizeIntent(data.intent);
+    const overriddenToStatus = shouldOverrideIntentToStatusCheck(
+      rawChatText,
+      mappedIntent,
+      confidence
+    );
+    const finalIntent: AiIntentType = overriddenToStatus ? 'TANYA_STATUS' : mappedIntent;
+    const orderRef = extractOrderReferenceFromChat(rawChatText)?.normalized ?? fallback.orderReference ?? null;
 
     let washMode: KiloanWashMode = fallback.washMode;
     let speedPackage: SpeedPackage = fallback.speedPackage;
@@ -845,15 +958,22 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
 
     const clothingType = entities.clothing_type || fallback.clothingType;
     const isFallback = Boolean(res.meta?.is_fallback || res.status === 'fallback');
+    const resolvedNotes = overriddenToStatus
+      ? orderRef
+        ? `Pengecekan status nota ${orderRef}.`
+        : 'Pelanggan menanyakan status pesanan.'
+      : entities.notes || fallback.notes;
+    const resolvedNeedsManualReview = overriddenToStatus
+      ? !orderRef
+      : typeof entities.needs_manual_review === 'boolean'
+      ? entities.needs_manual_review
+      : fallback.needsManualReview;
 
     return {
       ...fallback,
-      intent: mappedIntent,
+      intent: finalIntent,
       isFallback,
-      confidence:
-        typeof data.confidence === 'number'
-          ? Math.round(data.confidence <= 1 ? data.confidence * 100 : data.confidence)
-          : fallback.confidence,
+      confidence,
       customerName: entities.customer_name || fallback.customerName,
       pickupAddress: entities.pickup_address || fallback.pickupAddress,
       clothingType,
@@ -862,11 +982,9 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
       hasTreatment,
       serviceName: entities.service_name || null,
       estimatedWeightKg: weight,
-      notes: entities.notes || fallback.notes,
-      needsManualReview:
-        typeof entities.needs_manual_review === 'boolean'
-          ? entities.needs_manual_review
-          : fallback.needsManualReview,
+      notes: resolvedNotes,
+      needsManualReview: resolvedNeedsManualReview,
+      orderReference: orderRef,
     };
   } catch {
     const elapsedSeconds = Math.max(0.4, Number(((performance.now() - started) / 1000).toFixed(1)));

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
@@ -27,15 +27,23 @@ import { PaymentLabel, StatusDot } from '../components/ui/status';
 import { cn } from '../lib/utils';
 import { mapBackendOrderToRecord, useApp } from '../context/AppContext';
 import { ApiErrorShape } from '../lib/axios';
-import { BackendOrderStatus, FetchOrdersParams, OrderRecord, PaymentMethod } from '../types/pos';
+import {
+  BackendOrderStatus,
+  FetchOrdersParams,
+  OrderRecord,
+  PaymentMethod,
+  TransactionLedgerItem,
+} from '../types/pos';
 import {
   createTransaction,
   fetchOrderDetail,
   fetchOrdersWithMeta,
+  fetchTransactionsLedger,
   updateOrderStatusApi,
 } from '../services/posApi';
-import { formatRupiah, getPaymentMethodLabel, toWhatsAppLink } from '../utils/format';
+import { formatRupiah, getPaymentMethodLabel, parseRupiahInput, toWhatsAppLink } from '../utils/format';
 import { backendStatusMeta } from '../utils/orderStatus';
+import { formatPaidAtWib, generatePaymentIdempotencyKey, getWibTodayIso, shiftIsoDate } from '../utils/transactions';
 
 const STATUS_TABS = [
   { key: 'ALL', label: 'Semua' },
@@ -57,6 +65,13 @@ const METHOD_OPTIONS = [
   { value: 'QRIS', label: 'QRIS' },
   { value: 'BCA_TRANSFER', label: 'Transfer BCA' },
 ] as const;
+
+const PAYMENT_MODE_OPTIONS = [
+  { value: 'FULL', label: 'Bayar lunas' },
+  { value: 'PARTIAL', label: 'Cicilan / DP' },
+] as const;
+
+type PaymentMode = 'FULL' | 'PARTIAL';
 
 const SELECT_CLASS =
   'h-10 w-full min-w-0 rounded-full sm:w-auto border border-field bg-white pl-3.5 pr-8 text-[13px] font-semibold text-ink-2 transition-[border-color] duration-150 ease-out hover:border-ink-3 focus-visible:border-brand-600';
@@ -106,19 +121,6 @@ function getStatusLabelForOrder(
   return BACKEND_STATUS_META[status].label;
 }
 
-function toLocalIsoDate(d: Date): string {
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-function isoDateOffset(daysOffset: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + daysOffset);
-  return toLocalIsoDate(d);
-}
-
 function getBackendStatus(order: OrderRecord): BackendOrderStatus {
   if (order.backendStatus) return order.backendStatus;
   if (order.status === 'WASHING' || order.status === 'IRONING') return 'PROCESSING';
@@ -148,16 +150,16 @@ export function OrdersPage(): JSX.Element {
   const { user, syncOrderRecord, refreshOrders, pushToast } = useApp();
   const isOwner = user.role === 'OWNER';
 
-  const [searchInput, setSearchInput] = useState<string>('');
-  const [debouncedQuery, setDebouncedQuery] = useState<string>('');
+  const [searchInput, setSearchInput] = useState<string>(() => searchParams.get('q') ?? '');
+  const [debouncedQuery, setDebouncedQuery] = useState<string>(() => (searchParams.get('q') ?? '').trim());
   const [paymentFilter, setPaymentFilter] = useState<PaymentFilter>(() =>
     searchParams.get('payment') === 'UNPAID' ? 'UNPAID' : 'ALL'
   );
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('ALL');
   const [statusTab, setStatusTab] = useState<StatusTab>('ALL');
   const [datePreset, setDatePreset] = useState<DatePreset>('ALL');
-  const [customFrom, setCustomFrom] = useState<string>(() => isoDateOffset(-6));
-  const [customTo, setCustomTo] = useState<string>(() => isoDateOffset(0));
+  const [customFrom, setCustomFrom] = useState<string>(() => shiftIsoDate(getWibTodayIso(), -6));
+  const [customTo, setCustomTo] = useState<string>(() => getWibTodayIso());
   const [sortKey, setSortKey] = useState<SortKey>('created_desc');
   const [page, setPage] = useState<number>(1);
 
@@ -167,18 +169,28 @@ export function OrdersPage(): JSX.Element {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [listError, setListError] = useState<{ statusCode: number; message: string } | null>(null);
 
-  // Modal Ubah Status & Pelunasan
+  // Modal Ubah Status & Pelunasan / Cicilan
   const [editingOrder, setEditingOrder] = useState<OrderRecord | null>(null);
   const [modalStatus, setModalStatus] = useState<BackendOrderStatus>('READY');
   const [statusReason, setStatusReason] = useState<string>('');
   const [allowUnpaidCompletion, setAllowUnpaidCompletion] = useState<boolean>(false);
   const [markPaidInModal, setMarkPaidInModal] = useState<boolean>(false);
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('FULL');
+  const [partialAmount, setPartialAmount] = useState<number>(0);
+  const [partialAmountText, setPartialAmountText] = useState<string>('');
+  const [paymentNotes, setPaymentNotes] = useState<string>('');
   const [modalPaymentMethod, setModalPaymentMethod] = useState<PaymentMethod>('CASH');
   const [sendStatusWa, setSendStatusWa] = useState<boolean>(false);
   const [isSavingModal, setIsSavingModal] = useState<boolean>(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [modalFieldErrors, setModalFieldErrors] = useState<Record<string, string>>({});
   const [modalCanRetry, setModalCanRetry] = useState<boolean>(false);
+  const paymentAttemptRef = useRef<{ signature: string; key: string } | null>(null);
+
+  // Riwayat transaksi per pesanan di Drawer
+  const [orderTransactions, setOrderTransactions] = useState<TransactionLedgerItem[]>([]);
+  const [isLoadingOrderTx, setIsLoadingOrderTx] = useState<boolean>(false);
+  const [orderTxError, setOrderTxError] = useState<string | null>(null);
 
   // Debounce pencarian `q` (kode nota termasuk #JBL-..., nama, nomor HP lintas format)
   useEffect(() => {
@@ -200,15 +212,17 @@ export function OrdersPage(): JSX.Element {
     if (debouncedQuery) params.q = debouncedQuery;
 
     if (datePreset === 'TODAY') {
-      const today = isoDateOffset(0);
+      const today = getWibTodayIso();
       params.from = today;
       params.to = today;
     } else if (datePreset === '7D') {
-      params.from = isoDateOffset(-6);
-      params.to = isoDateOffset(0);
+      const today = getWibTodayIso();
+      params.from = shiftIsoDate(today, -6);
+      params.to = today;
     } else if (datePreset === '30D') {
-      params.from = isoDateOffset(-29);
-      params.to = isoDateOffset(0);
+      const today = getWibTodayIso();
+      params.from = shiftIsoDate(today, -29);
+      params.to = today;
     } else if (datePreset === 'CUSTOM' && customFrom && customTo && customFrom <= customTo) {
       params.from = customFrom;
       params.to = customTo;
@@ -265,6 +279,63 @@ export function OrdersPage(): JSX.Element {
     void loadOrders();
   }, [loadOrders]);
 
+  const loadOrderTransactions = useCallback(async (orderId: string) => {
+    setIsLoadingOrderTx(true);
+    setOrderTxError(null);
+    try {
+      const res = await fetchTransactionsLedger({
+        order_id: orderId,
+        include_cancelled: true,
+        page: 1,
+        limit: 50,
+      });
+      setOrderTransactions(res.items);
+    } catch (err: unknown) {
+      const apiErr = err as ApiErrorShape;
+      if (apiErr?.statusCode === 401) return;
+      setOrderTxError(apiErr?.message || 'Gagal memuat riwayat pembayaran pesanan.');
+    } finally {
+      setIsLoadingOrderTx(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!editingOrder?.id) {
+      setOrderTransactions([]);
+      setOrderTxError(null);
+      setIsLoadingOrderTx(false);
+      return;
+    }
+
+    let active = true;
+    setIsLoadingOrderTx(true);
+    setOrderTxError(null);
+
+    fetchTransactionsLedger({
+      order_id: editingOrder.id,
+      include_cancelled: true,
+      page: 1,
+      limit: 50,
+    })
+      .then((res) => {
+        if (!active) return;
+        setOrderTransactions(res.items);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const apiErr = err as ApiErrorShape;
+        if (apiErr?.statusCode === 401) return;
+        setOrderTxError(apiErr?.message || 'Gagal memuat riwayat pembayaran pesanan.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingOrderTx(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [editingOrder?.id]);
+
   const openStatusModal = (order: OrderRecord): void => {
     const current = getBackendStatus(order);
     const currentIdx = ALL_ORDER_STATUSES.indexOf(current);
@@ -278,11 +349,16 @@ export function OrdersPage(): JSX.Element {
     setStatusReason(order.statusReason || '');
     setAllowUnpaidCompletion(false);
     setMarkPaidInModal(false);
+    setPaymentMode('FULL');
+    setPartialAmount(0);
+    setPartialAmountText('');
+    setPaymentNotes('');
     setModalPaymentMethod('CASH');
     setSendStatusWa(defaultNext === 'READY');
     setModalError(null);
     setModalFieldErrors({});
     setModalCanRetry(false);
+    paymentAttemptRef.current = null;
   };
 
   const buildStatusWaText = (
@@ -315,14 +391,32 @@ export function OrdersPage(): JSX.Element {
     if (!editingOrder || isSavingModal) return;
 
     const currentStatus = getBackendStatus(editingOrder);
-    const amountDue = editingOrder.amountDue ?? Math.max(0, editingOrder.totalPrice - (editingOrder.amountPaid ?? 0));
+    const amountPaidBefore = editingOrder.amountPaid ?? 0;
+    const amountDue = editingOrder.amountDue ?? Math.max(0, editingOrder.totalPrice - amountPaidBefore);
     const shouldRecordPayment =
       markPaidInModal && editingOrder.paymentStatus === 'UNPAID' && amountDue > 0 && modalStatus !== 'CANCELLED';
+    const paymentAmountToRecord =
+      shouldRecordPayment && paymentMode === 'PARTIAL' ? partialAmount : amountDue;
     const shouldChangeStatus = modalStatus !== currentStatus;
 
     if (!shouldRecordPayment && !shouldChangeStatus) {
-      pushToast('info', 'Tidak ada perubahan', 'Pilih status baru atau centang pelunasan terlebih dahulu.');
+      pushToast('info', 'Tidak ada perubahan', 'Pilih status baru atau centang pembayaran terlebih dahulu.');
       return;
+    }
+
+    if (shouldRecordPayment && paymentMode === 'PARTIAL') {
+      if (paymentAmountToRecord <= 0) {
+        setModalFieldErrors({ amount: 'Nominal cicilan harus lebih dari Rp0.' });
+        setModalError('Masukkan nominal cicilan yang valid sebelum menyimpan.');
+        return;
+      }
+      if (paymentAmountToRecord > amountDue) {
+        setModalFieldErrors({
+          amount: `Nominal cicilan tidak boleh melebihi sisa tagihan (${formatRupiah(amountDue)}).`,
+        });
+        setModalError('Nominal cicilan melebihi sisa tagihan pesanan.');
+        return;
+      }
     }
 
     setIsSavingModal(true);
@@ -332,23 +426,44 @@ export function OrdersPage(): JSX.Element {
 
     let latestOrder: OrderRecord = editingOrder;
     let isPaidAfterSave = editingOrder.paymentStatus === 'PAID';
+    let wasPaymentReplayed = false;
 
     try {
-      // 1. Catat pelunasan nyata lewat POST /api/v1/transactions terlebih dahulu bila dicentang
+      // 1. Catat pembayaran / cicilan nyata lewat POST /api/v1/transactions terlebih dahulu bila dicentang
       if (shouldRecordPayment) {
-        await createTransaction({
-          order_id: editingOrder.id,
-          payment_method: modalPaymentMethod,
-          amount: amountDue,
-          notes: `Pelunasan dari Daftar Pesanan (${getPaymentMethodLabel(modalPaymentMethod)})`,
-        });
-        isPaidAfterSave = true;
+        const attemptSignature = `${editingOrder.id}|${modalPaymentMethod}|${paymentAmountToRecord}`;
+        if (!paymentAttemptRef.current || paymentAttemptRef.current.signature !== attemptSignature) {
+          paymentAttemptRef.current = {
+            signature: attemptSignature,
+            key: generatePaymentIdempotencyKey('ord'),
+          };
+        }
+
+        const defaultNote =
+          paymentAmountToRecord < amountDue
+            ? `Cicilan dari Daftar Pesanan (${getPaymentMethodLabel(modalPaymentMethod)})`
+            : `Pelunasan dari Daftar Pesanan (${getPaymentMethodLabel(modalPaymentMethod)})`;
+        const cleanNotes = paymentNotes.trim() || defaultNote;
+
+        const txResult = await createTransaction(
+          {
+            order_id: editingOrder.id,
+            payment_method: modalPaymentMethod,
+            amount: paymentAmountToRecord,
+            notes: cleanNotes,
+          },
+          { idempotencyKey: paymentAttemptRef.current.key }
+        );
+
+        wasPaymentReplayed = txResult.replayed;
+        paymentAttemptRef.current = null;
+        isPaidAfterSave = txResult.data.order.payment_status === 'PAID';
         latestOrder = {
           ...latestOrder,
-          paymentStatus: 'PAID',
+          paymentStatus: txResult.data.order.payment_status,
           paymentMethod: modalPaymentMethod,
-          amountPaid: latestOrder.totalPrice,
-          amountDue: 0,
+          amountPaid: txResult.data.order.amount_paid,
+          amountDue: txResult.data.order.amount_due,
         };
       }
 
@@ -375,13 +490,19 @@ export function OrdersPage(): JSX.Element {
         window.open(toWhatsAppLink(latestOrder.customerPhone, waMsg), '_blank', 'noopener,noreferrer');
       }
 
+      const paymentSummaryText = isPaidAfterSave
+        ? `Lunas (${getPaymentMethodLabel(modalPaymentMethod)})`
+        : `Cicilan ${formatRupiah(paymentAmountToRecord)} tercatat, sisa ${formatRupiah(latestOrder.amountDue ?? 0)}`;
+
       pushToast(
         'success',
         `Pesanan #${latestOrder.orderCode} diperbarui`,
         shouldRecordPayment && shouldChangeStatus
-          ? `Lunas (${getPaymentMethodLabel(modalPaymentMethod)}) & status: ${getStatusBadgeForOrder(latestOrder).label}.`
+          ? `${paymentSummaryText} & status: ${getStatusBadgeForOrder(latestOrder).label}.`
           : shouldRecordPayment
-          ? `Pembayaran ${getPaymentMethodLabel(modalPaymentMethod)} sebesar ${formatRupiah(amountDue)} tercatat.`
+          ? wasPaymentReplayed
+            ? `${paymentSummaryText} (terkonfirmasi tanpa pencatatan ganda).`
+            : `${paymentSummaryText}.`
           : `Status cucian sekarang: ${getStatusBadgeForOrder(latestOrder).label}.`
       );
       setEditingOrder(null);
@@ -390,11 +511,13 @@ export function OrdersPage(): JSX.Element {
       const code = apiErr?.statusCode ?? 503;
 
       if (code === 401) {
+        paymentAttemptRef.current = null;
         setEditingOrder(null);
         return;
       }
 
-      if (code === 400) {
+      if (code === 400 || code === 422) {
+        paymentAttemptRef.current = null;
         const fieldMap: Record<string, string> = {};
         if (Array.isArray(apiErr.errors)) {
           for (const item of apiErr.errors) {
@@ -402,15 +525,29 @@ export function OrdersPage(): JSX.Element {
           }
         }
         setModalFieldErrors(fieldMap);
-        setModalError(apiErr.message || 'Input perubahan status tidak valid. Periksa kolom yang ditandai.');
+        setModalError(apiErr.message || 'Input pembayaran atau status tidak valid. Periksa kolom yang ditandai.');
+        if (code === 422) {
+          try {
+            const freshDetail = await fetchOrderDetail(editingOrder.id);
+            const mappedFresh = mapBackendOrderToRecord(freshDetail);
+            setEditingOrder(mappedFresh);
+            syncOrderRecord(mappedFresh);
+            void loadOrderTransactions(editingOrder.id);
+          } catch {
+            // Abaikan jika refresh detail gagal
+          }
+        }
       } else if (code === 403) {
+        paymentAttemptRef.current = null;
         setModalError(apiErr.message || 'Akses ditolak untuk tindakan ini.');
         pushToast('error', 'Akses ditolak', apiErr.message || 'Tindakan ini khusus pemilik usaha.');
       } else if (code === 404) {
+        paymentAttemptRef.current = null;
         pushToast('error', 'Pesanan tidak ditemukan', 'Memuat ulang daftar pesanan terbaru.');
         setEditingOrder(null);
         await loadOrders();
       } else if (code === 409) {
+        paymentAttemptRef.current = null;
         setModalError(apiErr.message || 'Terjadi konflik status atau pembayaran pada pesanan ini.');
         // Muat ulang detail terbaru agar kasir melihat status/pembayaran aktual dari DB
         try {
@@ -418,6 +555,7 @@ export function OrdersPage(): JSX.Element {
           const mappedFresh = mapBackendOrderToRecord(freshDetail);
           setEditingOrder(mappedFresh);
           syncOrderRecord(mappedFresh);
+          void loadOrderTransactions(editingOrder.id);
         } catch {
           // Abaikan jika refresh detail gagal
         }
@@ -446,6 +584,29 @@ export function OrdersPage(): JSX.Element {
   const editingAmountDue =
     editingOrder?.amountDue ?? Math.max(0, (editingOrder?.totalPrice ?? 0) - editingAmountPaid);
   const canCancelEditing = editingAmountPaid <= 0;
+  const plannedPaymentAmount =
+    markPaidInModal && editingOrder?.paymentStatus === 'UNPAID' && modalStatus !== 'CANCELLED'
+      ? paymentMode === 'PARTIAL'
+        ? partialAmount
+        : editingAmountDue
+      : 0;
+  const willBeFullyPaid =
+    editingOrder?.paymentStatus === 'PAID' ||
+    (markPaidInModal && plannedPaymentAmount > 0 && plannedPaymentAmount >= editingAmountDue);
+  const partialQuickPresets = useMemo(() => {
+    if (editingAmountDue <= 1000) return [];
+    const candidates = new Set<number>();
+    const halfRounded = Math.floor(editingAmountDue / 2 / 1000) * 1000;
+    if (halfRounded >= 1000 && halfRounded < editingAmountDue) {
+      candidates.add(halfRounded);
+    }
+    for (const fixed of [10000, 20000, 50000]) {
+      if (fixed < editingAmountDue) {
+        candidates.add(fixed);
+      }
+    }
+    return Array.from(candidates).sort((a, b) => a - b).slice(0, 3);
+  }, [editingAmountDue]);
 
   const resetFilters = (): void => {
     setSearchInput('');
@@ -467,7 +628,8 @@ export function OrdersPage(): JSX.Element {
 
   const actionLabel = (order: OrderRecord): string => {
     const isFinal = ORDER_STATUS_TRANSITIONS[getBackendStatus(order)].length === 0;
-    return isFinal && order.paymentStatus === 'PAID' ? 'Detail' : 'Ubah status';
+    if (!isFinal) return 'Ubah status';
+    return order.paymentStatus === 'UNPAID' ? 'Catat bayar' : 'Detail';
   };
 
   const listSkeleton = (
@@ -632,15 +794,15 @@ export function OrdersPage(): JSX.Element {
         )}
 
         {listError && (
-          <div role="alert" className="flex flex-col gap-3 rounded-inset bg-danger-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-2.5 text-danger">
+          <div role="alert" className="flex flex-col gap-3 overflow-hidden rounded-inset bg-danger-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex min-w-0 flex-1 items-start gap-2.5 text-danger">
               <AlertCircle aria-hidden="true" className="mt-0.5 size-5 shrink-0" />
-              <div>
+              <div className="min-w-0 flex-1">
                 <p className="text-ui font-bold">Daftar pesanan gagal dimuat</p>
-                <p className="mt-0.5 text-ui">{listError.message}</p>
+                <p className="mt-0.5 break-words [overflow-wrap:anywhere] text-ui">{listError.message}</p>
               </div>
             </div>
-            <Button variant="danger" size="sm" onClick={() => void loadOrders()}>
+            <Button variant="danger" size="sm" className="shrink-0 self-start sm:self-center" onClick={() => void loadOrders()}>
               <RefreshCw aria-hidden="true" />
               Coba lagi
             </Button>
@@ -781,7 +943,14 @@ export function OrdersPage(): JSX.Element {
                           <p className="mt-0.5 font-bold text-ink">{order.customerName}</p>
                           <p className="mt-0.5 text-ui text-ink-2">{order.serviceSummary}</p>
                         </div>
-                        <p className="shrink-0 text-section font-bold tabular-nums text-ink">{formatRupiah(order.totalPrice)}</p>
+                        <div className="shrink-0 text-right tabular-nums">
+                          <p className="text-section font-bold text-ink">{formatRupiah(order.totalPrice)}</p>
+                          {order.paymentStatus === 'UNPAID' && (order.amountPaid ?? 0) > 0 && (
+                            <p className="mt-0.5 text-caption font-semibold text-warning">
+                              Sisa {formatRupiah(order.amountDue ?? 0)}
+                            </p>
+                          )}
+                        </div>
                       </div>
                       <div className="mt-3 flex items-center justify-between gap-3">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -866,13 +1035,13 @@ export function OrdersPage(): JSX.Element {
         {editingOrder && (
           <div className="flex flex-col gap-6">
             {modalError && (
-              <div role="alert" className="flex items-start justify-between gap-3 rounded-inset bg-danger-soft px-4 py-3 text-ui text-danger">
-                <span className="flex items-start gap-2">
+              <div role="alert" className="flex flex-col gap-2 overflow-hidden rounded-inset bg-danger-soft px-4 py-3 text-ui text-danger sm:flex-row sm:items-start sm:justify-between">
+                <span className="flex min-w-0 flex-1 items-start gap-2">
                   <AlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-                  {modalError}
+                  <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{modalError}</span>
                 </span>
                 {modalCanRetry && (
-                  <button type="button" onClick={() => void handleSaveStatusModal()} className="shrink-0 font-bold underline">
+                  <button type="button" onClick={() => void handleSaveStatusModal()} className="shrink-0 self-start font-bold underline sm:self-center">
                     Coba lagi
                   </button>
                 )}
@@ -993,24 +1162,138 @@ export function OrdersPage(): JSX.Element {
                   tone="success"
                   onChange={(checked) => {
                     setMarkPaidInModal(checked);
-                    if (checked) setAllowUnpaidCompletion(false);
+                    setModalFieldErrors((prev) => {
+                      if (!prev.amount) return prev;
+                      const next = { ...prev };
+                      delete next.amount;
+                      return next;
+                    });
+                    if (checked) {
+                      setAllowUnpaidCompletion(false);
+                    }
                   }}
                 >
-                  <span className="font-semibold text-ink">Catat pelunasan sekarang</span>{' '}
-                  <span className="tabular-nums">({formatRupiah(editingAmountDue)})</span>
+                  <span className="font-semibold text-ink">Catat pembayaran sekarang</span>{' '}
+                  <span className="tabular-nums">(Sisa {formatRupiah(editingAmountDue)})</span>
                 </Checkbox>
+
                 {markPaidInModal && (
-                  <Segmented
-                    value={modalPaymentMethod}
-                    onChange={(value) => setModalPaymentMethod(value as PaymentMethod)}
-                    options={METHOD_OPTIONS}
-                    ariaLabel="Metode pembayaran"
-                    layoutId="orders-method-indicator"
-                    size="sm"
-                    className="w-full bg-white"
-                  />
+                  <div className="flex flex-col gap-3 pt-1">
+                    <Segmented
+                      value={paymentMode}
+                      onChange={(value) => {
+                        setPaymentMode(value as PaymentMode);
+                        setModalError(null);
+                        setModalFieldErrors((prev) => {
+                          if (!prev.amount) return prev;
+                          const next = { ...prev };
+                          delete next.amount;
+                          return next;
+                        });
+                      }}
+                      options={PAYMENT_MODE_OPTIONS}
+                      ariaLabel="Jenis pembayaran"
+                      layoutId="orders-paymode-indicator"
+                      size="sm"
+                      className="w-full bg-white"
+                    />
+
+                    {paymentMode === 'PARTIAL' && (
+                      <div className="flex flex-col gap-2">
+                        <label htmlFor="partial-payment-amount" className="text-[13px] font-semibold text-ink-2">
+                          Nominal cicilan
+                        </label>
+                        <Input
+                          id="partial-payment-amount"
+                          type="text"
+                          inputMode="numeric"
+                          disabled={isSavingModal}
+                          value={partialAmountText}
+                          onChange={(event) => {
+                            const numeric = parseRupiahInput(event.target.value);
+                            setPartialAmount(numeric);
+                            setPartialAmountText(numeric > 0 ? formatRupiah(numeric) : '');
+                            setModalFieldErrors((prev) => {
+                              if (!prev.amount) return prev;
+                              const next = { ...prev };
+                              delete next.amount;
+                              return next;
+                            });
+                          }}
+                          placeholder={`Maksimal ${formatRupiah(editingAmountDue)}`}
+                          className="bg-white tabular-nums"
+                          error={modalFieldErrors.amount}
+                        />
+                        {partialQuickPresets.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {partialQuickPresets.map((preset) => (
+                              <button
+                                key={preset}
+                                type="button"
+                                disabled={isSavingModal}
+                                onClick={() => {
+                                  setPartialAmount(preset);
+                                  setPartialAmountText(formatRupiah(preset));
+                                  setModalFieldErrors((prev) => {
+                                    if (!prev.amount) return prev;
+                                    const next = { ...prev };
+                                    delete next.amount;
+                                    return next;
+                                  });
+                                }}
+                                className={cn(
+                                  'h-8 rounded-full border px-3 text-caption font-semibold tabular-nums transition-colors duration-150 ease-out',
+                                  partialAmount === preset
+                                    ? 'border-brand-600 bg-brand-50 text-brand-700'
+                                    : 'border-field bg-white text-ink-2 hover:border-ink-3'
+                                )}
+                              >
+                                {formatRupiah(preset)}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {partialAmount > 0 && partialAmount <= editingAmountDue && (
+                          <p className="text-caption tabular-nums text-ink-3">
+                            Sisa tagihan setelah bayar:{' '}
+                            <span className="font-bold text-ink">
+                              {formatRupiah(editingAmountDue - partialAmount)}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    <Segmented
+                      value={modalPaymentMethod}
+                      onChange={(value) => setModalPaymentMethod(value as PaymentMethod)}
+                      options={METHOD_OPTIONS}
+                      ariaLabel="Metode pembayaran"
+                      layoutId="orders-method-indicator"
+                      size="sm"
+                      className="w-full bg-white"
+                    />
+
+                    <div className="flex flex-col gap-1">
+                      <label htmlFor="payment-notes-input" className="text-[13px] font-semibold text-ink-2">
+                        Catatan pembayaran (opsional)
+                      </label>
+                      <Input
+                        id="payment-notes-input"
+                        maxLength={255}
+                        disabled={isSavingModal}
+                        value={paymentNotes}
+                        onChange={(event) => setPaymentNotes(event.target.value)}
+                        placeholder={
+                          paymentMode === 'PARTIAL' ? 'Contoh: DP awal tunai' : 'Contoh: pelunasan saat diambil'
+                        }
+                        className="bg-white"
+                      />
+                    </div>
+                  </div>
                 )}
-                {isOwner && modalStatus === 'COMPLETED' && !markPaidInModal && (
+
+                {isOwner && modalStatus === 'COMPLETED' && !willBeFullyPaid && (
                   <Checkbox checked={allowUnpaidCompletion} disabled={isSavingModal} tone="warning" onChange={setAllowUnpaidCompletion}>
                     <span className="inline-flex items-center gap-1 font-semibold text-warning">
                       <ShieldAlert aria-hidden="true" className="size-4" />
@@ -1019,13 +1302,77 @@ export function OrdersPage(): JSX.Element {
                     selesaikan walau belum lunas (piutang tetap tercatat).
                   </Checkbox>
                 )}
-                {!isOwner && modalStatus === 'COMPLETED' && !markPaidInModal && (
+                {!isOwner && modalStatus === 'COMPLETED' && !willBeFullyPaid && (
                   <p className="text-caption font-semibold text-warning">
-                    Pesanan belum lunas. Catat pelunasan dulu sebelum menandai selesai.
+                    {markPaidInModal && paymentMode === 'PARTIAL'
+                      ? 'Pesanan belum lunas dengan cicilan ini. Pilih Bayar lunas sebelum menandai selesai.'
+                      : 'Pesanan belum lunas. Catat pelunasan dulu sebelum menandai selesai.'}
                   </p>
                 )}
               </div>
             )}
+
+            <section aria-label="Riwayat pembayaran pesanan" className="flex flex-col gap-2.5 rounded-inset border border-ink/[0.08] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-[13px] font-bold text-ink">Riwayat pembayaran</h3>
+                <div className="flex items-center gap-2 text-caption tabular-nums text-ink-3">
+                  <span>Terbayar {formatRupiah(editingAmountPaid)}</span>
+                  <span>·</span>
+                  <span>Sisa {formatRupiah(editingAmountDue)}</span>
+                </div>
+              </div>
+
+              {isLoadingOrderTx ? (
+                <div className="flex flex-col gap-2 py-1">
+                  <Skeleton className="h-4 w-full" />
+                  <Skeleton className="h-4 w-3/4" />
+                </div>
+              ) : orderTxError ? (
+                <div className="flex items-center justify-between gap-2 overflow-hidden rounded-inset bg-danger-soft px-3 py-2 text-caption text-danger">
+                  <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{orderTxError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadOrderTransactions(editingOrder.id)}
+                    className="shrink-0 font-bold underline"
+                  >
+                    Coba lagi
+                  </button>
+                </div>
+              ) : orderTransactions.length === 0 ? (
+                <p className="text-caption text-ink-3">Belum ada pembayaran tercatat untuk pesanan ini.</p>
+              ) : (
+                <>
+                  <ul className="divide-y divide-ink/[0.06]">
+                    {orderTransactions.map((tx) => {
+                      const paidTime = formatPaidAtWib(tx.paid_at);
+                      const recorderLabel = tx.recorder ? tx.recorder.name : 'Sistem';
+                      return (
+                        <li key={tx.id} className="flex items-start justify-between gap-3 py-2 first:pt-0 last:pb-0">
+                          <div className="min-w-0">
+                            <p className="text-caption font-semibold text-ink">
+                              {getPaymentMethodLabel(tx.payment_method)} · {recorderLabel}
+                            </p>
+                            <p className="text-caption tabular-nums text-ink-3">{paidTime.fullLabel}</p>
+                            {tx.notes && <p className="mt-0.5 break-words text-caption text-ink-2">{tx.notes}</p>}
+                          </div>
+                          <span className="shrink-0 text-ui font-bold tabular-nums text-ink">
+                            {formatRupiah(tx.amount)}
+                          </span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                  <Link
+                    to={`/riwayat-pembayaran?order_id=${encodeURIComponent(editingOrder.id)}&q=${encodeURIComponent(editingOrder.orderCode)}`}
+                    onClick={() => setEditingOrder(null)}
+                    className="mt-1 inline-flex items-center gap-1 self-start text-caption font-bold text-brand-700 underline-offset-4 hover:underline [&_svg]:size-3.5"
+                  >
+                    Buka di Riwayat Pembayaran
+                    <ExternalLink aria-hidden="true" />
+                  </Link>
+                </>
+              )}
+            </section>
 
             <Checkbox checked={sendStatusWa} disabled={isSavingModal} onChange={setSendStatusWa}>
               Buka WhatsApp pelanggan setelah tersimpan

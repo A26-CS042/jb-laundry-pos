@@ -266,6 +266,27 @@ export const resolvePositiveInt = (raw: string | undefined, fallback: number, en
   return fallback;
 };
 
+export const MAX_FASTAPI_LLM_TIMEOUT_MS = 7000;
+
+export const resolveClampedPositiveInt = (
+  raw: string | undefined,
+  fallback: number,
+  max: number,
+  envName: string
+): number => {
+  const parsed = resolvePositiveInt(raw, fallback, envName);
+  if (parsed > max) {
+    console.warn(`[WARN] [Config] ${envName}=${parsed} melebihi batas maksimum ${max}ms; dibatasi menjadi ${max}ms.`);
+    return max;
+  }
+  return parsed;
+};
+
+export const normalizeServiceUrl = (raw: string | undefined, fallback = 'http://localhost:8000'): string => {
+  const trimmed = raw?.trim().replace(/\/+$/, '');
+  return trimmed || fallback;
+};
+
 export const PORT: number = parseInt(process.env.PORT || '5000', 10);
 export const NODE_ENV: string = process.env.NODE_ENV || 'development';
 export const TRUST_PROXY: number = resolveTrustProxy(process.env.TRUST_PROXY, {
@@ -273,8 +294,23 @@ export const TRUST_PROXY: number = resolveTrustProxy(process.env.TRUST_PROXY, {
   nodeEnv: NODE_ENV,
 });
 export const DATABASE_URL: string | undefined = process.env.DATABASE_URL;
-export const FASTAPI_SERVICE_URL: string = process.env.FASTAPI_SERVICE_URL || 'http://localhost:8000';
-export const FASTAPI_TIMEOUT_MS: number = parseInt(process.env.FASTAPI_TIMEOUT_MS || '2000', 10);
+export const FASTAPI_SERVICE_URL: string = normalizeServiceUrl(process.env.FASTAPI_SERVICE_URL);
+export const FASTAPI_TIMEOUT_MS: number = resolvePositiveInt(
+  process.env.FASTAPI_TIMEOUT_MS,
+  2000,
+  'FASTAPI_TIMEOUT_MS'
+);
+export const FASTAPI_CHAT_TIMEOUT_MS: number = resolvePositiveInt(
+  process.env.FASTAPI_CHAT_TIMEOUT_MS,
+  9000,
+  'FASTAPI_CHAT_TIMEOUT_MS'
+);
+export const FASTAPI_LLM_TIMEOUT_MS: number = resolveClampedPositiveInt(
+  process.env.FASTAPI_LLM_TIMEOUT_MS,
+  6000,
+  MAX_FASTAPI_LLM_TIMEOUT_MS,
+  'FASTAPI_LLM_TIMEOUT_MS'
+);
 export const FASTAPI_CUSTOM_HEADERS: Record<string, string> = parseFastApiCustomHeaders(
   process.env.FASTAPI_CUSTOM_HEADERS
 );

@@ -25,7 +25,8 @@ app.use(
       callback(null, isOriginAllowed(origin, CLIENT_ORIGINS));
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key'],
+    exposedHeaders: ['Idempotency-Replayed'],
     credentials: true,
   })
 );

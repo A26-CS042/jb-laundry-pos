@@ -7,15 +7,18 @@
  * tautan wa.me untuk kasir.
  */
 
-import { EstimateSource, Order, OrderStatus, Service, Transaction } from '@prisma/client';
+import { EstimateSource, Order, OrderStatus, Prisma, Service, Transaction } from '@prisma/client';
 import prisma from '../config/prisma';
 import { BUSINESS_NAME, PUBLIC_WEB_URL } from '../config/env';
 import AppError from '../utils/appError';
 import { formatDateTimeId, formatRupiah, formatWeightKg, PAYMENT_METHOD_LABELS } from '../utils/format';
 import { maskPhone, toWaNumber } from '../utils/phone';
-import { IRONING_SERVICES, resolveSlaHours } from './pricing.service';
+import { normalizeTrackingCode } from '../utils/orderCode';
+import { IRONING_SERVICES, isWashOnlyReguler, resolveSlaHours } from './pricing.service';
 
 const HOUR_MS = 3_600_000;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_TRACK_CODE_LENGTH = 80;
 
 type ServiceInfo = Pick<Service, 'name' | 'default_duration_hours'>;
 
@@ -24,7 +27,10 @@ export interface ReceiptServiceInfo {
   additional?: ServiceInfo;
 }
 
-export type OrderWithTransactions = Order & { transactions: Transaction[] };
+export type OrderWithTransactions = Order & {
+  transactions: Transaction[];
+  creator?: { name: string } | null;
+};
 
 const humanizeCode = (code: string): string =>
   code
@@ -45,14 +51,16 @@ const cleanText = (value: string): string =>
  * untuk KHUSUS (setrika saja) SLA mengikuti varian setrika yang dipilih.
  */
 export const estimateCompletion = (
-  order: Pick<Order, 'estimated_completion_at' | 'estimate_source' | 'created_at' | 'laundry_type'>,
+  order: Pick<Order, 'estimated_completion_at' | 'estimate_source' | 'created_at' | 'laundry_type'> & {
+    additional_service?: Order['additional_service'];
+  },
   info: ReceiptServiceInfo
 ): { at: Date | null; source: EstimateSource | null } => {
   if (order.estimated_completion_at) {
     // Sebelum snapshot SLA ada, kolom ini hanya diisi prediksi DS, jadi nilai lama tanpa sumber dianggap MODEL.
     return { at: order.estimated_completion_at, source: order.estimate_source ?? 'MODEL' };
   }
-  const hours = resolveSlaHours(order.laundry_type, info.laundry, info.additional);
+  const hours = resolveSlaHours(order.laundry_type, info.laundry, info.additional, order.additional_service);
   if (!hours) {
     return { at: null, source: null };
   }
@@ -74,11 +82,13 @@ export const buildReceipt = (
   return {
     id: order.id,
     order_code: order.order_code,
+    tracking_code: order.tracking_code,
     business_name: businessName,
     customer_name: order.customer_name,
     customer_phone_masked: maskPhone(order.customer_phone),
     order_source: order.order_source,
     order_status: order.order_status,
+    cashier_name: order.creator?.name ?? null,
     created_at: order.created_at,
     service: {
       clothing_type: order.clothing_type,
@@ -112,7 +122,14 @@ export type Receipt = ReturnType<typeof buildReceipt>;
 const serviceLine = (receipt: Receipt): string => {
   const { service } = receipt;
   const isIroningOnly = service.laundry_type === 'KHUSUS' && IRONING_SERVICES.has(service.additional_service);
-  const label = isIroningOnly ? service.additional_service_name : service.laundry_type_name;
+  const useAdditionalName =
+    isIroningOnly ||
+    (service.clothing_type !== 'SATUAN' &&
+      isWashOnlyReguler(
+        service.laundry_type as Order['laundry_type'],
+        service.additional_service as Order['additional_service']
+      ));
+  const label = useAdditionalName ? service.additional_service_name : service.laundry_type_name;
   const weight = formatWeightKg(service.weight_kg);
 
   if (service.clothing_type === 'SATUAN') return `Layanan: Cucian satuan (${label})`;
@@ -160,7 +177,14 @@ export const buildWhatsAppText = (receipt: Receipt): string => {
   const { service } = receipt;
   const hasExtra =
     service.additional_service !== 'TIDAK_ADA' &&
-    !(service.laundry_type === 'KHUSUS' && IRONING_SERVICES.has(service.additional_service));
+    !(service.laundry_type === 'KHUSUS' && IRONING_SERVICES.has(service.additional_service)) &&
+    !(
+      service.clothing_type !== 'SATUAN' &&
+      isWashOnlyReguler(
+        service.laundry_type as Order['laundry_type'],
+        service.additional_service as Order['additional_service']
+      )
+    );
   const status = statusLine(receipt);
 
   const lines = [
@@ -168,6 +192,7 @@ export const buildWhatsAppText = (receipt: Receipt): string => {
     `terima kasih sudah mempercayakan cucian ke ${receipt.business_name}.`,
     '',
     `No. Nota: ${receipt.order_code}`,
+    `Kode Lacak: ${receipt.tracking_code}`,
     serviceLine(receipt),
     ...(hasExtra ? [`Tambahan: ${service.additional_service_name}`] : []),
     `Total: ${formatRupiah(receipt.pricing.total_price)}`,
@@ -184,13 +209,98 @@ export const buildWhatsAppText = (receipt: Receipt): string => {
 export const buildWaMeUrl = (waNumber: string, text: string): string =>
   `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`;
 
-const loadOrder = async (id: string): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> => {
+export type TrackOrderReference =
+  | { kind: 'ORDER_ID'; id: string }
+  | { kind: 'TRACKING_CODE'; trackingCode: string };
+
+/**
+ * Memvalidasi parameter pelacakan publik: hanya menerima UUID order atau kode lacak 8 karakter JBLXXXXX.
+ */
+export const resolveTrackReference = (rawCode: string): TrackOrderReference | null => {
+  const trimmed = typeof rawCode === 'string' ? rawCode.trim() : '';
+  if (!trimmed || trimmed.length > MAX_TRACK_CODE_LENGTH) {
+    return null;
+  }
+  if (UUID_RE.test(trimmed)) {
+    return { kind: 'ORDER_ID', id: trimmed.toLowerCase() };
+  }
+  const trackingCode = normalizeTrackingCode(trimmed);
+  return trackingCode ? { kind: 'TRACKING_CODE', trackingCode } : null;
+};
+
+/**
+ * Menyusun payload pelacakan status publik bebas PII.
+ * Pencarian via TRACKING_CODE tidak menyertakan id, receipt_url, nama, nomor HP, alamat, atau catatan.
+ */
+export const buildPublicOrderTrack = (
+  order: OrderWithTransactions,
+  info: ReceiptServiceInfo,
+  matchedBy: 'TRACKING_CODE' | 'ORDER_ID',
+  baseUrl: string = PUBLIC_WEB_URL
+) => {
+  const amountPaid = order.transactions.reduce((total, t) => total + t.amount, 0);
+  const methods = [...new Set(order.transactions.map((t) => t.payment_method))];
+  const estimatedCompletion = estimateCompletion(order, info);
+
+  const base = {
+    matched_by: matchedBy,
+    order_code: order.order_code,
+    tracking_code: order.tracking_code,
+    order_status: order.order_status,
+    order_source: order.order_source,
+    status_reason: order.status_reason ?? null,
+    payment_status: order.payment_status,
+    created_at: order.created_at.toISOString(),
+    estimated_completion_at: estimatedCompletion.at?.toISOString() ?? null,
+    service: {
+      clothing_type: order.clothing_type,
+      laundry_type: order.laundry_type,
+      laundry_type_name: info.laundry?.name ?? humanizeCode(order.laundry_type),
+      additional_service: order.additional_service,
+      additional_service_name: info.additional?.name ?? humanizeCode(order.additional_service),
+      weight_kg: Number(order.weight_kg),
+    },
+    pricing: {
+      price_per_kg: order.price_per_kg,
+      kiloan_subtotal: order.kiloan_subtotal,
+      additional_fee: order.additional_fee,
+      satuan_price: order.satuan_price,
+      total_price: order.total_price,
+    },
+    payment: {
+      status: order.payment_status,
+      amount_paid: amountPaid,
+      amount_due: Math.max(order.total_price - amountPaid, 0),
+      methods,
+    },
+  };
+
+  if (matchedBy === 'ORDER_ID') {
+    return {
+      ...base,
+      id: order.id,
+      receipt_url: `${baseUrl}/nota/${order.id}`,
+    };
+  }
+
+  return base;
+};
+
+export type PublicOrderTrack = ReturnType<typeof buildPublicOrderTrack>;
+
+const loadOrderByWhere = async (
+  where: Prisma.OrderWhereUniqueInput,
+  notFoundMessage: string
+): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> => {
   const order = await prisma.order.findUnique({
-    where: { id },
-    include: { transactions: { orderBy: { paid_at: 'asc' } } },
+    where,
+    include: {
+      transactions: { orderBy: { paid_at: 'asc' } },
+      creator: { select: { name: true } },
+    },
   });
   if (!order) {
-    throw new AppError(404, 'Nota tidak ditemukan. Periksa kembali tautan nota Anda.');
+    throw new AppError(404, notFoundMessage);
   }
 
   // Nama dibaca tanpa filter is_active agar nota lama tetap terbaca walau tarifnya sudah dinonaktifkan.
@@ -213,6 +323,29 @@ const loadOrder = async (id: string): Promise<{ order: OrderWithTransactions; in
   };
 };
 
+export const loadOrder = async (id: string): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> =>
+  loadOrderByWhere({ id }, 'Nota tidak ditemukan. Periksa kembali tautan nota Anda.');
+
+export const trackPublicOrder = async (rawCode: string): Promise<PublicOrderTrack> => {
+  const reference = resolveTrackReference(rawCode);
+  if (!reference) {
+    throw new AppError(
+      400,
+      'Format kode lacak tidak valid. Gunakan kode lacak 8 karakter (contoh: JBL7K9M2) atau ID pesanan.',
+      [{ field: 'code', message: 'Kode lacak harus berformat 8 karakter JBLXXXXX (contoh: JBL7K9M2) atau UUID yang valid.' }]
+    );
+  }
+
+  const where: Prisma.OrderWhereUniqueInput =
+    reference.kind === 'ORDER_ID' ? { id: reference.id } : { tracking_code: reference.trackingCode };
+  const { order, info } = await loadOrderByWhere(
+    where,
+    'Pesanan tidak ditemukan. Periksa kembali kode lacak Anda.'
+  );
+
+  return buildPublicOrderTrack(order, info, reference.kind);
+};
+
 export const getReceipt = async (id: string): Promise<Receipt> => {
   const { order, info } = await loadOrder(id);
   return buildReceipt(order, info);
@@ -233,6 +366,7 @@ export const getWhatsAppLink = async (id: string) => {
   return {
     order_id: order.id,
     order_code: order.order_code,
+    tracking_code: order.tracking_code,
     wa_number: waNumber,
     text,
     url: buildWaMeUrl(waNumber, text),

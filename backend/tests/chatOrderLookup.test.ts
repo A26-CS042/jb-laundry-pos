@@ -16,6 +16,7 @@ const ORDER_ID = '6f1c2d4e-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
 const row: ChatOrderRow = {
   id: ORDER_ID,
   order_code: 'JBL-20261208-003',
+  tracking_code: 'JBL7K9M2',
   customer_name: 'Pelanggan Demo 3',
   order_status: 'PROCESSING',
   payment_status: 'UNPAID',
@@ -37,15 +38,20 @@ const recordingFinder = (result: ChatOrderRow | null = row) => {
   return { calls, finder };
 };
 
-test('resolveOrderReference only accepts an order UUID or a full order code', () => {
+test('resolveOrderReference only accepts an order UUID or an 8-char tracking code', () => {
   assert.deepEqual(resolveOrderReference(lookup({ order_id: ORDER_ID.toUpperCase() })), { kind: 'ORDER_ID', id: ORDER_ID });
-  assert.deepEqual(resolveOrderReference(lookup({ order_id: ' #jbl-20261208-003 ' })), {
-    kind: 'ORDER_CODE',
-    orderCode: 'JBL-20261208-003',
+  assert.deepEqual(resolveOrderReference(lookup({ order_id: ' #jbl7k9m2 ' })), {
+    kind: 'TRACKING_CODE',
+    trackingCode: 'JBL7K9M2',
+  });
+  assert.deepEqual(resolveOrderReference(lookup({ order_id: 'jbl-7k9m2' })), {
+    kind: 'TRACKING_CODE',
+    trackingCode: 'JBL7K9M2',
   });
   assert.deepEqual(resolveOrderReference(lookup({})), { kind: 'MISSING' });
   assert.deepEqual(resolveOrderReference(lookup({ order_id: '   ', customer_name: 'Pelanggan Demo' })), { kind: 'MISSING' });
   assert.deepEqual(resolveOrderReference(lookup({ order_id: 'Pelanggan Demo 3' })), { kind: 'INVALID' });
+  assert.deepEqual(resolveOrderReference(lookup({ order_id: 'JBL-20261208-003' })), { kind: 'INVALID' });
 });
 
 test('non-string order_id from upstream never throws and returns ORDER_REFERENCE_REQUIRED', async () => {
@@ -83,9 +89,18 @@ test('partial customer name never reaches the database nor returns order data', 
   assert.equal(calls.length, 0);
 });
 
-test('generic or partial order references are rejected before querying', async () => {
+test('generic, partial, or sequential order references are rejected before querying', async () => {
   const { calls, finder } = recordingFinder();
-  for (const order_id of ['JBL', 'JBL-20261208', 'JBL-20261208-%', 'JB-205', '%', 'Pelanggan Demo']) {
+  for (const order_id of [
+    'JBL',
+    'JBL-20261208',
+    'JBL-20261208-003',
+    '#jbl-20261208-003',
+    'JBL-20261208-%',
+    'JB-205',
+    '%',
+    'Pelanggan Demo',
+  ]) {
     const { result } = await lookupOrderForChat(lookup({ order_id, customer_name: 'Pelanggan Demo' }), finder);
     assert.equal(result.found, false);
     assert.equal(result.reason, 'INVALID_ORDER_REFERENCE', order_id);
@@ -94,22 +109,23 @@ test('generic or partial order references are rejected before querying', async (
   assert.equal(calls.length, 0);
 });
 
-test('exact order code returns status only, without UUID, nota link, name, or amount', async () => {
+test('exact 8-char tracking code returns status only, without UUID, nota link, name, or amount', async () => {
   const { calls, finder } = recordingFinder();
   const { result, linkedOrderId } = await lookupOrderForChat(
-    lookup({ order_id: '#jbl-20261208-003', customer_name: 'Pelanggan Demo' }),
+    lookup({ order_id: '#jbl7k9m2', customer_name: 'Pelanggan Demo' }),
     finder
   );
 
-  assert.deepEqual(calls, [{ order_code: 'JBL-20261208-003' }]);
+  assert.deepEqual(calls, [{ tracking_code: 'JBL7K9M2' }]);
   assert.deepEqual(result, {
     type: 'LOOKUP_ORDER',
     found: true,
-    matched_by: 'ORDER_CODE',
+    matched_by: 'TRACKING_CODE',
     reason: null,
     orders: [
       {
         order_code: 'JBL-20261208-003',
+        tracking_code: 'JBL7K9M2',
         order_status: 'PROCESSING',
         payment_status: 'UNPAID',
         created_at: '2026-12-08T03:00:00.000Z',
@@ -139,6 +155,7 @@ test('toChatOrderReceiptItem builds the public nota link from the order UUID', (
   assert.deepEqual(toChatOrderReceiptItem(row, 'https://jblaundry.example'), {
     id: ORDER_ID,
     order_code: 'JBL-20261208-003',
+    tracking_code: 'JBL7K9M2',
     order_status: 'PROCESSING',
     payment_status: 'UNPAID',
     created_at: '2026-12-08T03:00:00.000Z',
@@ -149,7 +166,7 @@ test('toChatOrderReceiptItem builds the public nota link from the order UUID', (
 });
 
 test('unknown reference or database failure returns no order data', async (t) => {
-  const missing = await lookupOrderForChat(lookup({ order_id: 'JBL-20261208-999' }), recordingFinder(null).finder);
+  const missing = await lookupOrderForChat(lookup({ order_id: 'JBL9Z8X7' }), recordingFinder(null).finder);
   assert.deepEqual(missing, {
     result: { type: 'LOOKUP_ORDER', found: false, matched_by: null, reason: 'NOT_FOUND', orders: [] },
     linkedOrderId: null,
@@ -159,7 +176,7 @@ test('unknown reference or database failure returns no order data', async (t) =>
   const failing: ChatOrderFinder = async () => {
     throw new Error('connection refused');
   };
-  const failed = await lookupOrderForChat(lookup({ order_id: 'JBL-20261208-003' }), failing);
+  const failed = await lookupOrderForChat(lookup({ order_id: 'JBL7K9M2' }), failing);
   assert.equal(failed.result.reason, 'LOOKUP_UNAVAILABLE');
   assert.deepEqual(failed.result.orders, []);
   assert.equal(failed.linkedOrderId, null);

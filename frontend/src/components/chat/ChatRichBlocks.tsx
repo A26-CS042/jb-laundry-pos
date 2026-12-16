@@ -27,6 +27,11 @@ export function ChatSourceMetaBadge({ intent }: { intent: ChatMetaIntent }): JSX
       colorClass: 'text-slate-500',
       Icon: Database,
     },
+    INFO_FAQ: {
+      label: 'Info layanan · dijawab otomatis dari FAQ',
+      colorClass: 'text-slate-500',
+      Icon: Info,
+    },
     PEMESANAN: {
       label: 'Pemesanan · dijawab otomatis',
       colorClass: 'text-slate-500',
@@ -43,7 +48,7 @@ export function ChatSourceMetaBadge({ intent }: { intent: ChatMetaIntent }): JSX
       Icon: AlertTriangle,
     },
     FALLBACK: {
-      label: 'Mode cadangan · ringkasan daftar harga',
+      label: 'Mode cadangan · dijawab otomatis',
       colorClass: 'text-sky-700',
       Icon: Info,
     },
@@ -202,11 +207,11 @@ export function ChatStatusComplaintBlock({
       <div className="bg-amber-50 border border-amber-700 rounded-xl p-3 flex flex-col gap-2 w-full">
         <div className="flex items-center gap-2">
           <AlertTriangle className="w-[18px] h-[18px] text-amber-700 shrink-0" />
-          <span className="text-[13.5px] font-bold text-amber-800">Kode Nota Tidak Ditemukan</span>
+          <span className="text-[13.5px] font-bold text-amber-800">Kode Lacak Tidak Ditemukan</span>
         </div>
         <p className="text-xs text-slate-600 leading-[17.5px]">
           {block.noteText ||
-            'Pastikan kode nota sesuai format (contoh: JBL-20261210-001). Demi keamanan privasi, pencarian status publik hanya menggunakan kode nota.'}
+            'Pastikan kode lacak 8 karakter sesuai format (contoh: JBL7K9M2). Demi keamanan privasi, pencarian status publik hanya menggunakan kode lacak.'}
         </p>
         <a
           href={block.waUrl || '#'}
@@ -227,9 +232,24 @@ export function ChatStatusComplaintBlock({
   return (
     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col gap-2 w-full">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-bold text-slate-900 tabular-nums">
-          {block.orderCode}
-        </span>
+        <div className="min-w-0">
+          {block.trackingCode ? (
+            <>
+              <span className="text-[13px] font-mono font-bold text-brand-700 block">
+                {block.trackingCode}
+              </span>
+              {block.orderCode && (
+                <span className="text-[11px] font-medium text-slate-500 tabular-nums">
+                  No. Nota {block.orderCode}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-[13px] font-bold text-slate-900 tabular-nums">
+              {block.orderCode}
+            </span>
+          )}
+        </div>
         <span
           className={cn(
             'text-[11px] font-semibold px-2 py-0.5 rounded-full',

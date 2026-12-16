@@ -1,6 +1,7 @@
 import apiClient from '../lib/axios';
 import {
   AdditionalService,
+  AiDraftMessageData,
   AiIntentType,
   AiParsedDraft,
   BackendCustomerChurnItem,
@@ -13,22 +14,36 @@ import {
   CreatedTransactionData,
   CreateOrderPayload,
   CreateTransactionPayload,
+  CreateTransactionResult,
   CustomerPhoneChurnRiskData,
   FetchChurnRiskListParams,
   FetchOrdersParams,
+  FetchTransactionsParams,
+  GenerateAiDraftMessageRequest,
   KiloanWashMode,
   LaundryType,
   OrdersListResult,
+  PaymentMethod,
   PredictChurnRequest,
   PredictChurnResponse,
   RoundingMode,
+  RoundingRule,
   SpeedPackage,
   TariffCatalog,
+  TransactionLedgerItem,
+  TransactionsListResult,
   UpdateOrderStatusPayload,
   UpdateOrderStatusResult,
   UserRole,
 } from '../types/pos';
 import { DEFAULT_TARIFF_CATALOG, SATUAN_CATALOG } from '../utils/pricing';
+import { isValidIdempotencyKey } from '../utils/transactions';
+import {
+  extractOrderReferenceFromChat,
+  hasComplaintSignal,
+  isExplicitStatusCheckChat,
+  shouldOverrideIntentToStatusCheck,
+} from '../utils/waStatusCheck';
 
 interface ApiEnvelope<T, M = Record<string, unknown>> {
   status: string;
@@ -112,11 +127,14 @@ export async function fetchCurrentUser(): Promise<BackendAuthUser | null> {
 // ---------------------------------------------------------------------------
 
 interface BackendService3DItem {
+  id?: string;
+  dimension?: string;
   code: string;
   name?: string;
   pricing_unit?: string;
   price: number;
   default_duration_hours?: number | null;
+  is_active?: boolean;
 }
 
 interface BackendServices3DData {
@@ -160,6 +178,7 @@ function cloneDefaultCatalog(): TariffCatalog {
       KILAT: { ...DEFAULT_TARIFF_CATALOG.complete.KILAT },
     },
     treatmentFee: DEFAULT_TARIFF_CATALOG.treatmentFee,
+    treatmentActive: DEFAULT_TARIFF_CATALOG.treatmentActive,
     rounding: { ...DEFAULT_TARIFF_CATALOG.rounding },
     source: 'fallback',
   };
@@ -194,7 +213,7 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
           };
           catalog.washOnly[pkg] = {
             ...catalog.washOnly[pkg],
-            pricePerKg: pkg === 'REGULER' ? 6000 : item.price,
+            pricePerKg: pkg === 'REGULER' ? catalog.washOnly.REGULER.pricePerKg : item.price,
             durationHours: hours,
             durationLabel: formatDurationHours(hours),
           };
@@ -203,29 +222,54 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
       return catalog;
     }
 
+    const hasKhususEntry = Array.isArray(payload.laundry_types)
+      ? payload.laundry_types.some((item) => item.code === 'KHUSUS')
+      : false;
+    const isKhususActive = hasKhususEntry
+      ? payload.laundry_types!.some((item) => item.code === 'KHUSUS' && item.is_active !== false)
+      : true;
+
     if (Array.isArray(payload.laundry_types)) {
+      const pkgs: SpeedPackage[] = ['REGULER', 'EXPRESS', 'KILAT'];
+      for (const pkg of pkgs) {
+        catalog.complete[pkg].isActive = false;
+        catalog.washOnly[pkg].isActive = false;
+      }
+
       for (const item of payload.laundry_types) {
+        if (item.is_active === false) continue;
         if (item.code === 'REGULER' || item.code === 'EXPRESS' || item.code === 'KILAT') {
           const pkg: SpeedPackage = item.code;
           const hours = item.default_duration_hours || catalog.complete[pkg].durationHours;
           catalog.complete[pkg] = {
             ...catalog.complete[pkg],
+            id: item.id,
+            isActive: true,
             pricePerKg: item.price > 0 ? item.price : catalog.complete[pkg].pricePerKg,
             durationHours: hours,
             durationLabel: formatDurationHours(hours),
           };
           catalog.washOnly[pkg] = {
             ...catalog.washOnly[pkg],
+            id: item.id,
+            isActive: true,
             pricePerKg:
               pkg === 'REGULER'
-                ? 6000
+                ? catalog.washOnly.REGULER.pricePerKg
                 : item.price > 0
                 ? item.price
                 : catalog.washOnly[pkg].pricePerKg,
-            durationHours: hours,
-            durationLabel: formatDurationHours(hours),
+            durationHours: pkg === 'REGULER' ? catalog.washOnly.REGULER.durationHours : hours,
+            durationLabel:
+              pkg === 'REGULER' ? catalog.washOnly.REGULER.durationLabel : formatDurationHours(hours),
           };
         }
+      }
+
+      const anyLaundryActive = pkgs.some((pkg) => catalog.complete[pkg].isActive);
+      if (!anyLaundryActive) {
+        catalog.complete.REGULER.isActive = true;
+        catalog.washOnly.REGULER.isActive = true;
       }
     }
 
@@ -235,16 +279,49 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
         SETRIKA_EXPRESS: 'EXPRESS',
         SETRIKA_KILAT: 'KILAT',
       };
+      for (const pkg of ['REGULER', 'EXPRESS', 'KILAT'] as const) {
+        catalog.ironOnly[pkg].isActive = false;
+      }
+      catalog.treatmentActive = false;
+
       for (const item of payload.additional_services) {
+        if (item.is_active === false) continue;
         const pkg = ironMap[item.code];
-        if (pkg && item.price > 0) {
+        if (pkg) {
+          const hasValidHours =
+            typeof item.default_duration_hours === 'number' && item.default_duration_hours > 0;
+          const hours = hasValidHours
+            ? item.default_duration_hours!
+            : catalog.ironOnly[pkg].durationHours;
           catalog.ironOnly[pkg] = {
             ...catalog.ironOnly[pkg],
-            pricePerKg: item.price,
+            id: item.id,
+            isActive: isKhususActive,
+            pricePerKg: item.price > 0 ? item.price : catalog.ironOnly[pkg].pricePerKg,
+            durationHours: hours,
+            durationLabel: formatDurationHours(hours),
           };
         }
-        if (item.code === 'TREATMENT' && item.price > 0) {
-          catalog.treatmentFee = item.price;
+        if (item.code === 'LAINNYA') {
+          const hasValidHours =
+            typeof item.default_duration_hours === 'number' && item.default_duration_hours > 0;
+          const hours = hasValidHours
+            ? item.default_duration_hours!
+            : catalog.washOnly.REGULER.durationHours;
+          catalog.washOnly.REGULER = {
+            ...catalog.washOnly.REGULER,
+            id: item.id,
+            isActive: true,
+            pricePerKg: item.price > 0 ? item.price : catalog.washOnly.REGULER.pricePerKg,
+            durationHours: hours,
+            durationLabel: formatDurationHours(hours),
+          };
+        }
+        if (item.code === 'TREATMENT') {
+          catalog.treatmentActive = true;
+          if (typeof item.price === 'number' && item.price >= 0) {
+            catalog.treatmentFee = item.price;
+          }
         }
       }
     }
@@ -262,6 +339,142 @@ export async function fetchTariffCatalog(): Promise<TariffCatalog> {
   } catch {
     return cloneDefaultCatalog();
   }
+}
+
+// ---------------------------------------------------------------------------
+// Manajemen Tarif Layanan & Pengaturan Pembulatan Khusus OWNER (CS042-124)
+// ---------------------------------------------------------------------------
+
+export type ServiceDimension = 'LAUNDRY_TYPE' | 'ADDITIONAL_SERVICE';
+export type ServicePricingUnit = 'PER_KG' | 'PER_ORDER';
+export type RoundingUnitOption = 1 | 100 | 500 | 1000;
+
+export interface ManagedServiceItem {
+  id: string;
+  dimension: ServiceDimension;
+  code: string;
+  name: string;
+  pricing_unit: ServicePricingUnit;
+  price: number;
+  default_duration_hours: number | null;
+  is_active: boolean;
+}
+
+export interface ManagedServicesResult {
+  laundryTypes: ManagedServiceItem[];
+  additionalServices: ManagedServiceItem[];
+  rounding: RoundingRule;
+}
+
+export interface UpdateServiceTariffPayload {
+  name?: string;
+  price?: number;
+  default_duration_hours?: number | null;
+  is_active?: boolean;
+}
+
+export interface RoundingSettingsData {
+  price_rounding_mode: RoundingMode;
+  price_rounding_unit: RoundingUnitOption;
+}
+
+export interface UpdateRoundingSettingsPayload {
+  price_rounding_mode?: RoundingMode;
+  price_rounding_unit?: RoundingUnitOption;
+}
+
+function normalizeManagedService(item: ManagedServiceItem): ManagedServiceItem {
+  return {
+    id: item.id,
+    dimension: item.dimension,
+    code: item.code,
+    name: item.name,
+    pricing_unit: item.pricing_unit,
+    price: item.price,
+    default_duration_hours: item.default_duration_hours ?? null,
+    is_active: item.is_active !== false,
+  };
+}
+
+export async function fetchManagedServices(): Promise<ManagedServicesResult> {
+  const res = (await apiClient.get('/services', {
+    params: { include_inactive: true },
+  })) as unknown as ApiEnvelope<{
+    laundry_types?: ManagedServiceItem[];
+    additional_services?: ManagedServiceItem[];
+    rounding?: { mode?: string; unit?: number };
+  }>;
+
+  const payload = res?.data;
+  const laundryTypes = Array.isArray(payload?.laundry_types)
+    ? payload.laundry_types.map(normalizeManagedService)
+    : [];
+  const additionalServices = Array.isArray(payload?.additional_services)
+    ? payload.additional_services.map(normalizeManagedService)
+    : [];
+  const rawMode = payload?.rounding?.mode;
+  const rawUnit = payload?.rounding?.unit;
+  const rounding: RoundingRule = {
+    mode: rawMode === 'FLOOR' ? 'FLOOR' : 'NEAREST',
+    unit:
+      typeof rawUnit === 'number' && rawUnit > 0
+        ? rawUnit
+        : DEFAULT_TARIFF_CATALOG.rounding.unit,
+  };
+
+  return { laundryTypes, additionalServices, rounding };
+}
+
+export async function updateServiceTariff(
+  serviceId: string,
+  payload: UpdateServiceTariffPayload
+): Promise<{ data: ManagedServiceItem; message: string }> {
+  const res = (await apiClient.patch(
+    `/services/${encodeURIComponent(serviceId)}`,
+    payload
+  )) as unknown as ApiEnvelope<ManagedServiceItem>;
+  return {
+    data: normalizeManagedService(res.data),
+    message: res.message || `Tarif layanan ${res.data.name} berhasil diperbarui.`,
+  };
+}
+
+export async function fetchRoundingSettings(): Promise<RoundingSettingsData> {
+  const res = (await apiClient.get('/settings')) as unknown as ApiEnvelope<{
+    price_rounding_mode?: string;
+    price_rounding_unit?: number;
+  }>;
+  const rawMode = res?.data?.price_rounding_mode;
+  const rawUnit = res?.data?.price_rounding_unit;
+  const validUnits: readonly RoundingUnitOption[] = [1, 100, 500, 1000];
+  const unit = validUnits.includes(rawUnit as RoundingUnitOption)
+    ? (rawUnit as RoundingUnitOption)
+    : 1000;
+  return {
+    price_rounding_mode: rawMode === 'FLOOR' ? 'FLOOR' : 'NEAREST',
+    price_rounding_unit: unit,
+  };
+}
+
+export async function updateRoundingSettings(
+  payload: UpdateRoundingSettingsPayload
+): Promise<{ data: RoundingSettingsData; message: string }> {
+  const res = (await apiClient.patch(
+    '/settings',
+    payload
+  )) as unknown as ApiEnvelope<RoundingSettingsData>;
+  return {
+    data: {
+      price_rounding_mode:
+        res.data?.price_rounding_mode === 'FLOOR' ? 'FLOOR' : 'NEAREST',
+      price_rounding_unit: ([1, 100, 500, 1000] as const).includes(
+        res.data?.price_rounding_unit as RoundingUnitOption
+      )
+        ? (res.data.price_rounding_unit as RoundingUnitOption)
+        : 1000,
+    },
+    message: res.message || 'Pengaturan pembulatan harga berhasil diperbarui.',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -360,15 +573,75 @@ export async function updateOrderStatusApi(
 }
 
 export async function createTransaction(
-  payload: CreateTransactionPayload
-): Promise<{ data: CreatedTransactionData; message: string }> {
-  const res = (await apiClient.post(
-    '/transactions',
-    payload
-  )) as unknown as ApiEnvelope<CreatedTransactionData>;
+  payload: CreateTransactionPayload,
+  options?: { idempotencyKey?: string }
+): Promise<CreateTransactionResult> {
+  const cleanKey = options?.idempotencyKey?.trim();
+  const headers = isValidIdempotencyKey(cleanKey)
+    ? { 'Idempotency-Key': cleanKey }
+    : undefined;
+
+  const response = (await apiClient.post('/transactions', payload, {
+    headers,
+    returnFullResponse: true,
+  })) as unknown as {
+    status: number;
+    headers?: Record<string, string | undefined>;
+    data: ApiEnvelope<CreatedTransactionData>;
+  };
+
+  const body = response.data;
+  const replayedHeader = String(response.headers?.['idempotency-replayed'] ?? '').toLowerCase();
+  const replayed = replayedHeader === 'true' || response.status === 200;
+
   return {
-    data: res.data,
-    message: res.message || 'Pembayaran berhasil dicatat.',
+    data: body.data,
+    message: body.message || 'Pembayaran berhasil dicatat.',
+    replayed,
+  };
+}
+
+function buildTransactionsQueryParams(
+  params: FetchTransactionsParams
+): Record<string, string | number | boolean> {
+  const clean: Record<string, string | number | boolean> = {
+    page: params.page ?? 1,
+    limit: Math.min(100, Math.max(1, params.limit ?? 20)),
+  };
+  if (params.from) clean.from = params.from;
+  if (params.to) clean.to = params.to;
+  if (params.payment_method) clean.payment_method = params.payment_method;
+  if (params.order_id) clean.order_id = params.order_id;
+  if (params.recorded_by) clean.recorded_by = params.recorded_by;
+  if (params.q && params.q.trim()) clean.q = params.q.trim().slice(0, 100);
+  if (params.include_cancelled) clean.include_cancelled = true;
+  return clean;
+}
+
+export async function fetchTransactionsLedger(
+  params: FetchTransactionsParams = {}
+): Promise<TransactionsListResult> {
+  const res = (await apiClient.get('/transactions', {
+    params: buildTransactionsQueryParams(params),
+  })) as unknown as ApiEnvelope<
+    TransactionLedgerItem[],
+    { total_amount?: number }
+  >;
+
+  const items = Array.isArray(res?.data) ? res.data : [];
+  const page = res?.meta?.page ?? params.page ?? 1;
+  const limit = res?.meta?.limit ?? params.limit ?? 20;
+  const total = res?.meta?.total ?? items.length;
+  const total_pages = Math.max(
+    1,
+    res?.meta?.total_pages ?? Math.ceil(total / Math.max(1, limit))
+  );
+  const total_amount =
+    typeof res?.meta?.total_amount === 'number' ? res.meta.total_amount : 0;
+
+  return {
+    items,
+    meta: { page, limit, total, total_pages, total_amount },
   };
 }
 
@@ -379,12 +652,14 @@ export async function createTransaction(
 export interface BackendPublicReceipt {
   id: string;
   order_code: string;
+  tracking_code?: string | null;
   business_name: string;
   customer_name: string;
   customer_phone_masked: string;
   order_source: 'WALK_IN' | 'WHATSAPP';
   order_status: BackendOrderStatus | string;
   status_reason?: string | null;
+  cashier_name?: string | null;
   created_at: string;
   service: {
     clothing_type: string;
@@ -415,6 +690,58 @@ export interface BackendPublicReceipt {
   receipt_url: string;
 }
 
+export interface BackendPublicOrderTrack {
+  matched_by: 'TRACKING_CODE' | 'ORDER_ID';
+  order_code: string;
+  tracking_code?: string | null;
+  order_status: BackendOrderStatus | string;
+  order_source: 'WALK_IN' | 'WHATSAPP';
+  status_reason?: string | null;
+  payment_status: 'PAID' | 'UNPAID';
+  created_at: string;
+  estimated_completion_at?: string | null;
+  service: {
+    clothing_type: string;
+    laundry_type: string;
+    laundry_type_name: string;
+    additional_service: string;
+    additional_service_name: string;
+    weight_kg: number;
+  };
+  pricing: {
+    price_per_kg: number;
+    kiloan_subtotal: number;
+    additional_fee: number;
+    satuan_price: number;
+    total_price: number;
+  };
+  payment: {
+    status: 'PAID' | 'UNPAID';
+    amount_paid: number;
+    amount_due: number;
+    methods: PaymentMethod[];
+  };
+  id?: string;
+  receipt_url?: string;
+}
+
+export async function trackPublicOrderStatus(
+  codeOrUuid: string
+): Promise<BackendPublicOrderTrack> {
+  const res = (await apiClient.get(
+    `/orders/track/${encodeURIComponent(codeOrUuid.trim())}`
+  )) as unknown as ApiEnvelope<BackendPublicOrderTrack>;
+  if (!res?.data) {
+    throw {
+      message: 'Status pesanan tidak dapat dimuat dari server.',
+      status: 'error',
+      errors: null,
+      statusCode: 500,
+    };
+  }
+  return res.data;
+}
+
 export async function fetchPublicReceipt(orderId: string): Promise<BackendPublicReceipt | null> {
   try {
     const res = (await apiClient.get(
@@ -430,26 +757,46 @@ export async function fetchPublicReceipt(orderId: string): Promise<BackendPublic
 // AI Gateway: Parser WhatsApp 3D & Prediksi Risiko Churn (CS042-45, CS042-79)
 // ---------------------------------------------------------------------------
 
-function normalizeIntent(rawIntent?: string | null): AiIntentType {
-  const upper = (rawIntent || '').toUpperCase();
-  if (upper === 'TANYA_STATUS') return 'TANYA_STATUS';
-  if (upper === 'TANYA_TARIF') return 'TANYA_TARIF';
-  if (upper === 'KELUHAN') return 'KELUHAN';
-  if (upper === 'OUT_OF_DOMAIN' || upper === 'LAINNYA') return 'OUT_OF_DOMAIN';
+export function normalizeIntent(rawIntent?: string | null): AiIntentType {
+  const upper = (rawIntent || '').trim().toUpperCase();
+  if (
+    upper === 'TANYA_STATUS' ||
+    upper === 'CEK_STATUS' ||
+    upper === 'LACAK_STATUS' ||
+    upper === 'INFO_STATUS' ||
+    upper === 'STATUS' ||
+    upper === 'CEK_NOTA'
+  ) {
+    return 'TANYA_STATUS';
+  }
+  if (
+    upper === 'TANYA_TARIF' ||
+    upper === 'TANYA_LAYANAN' ||
+    upper === 'INFO_LAYANAN' ||
+    upper === 'INFO_FAQ' ||
+    upper === 'TANYA_HARGA'
+  ) {
+    return 'TANYA_TARIF';
+  }
+  if (upper === 'KELUHAN' || upper === 'KOMPLAIN') return 'KELUHAN';
+  if (upper === 'OUT_OF_DOMAIN' || upper === 'LAINNYA' || upper === 'SAPAAN') {
+    return 'OUT_OF_DOMAIN';
+  }
   return 'PEMESANAN';
 }
 
 export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6): AiParsedDraft {
   const lower = rawText.toLowerCase();
+  const orderRef = extractOrderReferenceFromChat(rawText)?.normalized ?? null;
 
   let intent: AiIntentType = 'PEMESANAN';
-  if (/komplain|keluh|rusak|luntur|hilang|kecewa|bau\s*apek/.test(lower)) {
+  if (hasComplaintSignal(rawText)) {
     intent = 'KELUHAN';
-  } else if (/status|sudah selesai|jadi belum|kapan selesai/.test(lower)) {
+  } else if (isExplicitStatusCheckChat(rawText)) {
     intent = 'TANYA_STATUS';
   } else if (/harga|tarif|berapa per kilo|perkilo|daftar harga/.test(lower)) {
     intent = 'TANYA_TARIF';
-  } else if (!/laundry|cuci|setrika|gosok|jemput|antar|sprei|bed\s*cover|sepatu|jas|kg/.test(lower)) {
+  } else if (!/laundry|cuci|setrika|gosok|jemput|antar|sprei|bed\s*cover|sepatu|jas|kg|nota|pesanan|order/.test(lower)) {
     intent = 'OUT_OF_DOMAIN';
   }
 
@@ -506,13 +853,22 @@ export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6):
   else if (satuanItems.length > 0 && estimatedWeightKg <= 0) clothingType = 'SATUAN';
 
   const noteMatch = rawText.match(/(?:noda|pisahkan|jangan|tolong\s+dipisah|dipisah)[^\n]*/i);
-  const notes = noteMatch ? noteMatch[0].trim() : '';
+  const notes =
+    intent === 'TANYA_STATUS'
+      ? orderRef
+        ? `Pengecekan status nota ${orderRef}.`
+        : 'Pelanggan menanyakan status pesanan.'
+      : noteMatch
+      ? noteMatch[0].trim()
+      : '';
 
   const scheduleMatch = rawText.match(/(?:besok|hari ini)[^.\n]*(?:jam\s*\d{1,2}(?:[.:]\d{2})?)?/i);
   const needsManualReview =
-    intent !== 'PEMESANAN' ||
-    clothingType !== 'BIASA' ||
-    (clothingType === 'BIASA' && estimatedWeightKg <= 0);
+    intent === 'TANYA_STATUS'
+      ? !orderRef
+      : intent !== 'PEMESANAN' ||
+        clothingType !== 'BIASA' ||
+        (clothingType === 'BIASA' && estimatedWeightKg <= 0);
 
   return {
     intent,
@@ -538,6 +894,7 @@ export function parseWhatsAppChatLocally(rawText: string, elapsedSeconds = 0.6):
     notes,
     notesConf: notes ? 88 : 60,
     needsManualReview,
+    orderReference: orderRef,
   };
 }
 
@@ -564,16 +921,27 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
     const res = (await apiClient.post(
       '/ai/parse-whatsapp',
       { raw_chat_text: rawChatText },
-      { timeout: 3500 }
+      { timeout: 10000 }
     )) as unknown as ApiEnvelope<BackendParseWhatsAppResponse>;
 
     const elapsedSeconds = Math.max(0.2, Number(((performance.now() - started) / 1000).toFixed(1)));
     const fallback = parseWhatsAppChatLocally(rawChatText, elapsedSeconds);
     const data = res?.data;
-    if (!data?.entities) return fallback;
+    if (!data || (!data.intent && !data.entities)) return fallback;
 
-    const entities = data.entities;
+    const entities = data.entities ?? {};
+    const confidence =
+      typeof data.confidence === 'number'
+        ? Math.round(data.confidence <= 1 ? data.confidence * 100 : data.confidence)
+        : fallback.confidence;
     const mappedIntent = normalizeIntent(data.intent);
+    const overriddenToStatus = shouldOverrideIntentToStatusCheck(
+      rawChatText,
+      mappedIntent,
+      confidence
+    );
+    const finalIntent: AiIntentType = overriddenToStatus ? 'TANYA_STATUS' : mappedIntent;
+    const orderRef = extractOrderReferenceFromChat(rawChatText)?.normalized ?? fallback.orderReference ?? null;
 
     let washMode: KiloanWashMode = fallback.washMode;
     let speedPackage: SpeedPackage = fallback.speedPackage;
@@ -608,15 +976,22 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
 
     const clothingType = entities.clothing_type || fallback.clothingType;
     const isFallback = Boolean(res.meta?.is_fallback || res.status === 'fallback');
+    const resolvedNotes = overriddenToStatus
+      ? orderRef
+        ? `Pengecekan status nota ${orderRef}.`
+        : 'Pelanggan menanyakan status pesanan.'
+      : entities.notes || fallback.notes;
+    const resolvedNeedsManualReview = overriddenToStatus
+      ? !orderRef
+      : typeof entities.needs_manual_review === 'boolean'
+      ? entities.needs_manual_review
+      : fallback.needsManualReview;
 
     return {
       ...fallback,
-      intent: mappedIntent,
+      intent: finalIntent,
       isFallback,
-      confidence:
-        typeof data.confidence === 'number'
-          ? Math.round(data.confidence <= 1 ? data.confidence * 100 : data.confidence)
-          : fallback.confidence,
+      confidence,
       customerName: entities.customer_name || fallback.customerName,
       pickupAddress: entities.pickup_address || fallback.pickupAddress,
       clothingType,
@@ -625,11 +1000,9 @@ export async function parseWhatsAppChat(rawChatText: string): Promise<AiParsedDr
       hasTreatment,
       serviceName: entities.service_name || null,
       estimatedWeightKg: weight,
-      notes: entities.notes || fallback.notes,
-      needsManualReview:
-        typeof entities.needs_manual_review === 'boolean'
-          ? entities.needs_manual_review
-          : fallback.needsManualReview,
+      notes: resolvedNotes,
+      needsManualReview: resolvedNeedsManualReview,
+      orderReference: orderRef,
     };
   } catch {
     const elapsedSeconds = Math.max(0.4, Number(((performance.now() - started) / 1000).toFixed(1)));
@@ -645,6 +1018,23 @@ export async function predictCustomerChurn(
     payload,
     { timeout: 4000 }
   )) as unknown as ApiEnvelope<PredictChurnResponse>;
+  return {
+    ...res.data,
+    is_fallback: Boolean(res.data?.is_fallback ?? res.meta?.is_fallback),
+  };
+}
+
+/**
+ * Menyusun draf pesan WhatsApp kontekstual (ORDER_CONFIRMATION, READY_PICKUP,
+ * PAYMENT_REMINDER, CHURN_WINBACK) via POST /api/v1/ai/draft-message (CS042-126).
+ */
+export async function generateAiDraftMessage(
+  payload: GenerateAiDraftMessageRequest
+): Promise<AiDraftMessageData> {
+  const res = (await apiClient.post('/ai/draft-message', payload, {
+    timeout: 9000,
+  })) as unknown as ApiEnvelope<AiDraftMessageData>;
+
   return {
     ...res.data,
     is_fallback: Boolean(res.data?.is_fallback ?? res.meta?.is_fallback),
@@ -852,6 +1242,7 @@ export async function fetchCashReport(from: string, to: string): Promise<CashRep
 
 export interface ChatOrderLookupItem {
   order_code: string;
+  tracking_code?: string | null;
   order_status: BackendOrderStatus | string;
   payment_status: 'PAID' | 'UNPAID' | string;
   created_at: string;
@@ -866,7 +1257,7 @@ export type ChatServerActionResult =
   | {
       type: 'LOOKUP_ORDER';
       found: boolean;
-      matched_by: 'ORDER_ID' | 'ORDER_CODE' | null;
+      matched_by: 'TRACKING_CODE' | 'ORDER_ID' | null;
       reason:
         | 'ORDER_REFERENCE_REQUIRED'
         | 'INVALID_ORDER_REFERENCE'
@@ -883,14 +1274,84 @@ export type ChatServerActionResult =
       complaint_summary: string | null;
     };
 
+export interface BackendChatBlockItem {
+  label?: string;
+  meta?: string | null;
+  price?: string;
+  highlighted?: boolean;
+}
+
+export interface BackendChatActionPrefill {
+  customer_name?: string | null;
+  pickup_address?: string | null;
+  clothing_type?: ClothingType | null;
+  laundry_type?: LaundryType | null;
+  additional_service?: AdditionalService | null;
+  estimated_weight_kg?: number | null;
+  notes?: string | null;
+}
+
+export type BackendChatUiBlock =
+  | {
+      type: 'price_table';
+      groups?: Array<{
+        items?: BackendChatBlockItem[];
+      }>;
+      footnote?: string | null;
+    }
+  | {
+      type: 'action_card';
+      variant?: string;
+      title?: string;
+      description?: string;
+      cta_label?: string;
+      action?: string;
+      wa_url?: string | null;
+      prefill?: BackendChatActionPrefill | null;
+    }
+  | {
+      type: 'complaint_card';
+      title?: string;
+      description?: string;
+      order_id?: string | null;
+      status_label?: string;
+      cta_whatsapp?: boolean;
+      wa_url?: string | null;
+    }
+  | {
+      type: string;
+      [key: string]: unknown;
+    };
+
 export interface BackendChatUiResponse {
   session_id?: string | null;
   reply?: string;
   intent?: string;
   is_fallback?: boolean;
-  ui_block?: Record<string, unknown> | null;
+  ui_block?: BackendChatUiBlock | null;
   quick_replies?: Array<{ label: string; prompt?: string; action?: string }>;
+  server_action?: {
+    type?: string;
+    order_id?: string | null;
+    customer_name?: string | null;
+    complaint_summary?: string | null;
+  } | null;
   server_action_result?: ChatServerActionResult | null;
+  message?: {
+    role?: 'assistant';
+    text?: string;
+    blocks?: BackendChatUiBlock[];
+    meta?: {
+      routing_zone?: string;
+      classifier_top_intent?: string;
+      classifier_confidence?: number;
+      resolved_intents?: string[];
+      source_label?: string;
+      rag_used?: boolean;
+      is_fallback?: boolean;
+    };
+    quick_replies?: string[];
+  };
 }
 
 export interface ChatMessageTurnInput {
@@ -904,15 +1365,18 @@ export async function sendChatbotMessage(
   history?: ChatMessageTurnInput[]
 ): Promise<BackendChatUiResponse | null> {
   try {
+    const cleanHistory = (history ?? [])
+      .filter((turn) => turn.content.trim().length > 0)
+      .slice(-14);
     const messages: ChatMessageTurnInput[] =
-      history && history.length > 0
-        ? [...history.slice(-14), { role: 'user', content: message }]
+      cleanHistory.length > 0
+        ? [...cleanHistory, { role: 'user', content: message }]
         : [{ role: 'user', content: message }];
 
     const res = (await apiClient.post(
       '/chat',
       { session_id: sessionId, messages },
-      { timeout: 4500 }
+      { timeout: 12000 }
     )) as unknown as ApiEnvelope<BackendChatUiResponse>;
     return res?.data || null;
   } catch {

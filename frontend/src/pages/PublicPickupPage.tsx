@@ -1,28 +1,22 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import {
-  CheckCircle2,
-  Home,
-  MapPin,
-  Phone,
-  ScanText,
-  Sparkles,
-  Store,
-  User,
-} from 'lucide-react';
-import { Badge } from '../components/ui/badge';
+import { AnimatePresence, motion } from 'motion/react';
+import { Check, CheckCircle2, Home, MapPin, MessageCircle, NotebookPen, Phone, Store, User } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
 import { Stepper } from '../components/ui/stepper';
+import { RevealGroup, RevealItem } from '../components/ui/reveal';
+import { Wordmark } from '../components/brand/Wordmark';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
+import { ChatPrefillData, PickupBagType, PickupLocationType, PickupQueueItem } from '../types/pos';
 import {
-  ChatPrefillData,
-  PickupBagType,
-  PickupLocationType,
-  PickupQueueItem,
-} from '../types/pos';
-import { formatIndonesianDateInfo, generateDraftOrderCode } from '../utils/format';
+  formatIndonesianDateInfo,
+  generateDraftOrderCode,
+  normalizePhone,
+  toWhatsAppLink,
+  validateIndonesianPhone08,
+} from '../utils/format';
 import {
   formatChecklistSummary,
   parsePickupNoteLocally,
@@ -30,70 +24,110 @@ import {
   PICKUP_CLOTHING_ITEMS,
   PICKUP_LOCATION_OPTIONS,
 } from '../utils/pickupAi';
+import { OUTLET_WA_PHONE } from '../config/outlet';
 
 interface PublicPickupLocationState {
   prefill?: ChatPrefillData;
 }
 
+type FieldErrors = Partial<Record<'name' | 'phone' | 'address', string>>;
+
+const LOCATION_ICONS: Record<PickupLocationType, typeof MapPin> = {
+  POS_WISMA_SANI: MapPin,
+  OUTLET: Store,
+  RUMAH: Home,
+};
+
+function TotalPieces({ value, className }: { value: number; className?: string }): JSX.Element {
+  return (
+    <span className={cn('relative inline-flex overflow-hidden tabular-nums', className)} aria-live="polite">
+      <AnimatePresence mode="popLayout" initial={false}>
+        <motion.span
+          key={value}
+          initial={{ opacity: 0, y: 4 }}
+          animate={{ opacity: 1, y: 0, transition: { duration: 0.15, ease: 'easeOut' } }}
+          exit={{ opacity: 0, y: -4, transition: { duration: 0.1, ease: 'easeOut' } }}
+        >
+          {value}
+        </motion.span>
+      </AnimatePresence>
+      <span className="ml-1">potong</span>
+    </span>
+  );
+}
+
+function SectionHeading({ id, title, hint }: { id: string; title: string; hint?: string }): JSX.Element {
+  return (
+    <div className="mb-4">
+      <h2 id={id} className="text-section font-bold text-ink">
+        {title}
+      </h2>
+      {hint && <p className="mt-0.5 text-ui text-ink-3">{hint}</p>}
+    </div>
+  );
+}
+
 export function PublicPickupPage(): JSX.Element {
   const location = useLocation();
-  const routeState = (location.state as PublicPickupLocationState | null) ?? null;
-  const chatPrefill = routeState?.prefill;
+  const chatPrefill = ((location.state as PublicPickupLocationState | null) ?? null)?.prefill;
+  const { pickupQueue, addPickupQueueItem, pushToast } = useApp();
 
-  const { pickupQueue, addPickupQueueItem, isAuthenticated, pushToast } = useApp();
-
-  const [customerName, setCustomerName] = useState<string>('');
+  const [customerName, setCustomerName] = useState<string>(chatPrefill?.customerName ?? '');
   const [customerPhone, setCustomerPhone] = useState<string>('');
-  const [locationType, setLocationType] = useState<PickupLocationType>(
-    chatPrefill?.locationType ?? 'POS_WISMA_SANI'
+  const [locationType, setLocationType] = useState<PickupLocationType>(chatPrefill?.locationType ?? 'POS_WISMA_SANI');
+  const [customAddress, setCustomAddress] = useState<string>(
+    chatPrefill?.locationType === 'RUMAH' ? (chatPrefill.pickupAddress ?? '') : ''
   );
-  const [customAddress, setCustomAddress] = useState<string>('');
   const [bagType, setBagType] = useState<PickupBagType>('TOTEBAG_JB');
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [note, setNote] = useState<string>(chatPrefill?.note ?? '');
+  const [errors, setErrors] = useState<FieldErrors>({});
   const [submittedItem, setSubmittedItem] = useState<PickupQueueItem | null>(null);
 
   const totalPieces = useMemo(
-    () =>
-      PICKUP_CLOTHING_ITEMS.reduce((sum, item) => sum + (quantities[item.id] ?? 0), 0),
+    () => PICKUP_CLOTHING_ITEMS.reduce((sum, item) => sum + (quantities[item.id] ?? 0), 0),
     [quantities]
   );
+  const activeBagLabel = PICKUP_BAG_OPTIONS.find((b) => b.value === bagType)?.label ?? 'Totebag JB Laundry';
+  const displayLocation =
+    locationType === 'RUMAH'
+      ? customAddress.trim() || 'Alamat rumah'
+      : PICKUP_LOCATION_OPTIONS.find((l) => l.value === locationType)?.label ?? 'Pos Wisma Sani';
 
-  const activeBagLabel = useMemo(
-    () => PICKUP_BAG_OPTIONS.find((b) => b.value === bagType)?.label ?? 'Totebag JB Laundry',
-    [bagType]
-  );
+  const validate = (): FieldErrors => {
+    const next: FieldErrors = {};
+    if (customerName.trim().length < 2) next.name = 'Isi nama minimal 2 huruf.';
+    const phoneErr = validateIndonesianPhone08(customerPhone, 'final');
+    if (phoneErr) next.phone = phoneErr;
+    if (locationType === 'RUMAH' && customAddress.trim().length < 5) next.address = 'Tulis alamat atau patokan rumah.';
+    return next;
+  };
 
-  const displayLocation = useMemo(() => {
-    if (locationType === 'RUMAH') {
-      return customAddress.trim() || 'Alamat Rumah';
-    }
-    return (
-      PICKUP_LOCATION_OPTIONS.find((l) => l.value === locationType)?.label ?? 'Pos Wisma Sani'
-    );
-  }, [locationType, customAddress]);
-
-  const handleSubmit = (e: React.FormEvent): void => {
-    e.preventDefault();
-    if (!customerName.trim() || !customerPhone.trim()) {
-      pushToast(
-        'error',
-        'Data belum lengkap',
-        'Isi nama customer dan nomor WhatsApp terlebih dahulu.'
-      );
+  const handleSubmit = (event: React.FormEvent): void => {
+    event.preventDefault();
+    const found = validate();
+    setErrors(found);
+    if (Object.keys(found).length > 0) {
+      const firstField = found.name ? 'pickup-name' : found.phone ? 'pickup-phone' : 'pickup-address';
+      const el = document.getElementById(firstField);
+      if (firstField === 'pickup-phone') {
+        el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (el instanceof HTMLInputElement) {
+          el.focus({ preventScroll: true });
+        }
+        if (found.phone) {
+          pushToast('error', 'Nomor WhatsApp tidak valid', found.phone);
+        }
+      } else {
+        el?.focus();
+      }
       return;
     }
 
     const now = new Date();
     const dateInfo = formatIndonesianDateInfo(now);
     const orderCode = generateDraftOrderCode(pickupQueue.length + 17, now);
-    const pickupLocation =
-      locationType === 'RUMAH'
-        ? customAddress.trim() || 'Alamat Rumah Pelanggan'
-        : displayLocation;
-
     const { detectedSatuan, aiTags } = parsePickupNoteLocally(note, locationType);
-
     const checklist = PICKUP_CLOTHING_ITEMS.map((item) => ({
       id: item.id,
       label: item.label,
@@ -105,9 +139,9 @@ export function PublicPickupPage(): JSX.Element {
       orderCode,
       receivedTime: dateInfo.timeWib.replace(' WIB', ''),
       customerName: customerName.trim(),
-      customerPhone: customerPhone.trim(),
+      customerPhone: normalizePhone(customerPhone),
       locationType,
-      pickupLocation,
+      pickupLocation: locationType === 'RUMAH' ? customAddress.trim() : displayLocation,
       bagType,
       bagLabel: activeBagLabel,
       checklist,
@@ -115,314 +149,311 @@ export function PublicPickupPage(): JSX.Element {
       detectedSatuan,
       note: note.trim(),
       aiTags,
-      status: locationType === 'POS_WISMA_SANI' ? 'MENUNGGU_TIMBANG' : 'MENUNGGU_JEMPUT',
+      status: 'MENUNGGU_JEMPUT',
     };
 
     addPickupQueueItem(newQueueItem);
     setSubmittedItem(newQueueItem);
-    pushToast(
-      'success',
-      `Permintaan #${orderCode} terkirim`,
-      'Pesanan masuk ke Antrean Pick-Up kasir.'
-    );
+    window.scrollTo({ top: 0 });
+    pushToast('success', `Permintaan #${orderCode} terkirim`, 'Masuk ke antrean pick-up kasir.');
   };
 
-  const renderTopBar = (): JSX.Element => (
-    <header className="bg-white border-b border-slate-200 sticky top-0 z-20">
-      <div className="max-w-[440px] lg:max-w-[1120px] mx-auto px-4 lg:px-8 h-16 lg:h-[72px] flex items-center justify-between gap-3">
-        <Link to="/" className="flex items-center gap-2.5 min-w-0 hover:opacity-90 transition-opacity">
-          <div className="w-9 h-9 lg:w-10 lg:h-10 rounded-[10px] bg-brand-600 text-white flex items-center justify-center font-extrabold text-xs lg:text-sm shrink-0">
-            JB
-          </div>
-          <span className="text-[13px] font-semibold text-slate-600 truncate">
-            JB Laundry · Java Brothers
-          </span>
-        </Link>
+  const resetForm = (): void => {
+    setSubmittedItem(null);
+    setQuantities({});
+    setNote('');
+    setErrors({});
+  };
 
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="bg-brand-50 text-brand-600 text-xs font-semibold px-3 py-1.5 rounded-full whitespace-nowrap">
-            Tidak perlu login
-          </span>
-          {isAuthenticated && (
-            <Link
-              to="/antrean-pickup"
-              className="hidden sm:inline-flex text-xs font-semibold text-slate-500 hover:text-brand-600"
-            >
-              Mode Kasir
-            </Link>
-          )}
-        </div>
-      </div>
+  const topBar = (
+    <header className="mx-auto flex max-w-page items-center justify-between gap-4 px-4 py-4 sm:px-6 lg:px-0 lg:py-[23px]">
+      <Link to="/" className="rounded-inset" aria-label="JB Laundry, beranda">
+        <Wordmark className="h-[30px] sm:h-[35px]" />
+      </Link>
     </header>
   );
 
   if (submittedItem) {
     const checklistText = formatChecklistSummary(submittedItem.checklist);
+    const confirmLink = toWhatsAppLink(
+      OUTLET_WA_PHONE,
+      `Halo JB Laundry, saya konfirmasi permintaan pick-up #${submittedItem.orderCode} atas nama ${submittedItem.customerName} (${submittedItem.totalPieces} potong) di ${submittedItem.pickupLocation}.`
+    );
     return (
-      <div className="min-h-screen bg-slate-50">
-        {renderTopBar()}
-        <main className="max-w-[480px] mx-auto px-4 py-8 lg:py-12">
-          <section className="bg-white border border-slate-200 rounded-2xl p-6 text-center flex flex-col items-center gap-3.5 shadow-xs">
-            <div className="w-12 h-12 rounded-full bg-green-100 text-green-700 flex items-center justify-center">
-              <CheckCircle2 className="w-6 h-6" />
-            </div>
-            <h1 className="text-xl font-bold text-slate-900">Permintaan Pick-Up Diterima!</h1>
-            <p className="text-sm text-slate-600">
-              Cucian atas nama <span className="font-semibold">{submittedItem.customerName}</span>{' '}
-              sudah masuk ke antrean kasir.
-            </p>
-            <div className="w-full rounded-xl bg-brand-50 border border-brand-100 py-3 px-4">
-              <p className="text-xs text-brand-700 font-medium">Nomor Antrean / Nota Sementara</p>
-              <p className="text-lg font-bold text-brand-900 tabular-nums mt-0.5">
-                #{submittedItem.orderCode}
+      <div className="min-h-dvh bg-canvas">
+        {topBar}
+        <main className="mx-auto max-w-[480px] px-4 pb-16 pt-4 sm:pt-10">
+          <RevealGroup>
+            <RevealItem>
+              <div className="rounded-surface border border-transparent bg-white p-6 shadow-ring sm:p-8">
+                <CheckCircle2 aria-hidden="true" className="size-8 text-success" />
+                <h1 className="mt-4 text-page font-bold text-ink">Permintaan pick-up terkirim</h1>
+                <p className="mt-2 text-body text-ink-2">
+                  Cucian atas nama <span className="font-semibold text-ink">{submittedItem.customerName}</span> sudah
+                  masuk ke antrean kasir.
+                </p>
+
+                <div className="mt-6 rounded-inset bg-canvas px-4 py-3">
+                  <p className="text-caption font-semibold text-ink-3">Nomor antrean sementara</p>
+                  <p className="mt-0.5 text-[22px] font-extrabold tabular-nums tracking-[-0.01em] text-ink">
+                    #{submittedItem.orderCode}
+                  </p>
+                </div>
+
+                <dl className="mt-5 divide-y divide-ink/[0.08] text-ui">
+                  {[
+                    ['Titik jemput', submittedItem.pickupLocation],
+                    ['Wadah', submittedItem.bagLabel],
+                    ['Jumlah', `${submittedItem.totalPieces} potong`],
+                  ].map(([label, value]) => (
+                    <div key={label} className="flex justify-between gap-4 py-2.5">
+                      <dt className="text-ink-3">{label}</dt>
+                      <dd className="text-right font-semibold text-ink">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {checklistText && <p className="mt-1 text-ui text-ink-2">{checklistText}</p>}
+              </div>
+            </RevealItem>
+
+            <RevealItem>
+              <p className="mt-6 px-1 text-ui text-ink-2">
+                Supaya kurir tidak berangkat sia-sia, kirim konfirmasi ke WhatsApp outlet. Harga final dan nota digital
+                dikirim ke {submittedItem.customerPhone} setelah cucian ditimbang.
               </p>
-            </div>
-            <div className="w-full rounded-xl bg-slate-50 border border-slate-200 p-3.5 text-left text-xs text-slate-600 space-y-1.5">
-              <div className="flex justify-between gap-2">
-                <span>Lokasi jemput</span>
-                <span className="font-semibold text-slate-900">{submittedItem.pickupLocation}</span>
+              <div className="mt-5 flex flex-col gap-3">
+                <a
+                  href={confirmLink}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-[52px] items-center justify-center gap-2 rounded-full bg-success px-6 text-base font-semibold text-white transition-[transform,background-color] duration-150 ease-out hover:bg-[#055C38] active:scale-[0.98] [&_svg]:size-5"
+                >
+                  <MessageCircle aria-hidden="true" />
+                  Konfirmasi lewat WhatsApp
+                </a>
+                <Button variant="secondary" onClick={resetForm} className="w-full">
+                  Buat permintaan baru
+                </Button>
+                <Link
+                  to="/"
+                  className="py-2 text-center text-ui font-semibold text-brand-700 underline-offset-4 hover:underline"
+                >
+                  Kembali ke beranda
+                </Link>
               </div>
-              <div className="flex justify-between gap-2">
-                <span>Wadah cucian</span>
-                <span className="font-semibold text-slate-900">{submittedItem.bagLabel}</span>
-              </div>
-              <div className="flex justify-between gap-2">
-                <span>Total potong</span>
-                <span className="font-semibold text-slate-900 tabular-nums">
-                  {submittedItem.totalPieces} ptg
-                </span>
-              </div>
-              {checklistText && (
-                <p className="pt-1 border-t border-slate-200 text-slate-700">{checklistText}</p>
-              )}
-            </div>
-            <p className="text-xs text-slate-500 leading-[18px]">
-              Harga final dan nota digital akan dikirim otomatis ke WhatsApp (
-              {submittedItem.customerPhone}) setelah ditimbang di outlet.
-            </p>
-            <div className="w-full flex flex-col gap-2 pt-2">
-              <Link
-                to={isAuthenticated ? '/antrean-pickup' : '/'}
-                className="w-full h-11 rounded-lg bg-brand-600 text-white font-semibold text-sm flex items-center justify-center hover:bg-brand-800 transition-colors"
-              >
-                {isAuthenticated ? 'Lihat di Antrean Pick-Up Kasir' : 'Kembali ke Halaman Utama'}
-              </Link>
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => {
-                  setSubmittedItem(null);
-                  setQuantities({});
-                  setNote('');
-                }}
-                className="w-full"
-              >
-                Buat Permintaan Pick-Up Baru
-              </Button>
-            </div>
-          </section>
+            </RevealItem>
+          </RevealGroup>
         </main>
       </div>
     );
   }
 
-  return (
-    <div className="min-h-screen bg-slate-50 lg:bg-white">
-      {renderTopBar()}
+  const summaryRows: Array<[string, string]> = [
+    ['Pelanggan', customerName.trim() || 'Belum diisi'],
+    ['WhatsApp', customerPhone.trim() || 'Belum diisi'],
+    ['Titik jemput', displayLocation],
+    ['Wadah', activeBagLabel],
+    ['Catatan', note.trim() ? 'Ada catatan' : 'Tidak ada'],
+  ];
 
-      <main className="max-w-[440px] lg:max-w-[1120px] mx-auto px-4 lg:px-8 pt-6 lg:pt-10 pb-28 lg:pb-24 flex flex-col gap-5 lg:gap-7">
-        {/* Heading Halaman */}
-        <div className="flex flex-col gap-1.5">
-          <h1 className="text-2xl lg:text-[30px] font-bold text-slate-900 leading-tight">
-            Form Titip &amp; Pick-Up Laundry
+  return (
+    <div className="min-h-dvh bg-canvas">
+      {topBar}
+
+      <main className="mx-auto max-w-page px-4 pb-36 pt-2 sm:px-6 lg:px-0 lg:pb-24 lg:pt-6">
+        <div className="max-w-[640px]">
+          <h1 className="text-[28px] font-bold leading-tight tracking-[-0.015em] text-ink sm:text-title sm:font-bold">
+            Form pick-up laundry
           </h1>
-          <p className="text-sm lg:text-[15px] text-slate-600 leading-[21px]">
-            Khusus pelanggan antar-jemput (Pos Wisma Sani / Rumah). Tidak perlu login.
+          <p className="mt-2 text-body text-ink-2">
+            Untuk titip dari pos atau rumah. Tanpa login, cukup nama dan nomor WhatsApp.
           </p>
         </div>
 
-        {/* Banner Prefill dari Asisten Chat */}
         {chatPrefill && chatPrefill.tags.length > 0 && (
-          <div className="rounded-xl bg-brand-50 border border-brand-100 px-4 py-3 flex flex-wrap items-center gap-2 text-xs text-brand-800">
-            <Sparkles className="w-4 h-4 text-brand-600 shrink-0" />
-            <span className="font-semibold">Terisi otomatis dari Asisten Chat:</span>
+          <div className="mt-6 flex flex-wrap items-center gap-2 text-ui text-ink-2">
+            <MessageCircle aria-hidden="true" className="size-4 text-brand-600" />
+            <span className="font-semibold">Terisi dari Asisten Chat:</span>
             {chatPrefill.tags.map((tag, i) => (
-              <span
-                key={`${tag}-${i}`}
-                className="bg-white border border-brand-200 text-brand-800 font-medium px-2 py-0.5 rounded-md"
-              >
+              <span key={`${tag}-${i}`} className="rounded-full bg-white px-2.5 py-1 text-caption font-semibold shadow-ring">
                 {tag}
               </span>
             ))}
           </div>
         )}
 
-        {/* Grid 2 Kolom (Web 1440: 704px Form + 384px Sticky Summary, Mobile: Stacked) */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_384px] gap-4 lg:gap-8 items-start">
-          <form
-            id="public-pickup-form"
-            onSubmit={handleSubmit}
-            className="flex flex-col gap-4 min-w-0"
-          >
-            {/* Card 1: Data Pelanggan & Penyerahan */}
-            <section className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3.5">
-              <h2 className="text-base font-semibold text-slate-900 leading-[22.4px]">
-                Data Pelanggan &amp; Penyerahan
-              </h2>
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 lg:gap-4">
-                <div>
-                  <label
-                    htmlFor="pickup-name"
-                    className="text-[13px] font-semibold text-slate-600 block mb-1.5"
-                  >
-                    Nama customer
+        <div className="mt-8 grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,1fr)_360px] lg:gap-12">
+          <form id="public-pickup-form" onSubmit={handleSubmit} noValidate className="flex min-w-0 flex-col gap-10">
+            <section aria-labelledby="pickup-data">
+              <SectionHeading id="pickup-data" title="Data pelanggan" hint="Nomor WhatsApp dipakai kasir untuk konfirmasi dan nota." />
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="pickup-name" className="text-[13px] font-semibold text-ink-2">
+                    Nama
                   </label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <Input
-                      id="pickup-name"
-                      value={customerName}
-                      onChange={(e) => setCustomerName(e.target.value)}
-                      placeholder="cth. Budi Santoso"
-                      className="pl-10"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label
-                    htmlFor="pickup-phone"
-                    className="text-[13px] font-semibold text-slate-600 block mb-1.5"
-                  >
-                    No. WhatsApp
-                  </label>
-                  <div className="relative">
-                    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <Input
-                      id="pickup-phone"
-                      type="tel"
-                      value={customerPhone}
-                      onChange={(e) => setCustomerPhone(e.target.value)}
-                      placeholder="0812-0000-0001"
-                      className="pl-10"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div>
-                <span className="text-[13px] font-semibold text-slate-600 block mb-2">
-                  Lokasi / titik jemput
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {PICKUP_LOCATION_OPTIONS.map((opt) => {
-                    const active = locationType === opt.value;
-                    const Icon =
-                      opt.value === 'POS_WISMA_SANI'
-                        ? MapPin
-                        : opt.value === 'OUTLET'
-                        ? Store
-                        : Home;
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => setLocationType(opt.value)}
-                        className={cn(
-                          'h-10 lg:h-11 px-3.5 rounded-full border text-[13px] lg:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors',
-                          active
-                            ? 'bg-brand-600 border-brand-600 text-white'
-                            : 'bg-white border-slate-300 text-slate-600 font-medium hover:bg-slate-50'
-                        )}
-                      >
-                        <Icon className="w-4 h-4" />
-                        <span>{opt.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-                {locationType === 'RUMAH' && (
                   <Input
-                    value={customAddress}
-                    onChange={(e) => setCustomAddress(e.target.value)}
-                    placeholder="Masukkan alamat lengkap / patokan rumah..."
-                    className="mt-2.5"
+                    id="pickup-name"
+                    value={customerName}
+                    autoComplete="name"
+                    onChange={(event) => {
+                      setCustomerName(event.target.value);
+                      if (errors.name) setErrors((prev) => ({ ...prev, name: undefined }));
+                    }}
+                    placeholder="Nama Anda"
+                    leadingIcon={<User />}
+                    error={errors.name}
                   />
-                )}
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <label htmlFor="pickup-phone" className="text-[13px] font-semibold text-ink-2">
+                    Nomor WhatsApp
+                  </label>
+                  <Input
+                    id="pickup-phone"
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    value={customerPhone}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setCustomerPhone(val);
+                      setErrors((prev) => ({
+                        ...prev,
+                        phone: validateIndonesianPhone08(val, 'live'),
+                      }));
+                    }}
+                    onBlur={() => {
+                      if (!customerPhone.trim()) return;
+                      setErrors((prev) => ({
+                        ...prev,
+                        phone: validateIndonesianPhone08(customerPhone, 'final'),
+                      }));
+                    }}
+                    placeholder="08xx-xxxx-xxxx"
+                    leadingIcon={<Phone />}
+                    helperText="Wajib diawali 08 (contoh: 0812-3456-7890)."
+                    error={errors.phone}
+                  />
+                </div>
               </div>
             </section>
 
-            {/* Card 2: Jenis Totebag */}
-            <section className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900 leading-[22.4px]">
-                  Jenis Totebag
-                </h2>
-                <p className="text-[13px] text-slate-600">Wadah cucian yang diserahkan.</p>
-              </div>
-              <div className="grid grid-cols-2 gap-2.5 lg:gap-3">
-                {PICKUP_BAG_OPTIONS.map((opt) => {
-                  const active = bagType === opt.value;
+            <section aria-labelledby="pickup-location-title">
+              <SectionHeading id="pickup-location-title" title="Titik jemput" />
+              <div role="radiogroup" aria-labelledby="pickup-location-title" className="grid gap-3 sm:grid-cols-3">
+                {PICKUP_LOCATION_OPTIONS.map((option) => {
+                  const Icon = LOCATION_ICONS[option.value];
+                  const selected = locationType === option.value;
                   return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => setBagType(opt.value)}
+                    <label
+                      key={option.value}
                       className={cn(
-                        'min-h-[52px] rounded-lg px-3.5 py-2.5 text-left flex items-center gap-2.5 transition-all',
-                        active
-                          ? 'bg-brand-50 border-2 border-brand-600 text-slate-900 font-semibold'
-                          : 'bg-white border border-slate-300 text-slate-900 font-normal hover:bg-slate-50'
+                        'flex h-14 cursor-pointer items-center gap-3 rounded-inset border bg-white px-4 text-ui font-semibold transition-[border-color,box-shadow,color] duration-150 ease-out',
+                        'has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand-600',
+                        selected
+                          ? 'border-brand-600 text-ink shadow-[0_0_0_1px_theme(colors.brand.600)]'
+                          : 'border-field text-ink-2 hover:border-ink-3'
                       )}
                     >
+                      <input
+                        type="radio"
+                        name="pickup-location"
+                        value={option.value}
+                        checked={selected}
+                        onChange={() => {
+                          setLocationType(option.value);
+                          if (errors.address) setErrors((prev) => ({ ...prev, address: undefined }));
+                        }}
+                        className="sr-only"
+                      />
+                      <Icon aria-hidden="true" className={cn('size-[18px] shrink-0', selected ? 'text-brand-600' : 'text-ink-3')} />
+                      <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                      {selected && <Check aria-hidden="true" className="size-4 shrink-0 text-brand-600" />}
+                    </label>
+                  );
+                })}
+              </div>
+              {locationType === 'RUMAH' && (
+                <div className="mt-4 flex flex-col gap-1.5">
+                  <label htmlFor="pickup-address" className="text-[13px] font-semibold text-ink-2">
+                    Alamat atau patokan rumah
+                  </label>
+                  <Input
+                    id="pickup-address"
+                    value={customAddress}
+                    autoComplete="street-address"
+                    onChange={(event) => {
+                      setCustomAddress(event.target.value);
+                      if (errors.address) setErrors((prev) => ({ ...prev, address: undefined }));
+                    }}
+                    placeholder="Nama jalan, nomor, patokan"
+                    error={errors.address}
+                  />
+                </div>
+              )}
+            </section>
+
+            <section aria-labelledby="pickup-bag-title">
+              <SectionHeading id="pickup-bag-title" title="Wadah cucian" hint="Wadah yang Anda serahkan ke kurir." />
+              <div role="radiogroup" aria-labelledby="pickup-bag-title" className="grid grid-cols-2 gap-3">
+                {PICKUP_BAG_OPTIONS.map((option) => {
+                  const selected = bagType === option.value;
+                  return (
+                    <label
+                      key={option.value}
+                      className={cn(
+                        'flex min-h-[52px] cursor-pointer items-center gap-3 rounded-inset border bg-white px-4 py-3 text-ui transition-[border-color,box-shadow] duration-150 ease-out',
+                        'has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-brand-600',
+                        selected
+                          ? 'border-brand-600 font-semibold text-ink shadow-[0_0_0_1px_theme(colors.brand.600)]'
+                          : 'border-field font-medium text-ink-2 hover:border-ink-3'
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="pickup-bag"
+                        value={option.value}
+                        checked={selected}
+                        onChange={() => setBagType(option.value)}
+                        className="sr-only"
+                      />
                       <span
+                        aria-hidden="true"
                         className={cn(
-                          'w-[18px] h-[18px] rounded-full shrink-0 bg-white',
-                          active
-                            ? 'border-[5px] border-brand-600'
-                            : 'border-2 border-slate-300'
+                          'size-[18px] shrink-0 rounded-full border-2 bg-white transition-[border-width,border-color] duration-150 ease-out',
+                          selected ? 'border-[5px] border-brand-600' : 'border-field'
                         )}
                       />
-                      <span className="text-[13px] lg:text-sm leading-snug">{opt.label}</span>
-                    </button>
+                      {option.label}
+                    </label>
                   );
                 })}
               </div>
             </section>
 
-            {/* Card 3: Checklist Isi Pakaian (2 kolom mobile, 4 kolom desktop) */}
-            <section className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3.5">
-              <div className="flex items-center justify-between gap-2">
+            <section aria-labelledby="pickup-items-title">
+              <div className="mb-4 flex items-end justify-between gap-4">
                 <div>
-                  <h2 className="text-base font-semibold text-slate-900 leading-[22.4px]">
-                    Checklist Isi Pakaian
+                  <h2 id="pickup-items-title" className="text-section font-bold text-ink">
+                    Isi pakaian
                   </h2>
-                  <p className="text-[13px] text-slate-600">Hitung per potong (ptg).</p>
+                  <p className="mt-0.5 text-ui text-ink-3">Hitung per potong. Boleh dikosongkan bila belum sempat.</p>
                 </div>
-                <Badge variant="neutral" className="tabular-nums">
-                  {totalPieces} ptg
-                </Badge>
+                <TotalPieces value={totalPieces} className="shrink-0 text-ui font-bold text-ink" />
               </div>
-
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 lg:gap-x-3.5 lg:gap-y-3">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-4 sm:grid-cols-3">
                 {PICKUP_CLOTHING_ITEMS.map((item) => {
                   const qty = quantities[item.id] ?? 0;
                   return (
-                    <div key={item.id} className="flex flex-col gap-1.5">
-                      <span className="text-xs text-slate-500">
-                        <span className="text-sm font-semibold text-slate-900">
-                          {item.label}
-                        </span>{' '}
-                        · ptg
+                    <div key={item.id} className="flex min-w-0 flex-col gap-1.5">
+                      <span className={cn('truncate text-[13px] font-semibold', qty > 0 ? 'text-ink' : 'text-ink-2')}>
+                        {item.label}
                       </span>
                       <Stepper
                         value={qty}
                         itemLabel={item.label}
-                        className="w-full h-11"
-                        onChange={(next) =>
-                          setQuantities((prev) => ({ ...prev, [item.id]: Math.max(0, next) }))
-                        }
+                        className="w-full"
+                        onChange={(next) => setQuantities((prev) => ({ ...prev, [item.id]: Math.max(0, next) }))}
                       />
                     </div>
                   );
@@ -430,118 +461,67 @@ export function PublicPickupPage(): JSX.Element {
               </div>
             </section>
 
-            {/* Card 4: Lainnya / Catatan Khusus */}
-            <section className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col gap-3">
-              <div>
-                <h2 className="text-base font-semibold text-slate-900 leading-[22.4px]">
-                  Lainnya / Catatan Khusus
-                </h2>
-                <p className="text-[13px] text-slate-600">
-                  Item satuan (sprei, bed cover) atau permintaan khusus.
-                </p>
-              </div>
+            <section aria-labelledby="pickup-note-title">
+              <SectionHeading id="pickup-note-title" title="Catatan khusus" hint="Item satuan (sprei, bed cover) atau permintaan khusus." />
+              <label htmlFor="pickup-note" className="sr-only">
+                Catatan untuk kasir
+              </label>
               <textarea
+                id="pickup-note"
                 rows={3}
                 value={note}
-                onChange={(e) => setNote(e.target.value)}
-                placeholder="cth. Ada 1 sprei, baju putih tolong dipisah ya..."
-                className="w-full min-h-[76px] rounded-lg border border-slate-300 bg-white px-3.5 py-3 text-[15px] text-slate-900 leading-6 focus:outline-none focus:border-brand-600"
+                onChange={(event) => setNote(event.target.value)}
+                placeholder="Contoh: ada 1 sprei, baju putih dipisah."
+                className="min-h-[96px] w-full rounded-inset border border-field bg-white px-4 py-3 text-base leading-6 text-ink transition-[border-color,box-shadow] duration-150 ease-out placeholder:text-ink-3 focus-visible:border-brand-600 focus-visible:shadow-[0_0_0_3px_rgba(35,100,180,0.18)] focus-visible:outline-none sm:text-[15px]"
               />
-              <div className="rounded-lg bg-sky-100 px-3 py-2 flex items-center gap-2 text-xs font-semibold text-sky-700">
-                <ScanText className="w-4 h-4 shrink-0" />
-                <span>Catatan khusus otomatis dibaca untuk perhatian kasir</span>
-              </div>
+              <p className="mt-2 flex items-center gap-2 text-caption text-ink-3">
+                <NotebookPen aria-hidden="true" className="size-3.5" />
+                Kasir membaca catatan ini sebelum menimbang.
+              </p>
             </section>
           </form>
 
-          {/* Kolom Kanan Web: Ringkasan Pick-Up (Sticky) */}
-          <aside className="hidden lg:block lg:sticky lg:top-24">
-            <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="text-base font-bold text-slate-900">Ringkasan Pick-Up</h2>
-                <Badge variant="neutral" className="tabular-nums">
-                  {totalPieces} ptg
-                </Badge>
+          <aside className="hidden lg:sticky lg:top-6 lg:block" aria-label="Ringkasan pick-up">
+            <div className="rounded-surface border border-transparent bg-white p-6 shadow-ring">
+              <h2 className="text-section font-bold text-ink">Ringkasan</h2>
+              <dl className="mt-4 flex flex-col gap-3 text-ui">
+                {summaryRows.map(([label, value]) => (
+                  <div key={label} className="flex justify-between gap-4">
+                    <dt className="text-ink-3">{label}</dt>
+                    <dd
+                      className={cn(
+                        'min-w-0 truncate text-right font-semibold',
+                        value === 'Belum diisi' ? 'text-ink-3' : 'text-ink'
+                      )}
+                    >
+                      {value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="mt-5 flex items-baseline justify-between gap-4 border-t border-ink/[0.08] pt-4">
+                <span className="text-ui text-ink-3">Total</span>
+                <TotalPieces value={totalPieces} className="text-[24px] font-extrabold text-ink" />
               </div>
-
-              <div className="flex flex-col gap-2.5 text-[13px]">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-slate-500">Pelanggan</span>
-                  <span className="font-semibold text-slate-900 text-right truncate">
-                    {customerName.trim() || 'Belum diisi'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-slate-500">No. WhatsApp</span>
-                  <span className="font-semibold text-slate-900 text-right tabular-nums truncate">
-                    {customerPhone.trim() || 'Belum diisi'}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-slate-500">Lokasi jemput</span>
-                  <span className="font-semibold text-slate-900 text-right truncate">
-                    {displayLocation}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-slate-500">Jenis totebag</span>
-                  <span className="font-semibold text-slate-900 text-right truncate">
-                    {activeBagLabel}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-slate-500">Catatan khusus</span>
-                  <span className="font-semibold text-slate-900 text-right">
-                    {note.trim() ? '1 catatan' : 'Tidak ada'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="h-px bg-slate-200 w-full" />
-
-              <div className="flex items-end justify-between gap-3">
-                <span className="text-[13px] text-slate-500">Total</span>
-                <span className="text-2xl font-bold text-slate-900 tabular-nums">
-                  {totalPieces} potong
-                </span>
-              </div>
-
-              <Button
-                type="submit"
-                form="public-pickup-form"
-                variant="primary"
-                size="lg"
-                className="w-full h-[52px] text-base"
-              >
-                Kirim Permintaan Pick-Up
+              <Button type="submit" form="public-pickup-form" size="lg" className="mt-5 w-full">
+                Kirim permintaan pick-up
               </Button>
-
-              <p className="text-xs text-slate-500 leading-[18px]">
-                Kasir akan mengonfirmasi dan menimbang cucian di outlet. Harga final setelah
-                ditimbang.
+              <p className="mt-3 text-caption leading-relaxed text-ink-3">
+                Harga final dihitung setelah cucian ditimbang di outlet.
               </p>
             </div>
           </aside>
         </div>
       </main>
 
-      {/* Sticky Bottom Bar Mobile */}
-      <div className="lg:hidden fixed bottom-0 inset-x-0 z-20 bg-white border-t border-slate-200 px-4 py-3 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
-        <div className="max-w-[440px] mx-auto flex items-center justify-between gap-4">
-          <div>
-            <p className="text-xs text-slate-500">Total</p>
-            <p className="text-base font-bold text-slate-900 tabular-nums">
-              {totalPieces} potong
-            </p>
+      <div className="fixed inset-x-0 bottom-0 z-20 border-t border-ink/[0.07] bg-white px-4 pb-[calc(12px+env(safe-area-inset-bottom))] pt-3 lg:hidden">
+        <div className="mx-auto flex max-w-[640px] items-center gap-4">
+          <div className="shrink-0">
+            <p className="text-caption text-ink-3">Total</p>
+            <TotalPieces value={totalPieces} className="text-base font-extrabold text-ink" />
           </div>
-          <Button
-            type="submit"
-            form="public-pickup-form"
-            variant="primary"
-            size="lg"
-            className="flex-1"
-          >
-            Kirim Permintaan Pick-Up
+          <Button type="submit" form="public-pickup-form" size="lg" className="flex-1">
+            Kirim permintaan
           </Button>
         </div>
       </div>

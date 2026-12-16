@@ -3,7 +3,6 @@ import { ChatPrefillData, ChatWidgetMessage } from '../../types/pos';
 import {
   ChatActionCardBlock,
   ChatPriceTableBlock,
-  ChatSourceMetaBadge,
   ChatStatusComplaintBlock,
 } from './ChatRichBlocks';
 
@@ -51,12 +50,33 @@ export function ChatMessageBubble({
   }
 
   if (message.role === 'admin') {
+    const isOwner = message.senderRole === 'OWNER';
+    const roleLabel = isOwner ? 'Owner' : 'Kasir';
+    const displaySender = message.senderName ? `${roleLabel} · ${message.senderName}` : roleLabel;
     return (
       <div className="flex flex-col items-start gap-1 w-full">
-        <div className="bg-white border border-emerald-200 rounded-2xl rounded-bl-[4px] px-3 py-2.5 max-w-[90%] w-fit flex flex-col gap-1.5 shadow-2xs">
-          <span className="inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 text-[11px] font-semibold leading-4 px-2 py-0.5 rounded-full self-start">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-600" />
-            <span>Admin · {message.senderName || 'JB Laundry'}</span>
+        <div
+          className={
+            isOwner
+              ? 'bg-amber-50/80 border border-amber-300 rounded-2xl rounded-bl-[4px] px-3 py-2.5 max-w-[90%] w-fit flex flex-col gap-1.5 shadow-2xs'
+              : 'bg-white border border-emerald-200 rounded-2xl rounded-bl-[4px] px-3 py-2.5 max-w-[90%] w-fit flex flex-col gap-1.5 shadow-2xs'
+          }
+        >
+          <span
+            className={
+              isOwner
+                ? 'inline-flex items-center gap-1.5 bg-amber-100 text-amber-900 text-[11px] font-semibold leading-4 px-2 py-0.5 rounded-full self-start'
+                : 'inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 text-[11px] font-semibold leading-4 px-2 py-0.5 rounded-full self-start'
+            }
+          >
+            <span
+              className={
+                isOwner
+                  ? 'w-1.5 h-1.5 rounded-full bg-amber-600'
+                  : 'w-1.5 h-1.5 rounded-full bg-emerald-600'
+              }
+            />
+            <span>{displaySender}</span>
           </span>
           <p className="text-[13.5px] text-slate-900 leading-[19.5px] whitespace-pre-wrap break-words">
             {message.text}
@@ -102,9 +122,6 @@ export function ChatMessageBubble({
     return (
       <div className="flex flex-col items-start gap-1 w-full">
         <div className="bg-white border border-slate-200 rounded-2xl rounded-bl-[4px] px-3 py-2.5 max-w-[90%] flex flex-col gap-1.5">
-          <span className="bg-slate-100 text-slate-700 text-[11px] font-medium leading-4 px-2 py-0.5 rounded-full self-start">
-            Di luar topik layanan
-          </span>
           <p className="text-[13px] text-slate-900 leading-[19px]">{message.text}</p>
         </div>
       </div>
@@ -136,8 +153,6 @@ export function ChatMessageBubble({
           <ChatStatusComplaintBlock block={message.richBlock} onOpenOrder={onOpenOrder} />
         )}
       </div>
-
-      {message.sourceMeta && <ChatSourceMetaBadge intent={message.sourceMeta} />}
     </div>
   );
 }

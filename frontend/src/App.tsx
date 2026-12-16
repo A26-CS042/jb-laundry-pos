@@ -1,10 +1,13 @@
 import React, { useEffect, useRef } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { MotionConfig } from 'motion/react';
 import { AppProvider, useApp } from './context/AppContext';
+import { Skeleton, SkeletonRegion } from './components/ui/skeleton';
+import { Wordmark } from './components/brand/Wordmark';
 import { FeedbackToast } from './components/pos/FeedbackToast';
+import { MobileReportSheet } from './components/pos/MobileReportSheet';
 import { AsistenChatWidget } from './components/chat/AsistenChatWidget';
 import { CustomerHomePage } from './pages/CustomerHomePage';
-import { PortalPage } from './pages/PortalPage';
 import { LoginPage } from './pages/LoginPage';
 import { CashierPosPage } from './pages/CashierPosPage';
 import { AntreanPickUpPage } from './pages/AntreanPickUpPage';
@@ -13,6 +16,8 @@ import { PublicPickupPage } from './pages/PublicPickupPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { PublicReceiptPage } from './pages/PublicReceiptPage';
 import { CashRecapPage } from './pages/CashRecapPage';
+import { TariffSettingsPage } from './pages/TariffSettingsPage';
+import { PaymentLedgerPage } from './pages/PaymentLedgerPage';
 
 function GlobalToasts(): JSX.Element {
   const { toasts, dismissToast } = useApp();
@@ -21,19 +26,23 @@ function GlobalToasts(): JSX.Element {
 
 function AuthCheckingScreen(): JSX.Element {
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 px-4 text-center">
-      <div className="w-10 h-10 rounded-xl bg-brand-600 text-white flex items-center justify-center font-extrabold text-sm animate-pulse">
-        JB
+    <SkeletonRegion label="Memeriksa sesi login" className="min-h-dvh bg-canvas">
+      <div className="mx-auto flex max-w-page flex-col gap-8 px-4 py-6 sm:px-6">
+        <Wordmark />
+        <div className="flex flex-col gap-3">
+          <Skeleton className="h-7 w-56" />
+          <Skeleton className="h-4 w-80 max-w-full" />
+        </div>
+        <Skeleton className="h-64 w-full rounded-surface" />
       </div>
-      <p className="text-sm font-semibold text-slate-700">Memeriksa sesi login...</p>
-    </div>
+    </SkeletonRegion>
   );
 }
 
 /**
  * Halaman operasional (Kasir, Antrean Pick-Up, AI Intent, Pesanan)
  * hanya bisa diakses setelah Kasir / Pemilik login.
- * Pelanggan tetap dapat mengakses /, /pickup, /nota, dan chat bubble tanpa login.
+ * Pelanggan tetap dapat mengakses /, /pickup, /nota/:orderId, dan chat bubble tanpa login.
  */
 function RequireAdmin({ children }: { children: JSX.Element }): JSX.Element {
   const { isAuthenticated, isAuthChecking } = useApp();
@@ -57,7 +66,7 @@ function OwnerOnlyRedirect(): JSX.Element {
     pushToast(
       'error',
       'Akses khusus Pemilik',
-      'Halaman Rekap Kas hanya dapat diakses oleh Pemilik (Owner).'
+      'Halaman ini hanya dapat diakses oleh Pemilik (Owner).'
     );
   }, [pushToast]);
 
@@ -91,69 +100,87 @@ function RequireOwner({ children }: { children: JSX.Element }): JSX.Element {
 
 export default function App(): JSX.Element {
   return (
-    <BrowserRouter>
-      <AppProvider>
-        <GlobalToasts />
-        <Routes>
-          {/* Rute Publik Pelanggan (Tanpa Login) */}
-          <Route path="/" element={<CustomerHomePage />} />
-          <Route path="/pickup" element={<PublicPickupPage />} />
-          <Route path="/nota" element={<PublicReceiptPage />} />
-          <Route path="/nota/:orderId" element={<PublicReceiptPage />} />
+    <MotionConfig reducedMotion="user">
+      <BrowserRouter>
+        <AppProvider>
+          <GlobalToasts />
+          <Routes>
+            {/* Rute Publik Pelanggan (Tanpa Login) */}
+            <Route path="/" element={<CustomerHomePage />} />
+            <Route path="/pickup" element={<PublicPickupPage />} />
+            <Route path="/nota" element={<PublicReceiptPage />} />
+            <Route path="/nota/:orderId" element={<PublicReceiptPage />} />
 
-          {/* Rute Portal & Login Internal (Kasir / Pemilik) */}
-          <Route path="/portal" element={<PortalPage />} />
-          <Route path="/login" element={<LoginPage />} />
+            {/* Rute Login Internal (Kasir / Pemilik) */}
+            <Route path="/login" element={<LoginPage />} />
 
-          {/* Rute Operasional Kasir & Pemilik */}
-          <Route
-            path="/kasir"
-            element={
-              <RequireAdmin>
-                <CashierPosPage />
-              </RequireAdmin>
-            }
-          />
-          <Route
-            path="/antrean-pickup"
-            element={
-              <RequireAdmin>
-                <AntreanPickUpPage />
-              </RequireAdmin>
-            }
-          />
-          <Route
-            path="/ai-intent"
-            element={
-              <RequireAdmin>
-                <AiIntentChatPage />
-              </RequireAdmin>
-            }
-          />
-          <Route path="/chat-parser" element={<Navigate to="/ai-intent" replace />} />
-          <Route
-            path="/pesanan"
-            element={
-              <RequireAdmin>
-                <OrdersPage />
-              </RequireAdmin>
-            }
-          />
+            {/* Rute Operasional Kasir & Pemilik */}
+            <Route
+              path="/kasir"
+              element={
+                <RequireAdmin>
+                  <CashierPosPage />
+                </RequireAdmin>
+              }
+            />
+            <Route
+              path="/antrean-pickup"
+              element={
+                <RequireAdmin>
+                  <AntreanPickUpPage />
+                </RequireAdmin>
+              }
+            />
+            <Route
+              path="/ai-intent"
+              element={
+                <RequireAdmin>
+                  <AiIntentChatPage />
+                </RequireAdmin>
+              }
+            />
+            <Route path="/chat-parser" element={<Navigate to="/ai-intent" replace />} />
+            <Route
+              path="/pesanan"
+              element={
+                <RequireAdmin>
+                  <OrdersPage />
+                </RequireAdmin>
+              }
+            />
+            <Route
+              path="/riwayat-pembayaran"
+              element={
+                <RequireAdmin>
+                  <PaymentLedgerPage />
+                </RequireAdmin>
+              }
+            />
 
-          {/* Rute Khusus Pemilik (Owner Only) */}
-          <Route
-            path="/rekap-kas"
-            element={
-              <RequireOwner>
-                <CashRecapPage />
-              </RequireOwner>
-            }
-          />
+            {/* Rute Khusus Pemilik (Owner Only) */}
+            <Route
+              path="/rekap-kas"
+              element={
+                <RequireOwner>
+                  <CashRecapPage />
+                </RequireOwner>
+              }
+            />
+            <Route
+              path="/pengaturan-tarif"
+              element={
+                <RequireOwner>
+                  <TariffSettingsPage />
+                </RequireOwner>
+              }
+            />
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-        <AsistenChatWidget />
-      </AppProvider>
-    </BrowserRouter>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+          <MobileReportSheet />
+          <AsistenChatWidget />
+        </AppProvider>
+      </BrowserRouter>
+    </MotionConfig>
   );
 }

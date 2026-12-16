@@ -49,7 +49,31 @@ export function formatWeightId(weight: number): string {
 }
 
 /**
- * Mengurai input berat dari pengguna (mendukung koma dan titik), maks 2 angka di belakang koma.
+ * Membersihkan input berat agar hanya berisi angka, maksimal satu pemisah desimal (, atau .),
+ * serta maksimal 2 angka di belakang koma (contoh: 3,225 -> 3,22).
+ */
+export function sanitizeWeightInput(raw: string): string {
+  const cleaned = raw.replace(/[^0-9.,]/g, '');
+  if (!cleaned) return '';
+
+  const sepIdx = cleaned.search(/[.,]/);
+  if (sepIdx === -1) {
+    return cleaned;
+  }
+
+  const sepChar = cleaned[sepIdx];
+  const intPart = cleaned.slice(0, sepIdx) || '0';
+  const fracPart = cleaned
+    .slice(sepIdx + 1)
+    .replace(/[.,]/g, '')
+    .slice(0, 2);
+
+  return `${intPart}${sepChar}${fracPart}`;
+}
+
+/**
+ * Mengurai input berat dari pengguna (mendukung koma dan titik) dengan pembulatan
+ * 1 angka di belakang koma memakai aturan half-down (mis. 3,25 -> 3,2; 3,26 -> 3,3).
  */
 export function parseWeightInput(raw: string): number {
   const cleaned = raw.trim().replace(/\s+/g, '').replace(',', '.');
@@ -58,14 +82,25 @@ export function parseWeightInput(raw: string): number {
   }
   const value = Number(cleaned);
   if (!Number.isFinite(value)) return NaN;
-  return Math.round(value * 100) / 100;
+
+  const [intPartStr, fracPartStr = ''] = cleaned.split('.');
+  const intPart = Number(intPartStr);
+  const tenths = fracPartStr.length > 0 ? Number(fracPartStr[0]) : 0;
+  const remainder = fracPartStr.slice(1).replace(/0+$/, '');
+  const shouldRoundUp =
+    remainder.length > 0 &&
+    (remainder[0] > '5' || (remainder[0] === '5' && remainder.length > 1));
+  const totalTenths = intPart * 10 + tenths + (shouldRoundUp ? 1 : 0);
+  return totalTenths / 10;
 }
 
+export const MAX_LAUNDRY_WEIGHT_KG = 50;
+
 /**
- * Mengurai input nominal uang Rupiah menjadi bilangan bulat.
+ * Mengurai input nominal uang Rupiah menjadi bilangan bulat aman (maks 12 digit).
  */
 export function parseRupiahInput(raw: string): number {
-  const digits = raw.replace(/\D/g, '');
+  const digits = raw.replace(/\D/g, '').slice(0, 12);
   if (!digits) return 0;
   return Number.parseInt(digits, 10);
 }
@@ -78,11 +113,127 @@ export function normalizePhone(raw: string): string {
 }
 
 /**
- * Memvalidasi format nomor telepon Indonesia sesuai kontrak backend (/^(?:\+62|62|0)[0-9]{8,15}$/).
+ * Memvalidasi format nomor telepon Indonesia wajib berawalan 08 (10-15 digit).
  */
 export function isValidIndonesianPhone(raw: string): boolean {
   const normalized = normalizePhone(raw);
-  return /^(?:\+62|62|0)[0-9]{8,15}$/.test(normalized);
+  return /^08[0-9]{8,13}$/.test(normalized);
+}
+
+const PHONE_08_FORMAT_ERROR =
+  'Nomor telepon harus diawali dengan 08 (contoh: 0812-3456-7890).';
+
+/**
+ * Memvalidasi nomor HP Indonesia berawalan 08 untuk mode mengetik langsung (live) atau submit/blur (final).
+ */
+export function validateIndonesianPhone08(
+  raw: string,
+  mode: 'live' | 'final' = 'final'
+): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return mode === 'final'
+      ? 'Nomor WhatsApp pelanggan wajib diisi untuk nota digital.'
+      : undefined;
+  }
+
+  const cleaned = normalizePhone(trimmed);
+  if (!cleaned) {
+    return PHONE_08_FORMAT_ERROR;
+  }
+
+  if (cleaned.length === 1) {
+    if (cleaned !== '0') {
+      return PHONE_08_FORMAT_ERROR;
+    }
+    return mode === 'final' ? PHONE_08_FORMAT_ERROR : undefined;
+  }
+
+  if (!cleaned.startsWith('08')) {
+    return PHONE_08_FORMAT_ERROR;
+  }
+
+  if (/[^0-9]/.test(cleaned)) {
+    return 'Nomor telepon hanya boleh berisi angka dan diawali 08.';
+  }
+
+  if (cleaned.length > 15) {
+    return 'Nomor telepon maksimal 15 digit.';
+  }
+
+  if (mode === 'final' && cleaned.length < 10) {
+    return 'Nomor telepon minimal 10 digit (contoh: 0812-3456-7890).';
+  }
+
+  return undefined;
+}
+
+/**
+ * Memvalidasi berat cucian kiloan (maksimal 50 kg) untuk mode live atau final.
+ */
+export function validateLaundryWeight(
+  raw: string,
+  mode: 'live' | 'final' = 'final'
+): string | undefined {
+  const trimmed = raw.trim().replace(/\s+/g, '');
+  if (!trimmed) {
+    return mode === 'final' ? 'Berat cucian wajib diisi dan lebih dari 0 kg.' : undefined;
+  }
+
+  const normalized = trimmed.replace(',', '.');
+  if (mode === 'live' && /^\d+\.$/.test(normalized)) {
+    const intPart = Number(normalized.slice(0, -1));
+    if (!Number.isFinite(intPart) || intPart > MAX_LAUNDRY_WEIGHT_KG) {
+      return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
+    }
+    return undefined;
+  }
+
+  if (!/^\d+(\.\d+)?$/.test(normalized)) {
+    return 'Masukkan angka berat yang valid (contoh: 3,5).';
+  }
+
+  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
+    return 'Berat maksimal 2 angka di belakang koma (contoh: 3,25).';
+  }
+
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed > MAX_LAUNDRY_WEIGHT_KG) {
+    return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
+  }
+
+  const rounded = parseWeightInput(normalized);
+  if (!Number.isFinite(rounded) || rounded > MAX_LAUNDRY_WEIGHT_KG) {
+    return `Berat cucian maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg.`;
+  }
+
+  if (rounded <= 0) {
+    if (mode === 'live' && (normalized === '0' || normalized === '0.0')) {
+      return undefined;
+    }
+    return 'Berat cucian harus lebih dari 0 kg setelah pembulatan (minimal 0,1 kg).';
+  }
+
+  return undefined;
+}
+
+/**
+ * Mengembalikan pratinjau hasil pembulatan berat bila input memiliki 2 angka di belakang koma
+ * (contoh: "3,25" -> "3,2", "3,26" -> "3,3"), atau null jika tidak perlu pratinjau.
+ */
+export function getRoundedWeightPreview(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\s+/g, '');
+  if (!trimmed || !/[.,]\d{2}$/.test(trimmed)) {
+    return null;
+  }
+  if (validateLaundryWeight(trimmed, 'final')) {
+    return null;
+  }
+  const rounded = parseWeightInput(trimmed);
+  if (!Number.isFinite(rounded) || rounded <= 0) {
+    return null;
+  }
+  return formatWeightId(rounded);
 }
 
 /**
@@ -184,6 +335,7 @@ export function getPaymentMethodLabel(method: PaymentMethod | null): string {
 
 export interface BuildReceiptTextParams {
   orderCode: string;
+  trackingCode?: string | null;
   customerName: string;
   serviceTab: ServiceTab;
   washModeLabel: string;
@@ -201,6 +353,8 @@ export interface BuildReceiptTextParams {
   totalPrice: number;
   paymentStatus: 'PAID' | 'UNPAID';
   paymentMethod: PaymentMethod | null;
+  amountPaid?: number;
+  amountDue?: number;
   cashReceived?: number;
   changeAmount?: number;
   estimateDateLabel: string;
@@ -216,6 +370,7 @@ export function buildWhatsAppReceiptText(params: BuildReceiptTextParams): string
   const lines: string[] = [
     '*JB LAUNDRY — Java Brothers*',
     `Nota: *#${params.orderCode}*`,
+    ...(params.trackingCode ? [`Kode Lacak: *${params.trackingCode}*`] : []),
     `Pelanggan: ${params.customerName.trim() || '-'}`,
     '--------------------------------',
   ];
@@ -265,6 +420,12 @@ export function buildWhatsAppReceiptText(params: BuildReceiptTextParams): string
     if (params.paymentMethod === 'CASH' && params.cashReceived && params.cashReceived > 0) {
       lines.push(`Diterima: ${formatRupiah(params.cashReceived)} · Kembalian: ${formatRupiah(params.changeAmount ?? 0)}`);
     }
+  } else if ((params.amountPaid ?? 0) > 0) {
+    const paid = params.amountPaid ?? 0;
+    const due = params.amountDue ?? Math.max(0, params.totalPrice - paid);
+    lines.push('Status: *BELUM LUNAS (DP / Cicilan)*');
+    lines.push(`DP Dibayar: ${formatRupiah(paid)} (${getPaymentMethodLabel(params.paymentMethod)})`);
+    lines.push(`Sisa Tagihan: *${formatRupiah(due)}*`);
   } else {
     lines.push('Status: *BELUM LUNAS* (Bayar saat pengambilan)');
   }

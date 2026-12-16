@@ -15,8 +15,8 @@ const ORDER_SOURCES = Object.values(OrderSource);
 const ORDER_SORT_FIELDS = ['created_at', 'estimated_completion_at', 'total_price'];
 const IRONING_SERVICES = [AdditionalService.SETRIKA, AdditionalService.SETRIKA_EXPRESS, AdditionalService.SETRIKA_KILAT];
 
-// Batas kolom orders.weight_kg DECIMAL(5,2).
-const MAX_WEIGHT_KG = 999.99;
+// Selaras dengan batas operasional Kasir POS & Antrean Pick-Up di frontend (MAX_LAUNDRY_WEIGHT_KG = 50).
+const MAX_WEIGHT_KG = 50;
 const MAX_SATUAN_PRICE = 100_000_000;
 
 export const createOrder = Joi.object({

@@ -27,6 +27,12 @@ export const revenueTrendQuery = dateRangeQuery.keys({
 
 export const loadProjectionQuery = Joi.object({
   date: businessDate,
+  days: Joi.number().integer().min(1).max(7).messages({
+    'number.base': 'Parameter days harus berupa angka bulat 1 sampai 7.',
+    'number.integer': 'Parameter days harus berupa angka bulat 1 sampai 7.',
+    'number.min': 'Parameter days minimal 1 hari.',
+    'number.max': 'Parameter days maksimal 7 hari.',
+  }),
 });
 
 export default {

@@ -11,7 +11,7 @@
 import { PaymentMethod, Prisma } from '@prisma/client';
 import prisma from '../config/prisma';
 import { BUSINESS_TIMEZONE } from '../config/env';
-import aiDsClient from './aiDsClient.service';
+import aiDsClient, { DemandPredictionResult } from './aiDsClient.service';
 import { DailyHistoryRecord } from '../types/aiDs.types';
 import {
   addDays,
@@ -27,6 +27,8 @@ import {
 const PAYMENT_METHODS: PaymentMethod[] = ['CASH', 'QRIS', 'BCA_TRANSFER'];
 const BASELINE_WEEKS = 4;
 const DEMAND_LOOKBACK_DAYS = 21;
+const DEFAULT_FORECAST_DAYS = 7;
+const MAX_FORECAST_DAYS = 7;
 
 const DEFAULT_SUMMARY_DAYS = 1;
 const DEFAULT_TREND_DAYS = 30;
@@ -321,25 +323,66 @@ export const loadDailyHistory = async (
   });
 };
 
-export const getLoadProjection = async (query: { date?: string }) => {
-  const today = toBusinessDateString(new Date());
-  const target = query.date ?? addDays(today, 1);
+export const resolveDemandHorizon = (
+  query: { date?: string; days?: number },
+  today: string
+): { target: string; asOf: string; nDays: number } => {
+  if (!query.date) {
+    return {
+      target: addDays(today, 1),
+      asOf: today,
+      nDays: query.days ?? DEFAULT_FORECAST_DAYS,
+    };
+  }
 
+  const target = query.date;
   const horizon = diffDays(today, target);
-  const asOf = horizon >= 1 && horizon <= 7 ? today : addDays(target, -1);
-  const nDays = horizon >= 1 && horizon <= 7 ? horizon : 1;
+  if (horizon >= 1 && horizon <= MAX_FORECAST_DAYS) {
+    const requestedDays = query.days ?? horizon;
+    return {
+      target,
+      asOf: today,
+      nDays: Math.min(MAX_FORECAST_DAYS, Math.max(requestedDays, horizon)),
+    };
+  }
+
+  return {
+    target,
+    asOf: addDays(target, -1),
+    nDays: query.days ?? 1,
+  };
+};
+
+const isDefaultCsvSource = (prediction: DemandPredictionResult | null): boolean =>
+  prediction?.dataSource?.trim().toLowerCase() === 'default_csv';
+
+export const isUsableModelPrediction = (
+  prediction: DemandPredictionResult | null
+): prediction is DemandPredictionResult => {
+  if (!prediction || prediction.isFallback || isDefaultCsvSource(prediction)) {
+    return false;
+  }
+  return prediction.predictedOrders !== null || prediction.predictedTotalKg !== null;
+};
+
+export const getLoadProjection = async (query: { date?: string; days?: number }) => {
+  const today = toBusinessDateString(new Date());
+  const { target, asOf, nDays } = resolveDemandHorizon(query, today);
 
   const history = await loadDailyHistory(asOf, DEMAND_LOOKBACK_DAYS);
   const hasHistory = history.some((row) => row.Total_Transaksi > 0);
 
-  const prediction = await aiDsClient.predictDailyDemand({
-    n_days: nDays,
-    history: hasHistory ? history : undefined,
-    as_of: hasHistory ? asOf : undefined,
-    targetDate: target,
-  });
+  // Jangan memanggil FastAPI tanpa history, karena ai-service akan memuat default_csv (data latih September).
+  const prediction = hasHistory
+    ? await aiDsClient.predictDailyDemand({
+        n_days: nDays,
+        history,
+        as_of: asOf,
+        targetDate: target,
+      })
+    : null;
 
-  if (!prediction.isFallback && (prediction.predictedOrders !== null || prediction.predictedTotalKg !== null)) {
+  if (isUsableModelPrediction(prediction)) {
     return {
       date: target,
       predicted_orders: prediction.predictedOrders,
@@ -356,6 +399,20 @@ export const getLoadProjection = async (query: { date?: string }) => {
 
   const samples = await loadSameWeekdays(target);
   const baseline = averageBaseline(samples);
+  const usedDefaultCsv = isDefaultCsvSource(prediction);
+
+  let warning: string;
+  if (!hasHistory && !baseline) {
+    warning = 'Riwayat order 21 hari terakhir masih kosong sehingga proyeksi permintaan belum dapat dibuat.';
+  } else if (usedDefaultCsv) {
+    warning = baseline
+      ? `Model prediksi mengembalikan dataset bawaan (bukan data outlet). Proyeksi memakai rata-rata ${BASELINE_WEEKS} hari yang sama sebelumnya.`
+      : 'Model prediksi belum memakai data operasional outlet dan riwayat order belum cukup untuk membuat proyeksi.';
+  } else {
+    warning = baseline
+      ? `Model prediksi belum tersedia. Proyeksi memakai rata-rata ${BASELINE_WEEKS} hari yang sama sebelumnya.`
+      : 'Model prediksi belum tersedia dan riwayat order belum cukup untuk membuat proyeksi.';
+  }
 
   return {
     date: target,
@@ -367,8 +424,6 @@ export const getLoadProjection = async (query: { date?: string }) => {
     source: baseline ? ('BASELINE' as const) : null,
     is_fallback: true,
     baseline_samples: samples,
-    warning: baseline
-      ? `Model prediksi belum tersedia. Proyeksi memakai rata-rata ${BASELINE_WEEKS} hari yang sama sebelumnya.`
-      : 'Model prediksi belum tersedia dan riwayat order belum cukup untuk membuat proyeksi.',
+    warning,
   };
 };

@@ -2,59 +2,61 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Bed,
   CheckCircle2,
   Clock,
-  MapPin,
+  ExternalLink,
   MessageCircle,
-  Phone,
   Plus,
   QrCode,
-  RefreshCw,
+  RotateCcw,
   Scale,
   Send,
-  Shirt,
-  ShoppingBag,
-  Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import { AppShell } from '../components/pos/AppShell';
-import { PickupOpsTabs } from '../components/pos/PickupOpsHeader';
 import { PickupQrModal } from '../components/pos/PickupQrModal';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
+import { Drawer } from '../components/ui/drawer';
+import { Input } from '../components/ui/input';
+import { Segmented } from '../components/ui/segmented';
+import { StatusDot } from '../components/ui/status';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
-import {
-  AdditionalService,
-  PickupQueueItem,
-  SelectedSatuanItem,
-  SpeedPackage,
-  TariffCatalog,
-} from '../types/pos';
+import { AdditionalService, KiloanWashMode, PickupAlertTag, PickupQueueItem, SelectedSatuanItem, SpeedPackage, TariffCatalog } from '../types/pos';
 import {
   formatCompletionEstimate,
   formatIndonesianDateInfo,
   formatRupiah,
   formatWeightId,
+  getRoundedWeightPreview,
+  MAX_LAUNDRY_WEIGHT_KG,
   normalizePhone,
   parseWeightInput,
+  sanitizeWeightInput,
   toWhatsAppLink,
+  validateLaundryWeight,
 } from '../utils/format';
 import { formatChecklistSummary } from '../utils/pickupAi';
 import {
   calculatePosPrice,
   DEFAULT_TARIFF_CATALOG,
+  getActiveSpeedPackages,
+  isWashModeAvailable,
+  resolveSafeSpeedPackage,
   SATUAN_CATALOG,
 } from '../utils/pricing';
 import { createOrder, fetchTariffCatalog } from '../services/posApi';
+import { saveOrderCashier } from '../utils/orderCashierStore';
 
 type AdditionalOption = 'TIDAK_ADA' | 'SETRIKA' | 'TREATMENT';
 
 interface ReadyNoticeState {
   orderId: string;
   orderCode: string;
+  trackingCode?: string | null;
   customerName: string;
   customerPhone: string;
   totalPrice: number;
@@ -63,19 +65,50 @@ interface ReadyNoticeState {
   waText: string;
 }
 
+const PACKAGE_OPTIONS = [
+  { value: 'REGULER', label: 'Reguler' },
+  { value: 'EXPRESS', label: 'Express' },
+  { value: 'KILAT', label: 'Kilat' },
+] as const;
+
+const ADDON_OPTIONS = [
+  { value: 'TIDAK_ADA', label: 'Tanpa tambahan' },
+  { value: 'SETRIKA', label: 'Setrika saja' },
+  { value: 'TREATMENT', label: 'Treatment' },
+] as const;
+
+function NoteTag({ tag }: { tag: PickupAlertTag }): JSX.Element {
+  const Icon = tag.kind === 'satuan' ? Bed : tag.kind === 'urgent' ? Clock : AlertTriangle;
+  return (
+    <span
+      className={cn(
+        'inline-flex h-7 items-center gap-1.5 rounded-full bg-ink/[0.05] px-2.5 text-caption font-semibold [&_svg]:size-3.5',
+        tag.variant === 'danger' ? 'text-danger' : tag.variant === 'warning' ? 'text-warning' : 'text-ink-2'
+      )}
+    >
+      <Icon aria-hidden="true" />
+      {tag.label}
+    </span>
+  );
+}
+
+function FieldLabel({ htmlFor, children }: { htmlFor?: string; children: React.ReactNode }): JSX.Element {
+  return htmlFor ? (
+    <label htmlFor={htmlFor} className="text-[13px] font-semibold text-ink-2">
+      {children}
+    </label>
+  ) : (
+    <span className="text-[13px] font-semibold text-ink-2">{children}</span>
+  );
+}
+
 export function AntreanPickUpPage(): JSX.Element {
-  const {
-    user,
-    pickupQueue,
-    aiInbox,
-    completePickupItem,
-    addOrder,
-    pushToast,
-  } = useApp();
+  const { user, pickupQueue, updatePickupStatus, completePickupItem, addOrder, pushToast } = useApp();
 
   const [tariffCatalog, setTariffCatalog] = useState<TariffCatalog>(DEFAULT_TARIFF_CATALOG);
-  const [selectedId, setSelectedId] = useState<string>(() => pickupQueue[0]?.id ?? '');
-  const [weightInput, setWeightInput] = useState<string>('3,5');
+  const [sortOrder, setSortOrder] = useState<'oldest' | 'newest'>('oldest');
+  const [selectedId, setSelectedId] = useState<string>('');
+  const [weightInput, setWeightInput] = useState<string>('');
   const [speedPackage, setSpeedPackage] = useState<SpeedPackage>('REGULER');
   const [additionalOption, setAdditionalOption] = useState<AdditionalOption>('TIDAK_ADA');
   const [satuanDraft, setSatuanDraft] = useState<
@@ -85,6 +118,8 @@ export function AntreanPickUpPage(): JSX.Element {
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [qrOpen, setQrOpen] = useState<boolean>(false);
   const [readyNotice, setReadyNotice] = useState<ReadyNoticeState | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [weightError, setWeightError] = useState<string | undefined>(undefined);
 
   const now = useMemo(() => new Date(), []);
   const dateInfo = useMemo(() => formatIndonesianDateInfo(now), [now]);
@@ -99,32 +134,101 @@ export function AntreanPickUpPage(): JSX.Element {
     };
   }, []);
 
+  const sortedPickupQueue = useMemo(
+    () => (sortOrder === 'oldest' ? [...pickupQueue].reverse() : pickupQueue),
+    [pickupQueue, sortOrder]
+  );
+
   const selectedItem: PickupQueueItem | null = useMemo(() => {
-    if (pickupQueue.length === 0) return null;
-    return pickupQueue.find((q) => q.id === selectedId) ?? pickupQueue[0];
-  }, [pickupQueue, selectedId]);
+    if (sortedPickupQueue.length === 0) return null;
+    return sortedPickupQueue.find((q) => q.id === selectedId) ?? sortedPickupQueue[0];
+  }, [sortedPickupQueue, selectedId]);
 
   useEffect(() => {
     if (!selectedItem) return;
     setSatuanDraft(selectedItem.detectedSatuan);
-    setWeightInput(selectedItem.status === 'MENUNGGU_TIMBANG' ? '3,5' : '');
+    setWeightInput('');
+    setWeightError(undefined);
     setSpeedPackage('REGULER');
     const hasStain = selectedItem.aiTags.some((t) =>
       /noda/i.test(t.label)
     );
-    setAdditionalOption(hasStain ? 'TREATMENT' : 'TIDAK_ADA');
+    setAdditionalOption(hasStain && tariffCatalog.treatmentActive ? 'TREATMENT' : 'TIDAK_ADA');
   }, [selectedItem?.id]);
 
-  const handleSelectCard = (item: PickupQueueItem): void => {
-    setSelectedId(item.id);
-    const panel = document.getElementById('panel-konfirmasi-timbang');
-    if (panel && window.innerWidth < 1024) {
-      panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const handleTogglePickupStatus = (item: PickupQueueItem): void => {
+    if (item.status === 'MENUNGGU_JEMPUT') {
+      updatePickupStatus(item.id, 'MENUNGGU_TIMBANG');
+      pushToast(
+        'success',
+        'Pesanan sudah dijemput',
+        `${item.customerName} (${item.orderCode}) berstatus Menunggu Timbang.`
+      );
+    } else {
+      updatePickupStatus(item.id, 'MENUNGGU_JEMPUT');
+      pushToast(
+        'info',
+        'Status jemput dibatalkan',
+        `${item.customerName} (${item.orderCode}) dikembalikan ke Menunggu Jemput.`
+      );
     }
   };
 
+  const handleSelectCard = (item: PickupQueueItem): void => {
+    setSelectedId(item.id);
+    setReadyNotice(null);
+    setDrawerOpen(true);
+  };
+
+  const closeDrawer = (): void => {
+    setDrawerOpen(false);
+    setReadyNotice(null);
+  };
+
   const parsedWeight = useMemo(() => parseWeightInput(weightInput), [weightInput]);
-  const validWeightKg = Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : 0;
+  const isWeightOverLimit = useMemo(() => {
+    const rawNormalized = weightInput.trim().replace(/\s+/g, '').replace(',', '.');
+    const numericCandidate = /^\d+\.$/.test(rawNormalized)
+      ? rawNormalized.slice(0, -1)
+      : rawNormalized;
+    if (!/^\d+(\.\d+)?$/.test(numericCandidate)) return false;
+    const rawNumeric = Number(numericCandidate);
+    return !Number.isFinite(rawNumeric) || rawNumeric > MAX_LAUNDRY_WEIGHT_KG;
+  }, [weightInput]);
+
+  const validWeightKg =
+    !isWeightOverLimit &&
+    Number.isFinite(parsedWeight) &&
+    parsedWeight > 0 &&
+    parsedWeight <= MAX_LAUNDRY_WEIGHT_KG
+      ? parsedWeight
+      : 0;
+
+  const handleWeightInputChange = (raw: string): void => {
+    const sanitized = sanitizeWeightInput(raw);
+    setWeightInput(sanitized);
+    setWeightError(validateLaundryWeight(sanitized, 'live'));
+  };
+
+  const handleWeightBlur = (): void => {
+    if (!weightInput.trim()) return;
+    const err = validateLaundryWeight(weightInput, 'final');
+    setWeightError(err);
+    if (!err) {
+      const rounded = parseWeightInput(weightInput);
+      if (Number.isFinite(rounded) && rounded > 0) {
+        setWeightInput(formatWeightId(rounded));
+      }
+    }
+  };
+
+  const focusWeightInput = (): void => {
+    const el = document.getElementById('pickup-weight-input');
+    el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (el instanceof HTMLInputElement) {
+      el.focus({ preventScroll: true });
+    }
+  };
 
   const selectedSatuanEntries: SelectedSatuanItem[] = useMemo(
     () =>
@@ -136,8 +240,40 @@ export function AntreanPickUpPage(): JSX.Element {
     [satuanDraft]
   );
 
-  const washMode = additionalOption === 'SETRIKA' ? 'IRON_ONLY' : 'COMPLETE';
-  const hasTreatment = additionalOption === 'TREATMENT';
+  const isIronOnlyAvailable = isWashModeAvailable(tariffCatalog, 'IRON_ONLY');
+  const isTreatmentActive = tariffCatalog.treatmentActive;
+  const washMode: KiloanWashMode =
+    additionalOption === 'SETRIKA' && isIronOnlyAvailable ? 'IRON_ONLY' : 'COMPLETE';
+  const hasTreatment = additionalOption === 'TREATMENT' && isTreatmentActive;
+
+  useEffect(() => {
+    if (additionalOption === 'SETRIKA' && !isIronOnlyAvailable) {
+      setAdditionalOption('TIDAK_ADA');
+    } else if (additionalOption === 'TREATMENT' && !isTreatmentActive) {
+      setAdditionalOption('TIDAK_ADA');
+    }
+    const effectiveWashMode: KiloanWashMode =
+      additionalOption === 'SETRIKA' && isIronOnlyAvailable ? 'IRON_ONLY' : 'COMPLETE';
+    const safePkg = resolveSafeSpeedPackage(tariffCatalog, effectiveWashMode, speedPackage);
+    if (safePkg !== speedPackage) {
+      setSpeedPackage(safePkg);
+    }
+  }, [tariffCatalog, additionalOption, speedPackage, isIronOnlyAvailable, isTreatmentActive]);
+
+  const availablePackageOptions = useMemo(() => {
+    const activePkgs = new Set(getActiveSpeedPackages(tariffCatalog, washMode));
+    return PACKAGE_OPTIONS.filter((opt) => activePkgs.has(opt.value));
+  }, [tariffCatalog, washMode]);
+
+  const availableAddonOptions = useMemo(
+    () =>
+      ADDON_OPTIONS.filter((opt) => {
+        if (opt.value === 'SETRIKA') return isIronOnlyAvailable;
+        if (opt.value === 'TREATMENT') return isTreatmentActive;
+        return true;
+      }),
+    [isIronOnlyAvailable, isTreatmentActive]
+  );
 
   const pricing = useMemo(
     () =>
@@ -157,6 +293,9 @@ export function AntreanPickUpPage(): JSX.Element {
   const handleAddSatuanItem = (): void => {
     const found = SATUAN_CATALOG.find((item) => item.id === pickerItemId);
     if (!found) return;
+    if (!weightInput.trim()) {
+      setWeightError(undefined);
+    }
     setSatuanDraft((prev) => {
       const existing = prev.find((p) => p.itemId === found.id);
       if (existing) {
@@ -175,13 +314,29 @@ export function AntreanPickUpPage(): JSX.Element {
   const handleSaveAndSendNota = async (): Promise<void> => {
     if (!selectedItem || isSaving) return;
 
-    if (validWeightKg <= 0 && selectedSatuanEntries.length === 0) {
+    if (weightInput.trim()) {
+      const err = validateLaundryWeight(weightInput, 'final');
+      if (err) {
+        setWeightError(err);
+        focusWeightInput();
+        pushToast('error', 'Berat tidak valid', err);
+        return;
+      }
+    } else if (selectedSatuanEntries.length === 0) {
+      const err = validateLaundryWeight(weightInput, 'final');
+      setWeightError(err);
+      focusWeightInput();
       pushToast(
         'error',
         'Berat belum diisi',
         'Masukkan berat hasil timbang (kg) atau item satuan sebelum menerbitkan nota.'
       );
       return;
+    }
+
+    setWeightError(undefined);
+    if (weightInput.trim() && validWeightKg > 0) {
+      setWeightInput(formatWeightId(validWeightKg));
     }
 
     setIsSaving(true);
@@ -193,17 +348,24 @@ export function AntreanPickUpPage(): JSX.Element {
         ? 'BIASA'
         : 'SATUAN';
 
-    const laundryType = washMode === 'IRON_ONLY' ? 'KHUSUS' : speedPackage;
+    const safePkg =
+      clothingType === 'SATUAN'
+        ? resolveSafeSpeedPackage(tariffCatalog, 'COMPLETE', speedPackage)
+        : resolveSafeSpeedPackage(tariffCatalog, washMode, speedPackage);
+
+    const laundryType = clothingType !== 'SATUAN' && washMode === 'IRON_ONLY' ? 'KHUSUS' : safePkg;
     let additionalService: AdditionalService = 'TIDAK_ADA';
-    if (washMode === 'IRON_ONLY') {
-      additionalService =
-        speedPackage === 'EXPRESS'
-          ? 'SETRIKA_EXPRESS'
-          : speedPackage === 'KILAT'
-          ? 'SETRIKA_KILAT'
-          : 'SETRIKA';
-    } else if (hasTreatment) {
-      additionalService = 'TREATMENT';
+    if (clothingType !== 'SATUAN') {
+      if (washMode === 'IRON_ONLY') {
+        additionalService =
+          safePkg === 'EXPRESS'
+            ? 'SETRIKA_EXPRESS'
+            : safePkg === 'KILAT'
+            ? 'SETRIKA_KILAT'
+            : 'SETRIKA';
+      } else if (hasTreatment) {
+        additionalService = 'TREATMENT';
+      }
     }
 
     const satuanNote =
@@ -217,6 +379,10 @@ export function AntreanPickUpPage(): JSX.Element {
 
     let savedId = selectedItem.orderCode;
     let savedCode = selectedItem.orderCode;
+    let savedTrackingCode: string | null = null;
+    let authoritativeTotal = pricing.totalPrice;
+    let authoritativePricePerKg = pricing.pricePerKg;
+    let authoritativeAdditionalFee = pricing.additionalFee;
 
     try {
       const res = await createOrder({
@@ -233,9 +399,22 @@ export function AntreanPickUpPage(): JSX.Element {
       });
       savedId = res.data.id;
       savedCode = res.data.order_code;
+      savedTrackingCode = res.data.tracking_code ?? null;
+      if (res.data.total_price > 0) authoritativeTotal = res.data.total_price;
+      if (res.data.price_per_kg > 0) authoritativePricePerKg = res.data.price_per_kg;
+      if (typeof res.data.additional_fee === 'number') {
+        authoritativeAdditionalFee = res.data.additional_fee;
+      }
     } catch {
       // Tetap lanjut menyimpan lokal agar kasir bisa bekerja saat offline
     }
+
+    const actualRawKiloan =
+      clothingType !== 'SATUAN' && validWeightKg > 0
+        ? Math.round((Math.round(validWeightKg * 100) * authoritativePricePerKg) / 100)
+        : 0;
+    const actualSubtotalRaw =
+      actualRawKiloan + authoritativeAdditionalFee + pricing.combinedSatuanPrice;
 
     const satuanSummary = selectedSatuanEntries
       .map((s) => `${s.item.name} ×${s.quantity}`)
@@ -257,6 +436,7 @@ export function AntreanPickUpPage(): JSX.Element {
     addOrder({
       id: savedId,
       orderCode: savedCode,
+      trackingCode: savedTrackingCode,
       customerName: selectedItem.customerName,
       customerPhone: normalizePhone(selectedItem.customerPhone),
       pickupAddress: selectedItem.pickupLocation,
@@ -266,13 +446,13 @@ export function AntreanPickUpPage(): JSX.Element {
       washModeLabel: washMode === 'IRON_ONLY' ? 'Setrika Saja' : 'Cuci + Setrika Lengkap',
       packageLabel: pkgLabel,
       weightKg: validWeightKg,
-      pricePerKg: pricing.pricePerKg,
-      rawKiloanPrice: pricing.rawKiloanPrice,
-      additionalFee: pricing.additionalFee,
+      pricePerKg: authoritativePricePerKg,
+      rawKiloanPrice: actualRawKiloan,
+      additionalFee: authoritativeAdditionalFee,
       selectedSatuan: selectedSatuanEntries,
-      subtotalRaw: pricing.subtotalRaw,
-      roundingDelta: pricing.roundingDelta,
-      totalPrice: pricing.totalPrice,
+      subtotalRaw: actualSubtotalRaw,
+      roundingDelta: authoritativeTotal - actualSubtotalRaw,
+      totalPrice: authoritativeTotal,
       paymentStatus: 'UNPAID',
       paymentMethod: null,
       cashReceived: 0,
@@ -288,10 +468,13 @@ export function AntreanPickUpPage(): JSX.Element {
       notes: selectedItem.note,
     });
 
+    saveOrderCashier(savedId, user.name);
+
     const receiptUrl = `${window.location.origin}/nota/${encodeURIComponent(savedId)}`;
     const waText =
       `*JB LAUNDRY — Java Brothers*\n` +
       `Nota Pick-Up: *#${savedCode}*\n` +
+      (savedTrackingCode ? `Kode Lacak: *${savedTrackingCode}*\n` : '') +
       `Pelanggan: ${selectedItem.customerName}\n` +
       `--------------------------------\n` +
       (validWeightKg > 0
@@ -323,6 +506,7 @@ export function AntreanPickUpPage(): JSX.Element {
     setReadyNotice({
       orderId: savedId,
       orderCode: savedCode,
+      trackingCode: savedTrackingCode,
       customerName: selectedItem.customerName,
       customerPhone: selectedItem.customerPhone,
       totalPrice: pricing.totalPrice,
@@ -337,534 +521,379 @@ export function AntreanPickUpPage(): JSX.Element {
     );
   };
 
+  const chatHref = (item: PickupQueueItem): string =>
+    toWhatsAppLink(
+      item.customerPhone,
+      `Halo Kak ${item.customerName}, kami dari JB Laundry mengonfirmasi permintaan pick-up #${item.orderCode}.`
+    );
+
+  const qrButton = (
+    <Button variant="secondary" onClick={() => setQrOpen(true)}>
+      <QrCode aria-hidden="true" />
+      Link &amp; QR form
+    </Button>
+  );
+
+  const weighingBody = selectedItem && (
+    <div className="flex flex-col gap-6">
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-inset bg-canvas px-4 py-3.5 text-ui">
+        <div className="min-w-0">
+          <dt className="text-caption text-ink-3">WhatsApp</dt>
+          <dd className="mt-0.5 truncate font-semibold tabular-nums text-ink">{selectedItem.customerPhone}</dd>
+        </div>
+        <div className="min-w-0">
+          <dt className="text-caption text-ink-3">Wadah</dt>
+          <dd className="mt-0.5 truncate font-semibold text-ink">{selectedItem.bagLabel}</dd>
+        </div>
+        <div className="col-span-2 min-w-0">
+          <dt className="text-caption text-ink-3">Checklist pelanggan · {selectedItem.totalPieces} potong</dt>
+          <dd className="mt-0.5 text-ink">{formatChecklistSummary(selectedItem.checklist) || 'Tidak diisi pelanggan'}</dd>
+        </div>
+      </dl>
+
+      <div className="flex flex-col gap-1.5">
+        <FieldLabel htmlFor="pickup-weight-input">Berat hasil timbang</FieldLabel>
+        <Input
+          id="pickup-weight-input"
+          data-autofocus
+          inputMode="decimal"
+          value={weightInput}
+          onChange={(event) => handleWeightInputChange(event.target.value)}
+          onBlur={handleWeightBlur}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              handleWeightBlur();
+            }
+          }}
+          placeholder="0,0"
+          leadingIcon={<Scale />}
+          trailingAddon="kg"
+          helperText={
+            !weightError && getRoundedWeightPreview(weightInput)
+              ? `Dibulatkan otomatis menjadi ${getRoundedWeightPreview(weightInput)} kg.`
+              : `Maksimal ${MAX_LAUNDRY_WEIGHT_KG} kg, hingga 2 angka di belakang koma (opsional bila hanya satuan).`
+          }
+          error={weightError}
+          className="font-semibold tabular-nums"
+        />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <FieldLabel>Paket waktu</FieldLabel>
+        <Segmented
+          value={speedPackage}
+          onChange={setSpeedPackage}
+          options={availablePackageOptions}
+          ariaLabel="Paket waktu"
+          layoutId="antrean-package-indicator"
+          className="w-full"
+        />
+      </div>
+
+      <div className="flex flex-col gap-1.5">
+        <FieldLabel>Layanan</FieldLabel>
+        <Segmented
+          value={additionalOption}
+          onChange={setAdditionalOption}
+          options={availableAddonOptions}
+          ariaLabel="Layanan tambahan"
+          layoutId="antrean-addon-indicator"
+          size="sm"
+          className="w-full"
+        />
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <FieldLabel htmlFor="pickup-satuan-picker">Item satuan</FieldLabel>
+        {satuanDraft.length > 0 && (
+          <ul className="divide-y divide-ink/[0.06] rounded-inset border border-ink/[0.08]">
+            {satuanDraft.map((s) => (
+              <li key={s.itemId} className="flex items-center gap-3 px-3.5 py-2.5 text-ui">
+                <span className="min-w-0 flex-1 truncate text-ink">
+                  {s.name} × {s.quantity}
+                </span>
+                <span className="font-semibold tabular-nums text-ink">{formatRupiah(s.price * s.quantity)}</span>
+                <button
+                  type="button"
+                  onClick={() => handleRemoveSatuanItem(s.itemId)}
+                  aria-label={`Hapus ${s.name}`}
+                  className="flex size-9 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 ease-out hover:bg-danger-soft hover:text-danger [&_svg]:size-4"
+                >
+                  <Trash2 />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="flex items-center gap-2">
+          <select
+            id="pickup-satuan-picker"
+            value={pickerItemId}
+            onChange={(event) => setPickerItemId(event.target.value)}
+            className="h-11 min-w-0 flex-1 rounded-inset border border-field bg-white px-3 text-base text-ink focus-visible:border-brand-600 sm:text-ui"
+          >
+            {SATUAN_CATALOG.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name} ({formatRupiah(item.price)})
+              </option>
+            ))}
+          </select>
+          <Button variant="secondary" onClick={handleAddSatuanItem} className="shrink-0">
+            <Plus aria-hidden="true" />
+            Tambah
+          </Button>
+        </div>
+      </div>
+
+      <dl className="flex flex-col gap-2 border-t border-ink/[0.08] pt-4 text-ui tabular-nums text-ink-2">
+        {validWeightKg > 0 && (
+          <div className="flex justify-between gap-4">
+            <dt>
+              Kiloan {formatWeightId(validWeightKg)} kg × {formatRupiah(pricing.pricePerKg)}
+            </dt>
+            <dd className="text-ink">{formatRupiah(pricing.rawKiloanPrice)}</dd>
+          </div>
+        )}
+        {pricing.additionalFee > 0 && (
+          <div className="flex justify-between gap-4">
+            <dt>Treatment noda / khusus</dt>
+            <dd className="text-ink">{formatRupiah(pricing.additionalFee)}</dd>
+          </div>
+        )}
+        {pricing.combinedSatuanPrice > 0 && (
+          <div className="flex justify-between gap-4">
+            <dt>Satuan</dt>
+            <dd className="text-ink">{formatRupiah(pricing.combinedSatuanPrice)}</dd>
+          </div>
+        )}
+        {pricing.roundingDelta !== 0 && (
+          <div className="flex justify-between gap-4">
+            <dt>Pembulatan</dt>
+            <dd className="text-ink">{formatRupiah(pricing.roundingDelta)}</dd>
+          </div>
+        )}
+        <div className="mt-1 flex items-baseline justify-between gap-4 text-ink">
+          <dt className="text-section font-bold">Total</dt>
+          <dd className="text-[28px] font-extrabold leading-none tracking-[-0.015em]">{formatRupiah(pricing.totalPrice)}</dd>
+        </div>
+      </dl>
+    </div>
+  );
+
+  const readyBody = readyNotice && (
+    <div className="flex flex-col items-start gap-4 pt-2">
+      <CheckCircle2 aria-hidden="true" className="size-8 text-success" />
+      <div>
+        <p className="text-caption font-semibold text-ink-3">Total final</p>
+        <p className="mt-0.5 text-[34px] font-extrabold tabular-nums leading-none tracking-[-0.015em] text-ink">
+          {formatRupiah(readyNotice.totalPrice)}
+        </p>
+      </div>
+      <p className="text-body text-ink-2">
+        Pesanan <span className="font-semibold text-ink">{readyNotice.customerName}</span> tercatat dengan status
+        Diterima. Estimasi selesai {readyNotice.estimateDateLabel}, {readyNotice.estimateTimeLabel}.
+      </p>
+      <Link
+        to={`/nota/${encodeURIComponent(readyNotice.orderId)}`}
+        className="inline-flex items-center gap-1.5 text-ui font-semibold text-brand-700 underline-offset-4 hover:underline [&_svg]:size-4"
+      >
+        Lihat nota digital
+        <ExternalLink aria-hidden="true" />
+      </Link>
+    </div>
+  );
+
   return (
     <AppShell
-      pageTitle="Antrean Pick-Up & Order Masuk"
-      pageSubtitle={`${dateInfo.headerDate} · pesanan dari form pick-up & chat WhatsApp`}
-      headerRight={
-        <Button variant="primary" size="md" onClick={() => setQrOpen(true)}>
-          <QrCode className="w-4 h-4" />
-          <span>Bagikan Link / QR Form Pick-Up</span>
-        </Button>
-      }
+      pageTitle="Antrean Pick-Up"
+      pageSubtitle={dateInfo.headerDate}
+      headerRight={qrButton}
       mobileHeaderRight={
         <button
           type="button"
           onClick={() => setQrOpen(true)}
-          aria-label="Bagikan Link atau QR Form Pick-Up"
-          className="w-9 h-9 rounded-lg bg-brand-600 text-white flex items-center justify-center shrink-0"
+          aria-label="Link dan QR form pick-up"
+          className="flex size-10 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 ease-out hover:bg-white [&_svg]:size-5"
         >
-          <QrCode className="w-4 h-4" />
+          <QrCode />
         </button>
       }
     >
-      <PickupOpsTabs pickupCount={pickupQueue.length} aiInboxCount={aiInbox.length} />
-
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_440px] gap-5 lg:gap-6 items-start">
-        {/* Kolom Kiri: Daftar Antrean Pick-Up */}
-        <section aria-label="Daftar antrean pick-up" className="flex flex-col gap-3 min-w-0">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[13px] text-slate-600">
-              {pickupQueue.length} pesanan menunggu dijemput / ditimbang · urut paling lama
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-section font-bold text-ink">
+          {pickupQueue.length > 0 ? `${pickupQueue.length} menunggu diproses` : 'Antrean kosong'}
+        </h2>
+        {pickupQueue.length > 0 && (
+          <div className="flex items-center gap-2">
+            <p className="text-ui text-ink-3">
+              {sortOrder === 'oldest'
+                ? 'Urut dari yang paling lama masuk'
+                : 'Urut dari yang paling baru masuk'}
             </p>
             <button
               type="button"
-              onClick={() =>
-                pushToast('info', 'Antrean diperbarui', `${pickupQueue.length} permintaan aktif.`)
+              onClick={() => setSortOrder((prev) => (prev === 'oldest' ? 'newest' : 'oldest'))}
+              aria-label={
+                sortOrder === 'oldest'
+                  ? 'Ubah urutan ke paling baru masuk'
+                  : 'Ubah urutan ke paling lama masuk'
               }
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-brand-600 hover:underline shrink-0"
+              title={
+                sortOrder === 'oldest'
+                  ? 'Urutkan dari yang paling baru masuk'
+                  : 'Urutkan dari yang paling lama masuk'
+              }
+              className="flex size-9 shrink-0 items-center justify-center rounded-full border border-field bg-white text-ink-2 transition-colors duration-150 ease-out hover:border-ink-3 hover:text-ink [&_svg]:size-4"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              <span>Muat ulang</span>
+              {sortOrder === 'oldest' ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
             </button>
           </div>
-
-          {pickupQueue.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-8 text-center flex flex-col items-center gap-3">
-              <div className="w-11 h-11 rounded-full bg-brand-50 text-brand-600 flex items-center justify-center">
-                <CheckCircle2 className="w-5 h-5" />
-              </div>
-              <div>
-                <p className="text-base font-semibold text-slate-900">
-                  Semua antrean pick-up sudah ditimbang
-                </p>
-                <p className="text-sm text-slate-500 mt-1">
-                  Bagikan link atau QR Form Pick-Up kepada pelanggan agar permintaan baru masuk otomatis.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center justify-center gap-2 mt-1">
-                <Button variant="primary" size="sm" onClick={() => setQrOpen(true)}>
-                  <QrCode className="w-4 h-4" />
-                  <span>Bagikan Link / QR Form</span>
-                </Button>
-                <Link
-                  to="/pickup"
-                  className="h-9 px-3.5 rounded-lg border border-slate-300 bg-white text-slate-700 text-xs font-semibold inline-flex items-center hover:bg-slate-50"
-                >
-                  Buka Form Pick-Up
-                </Link>
-              </div>
-            </div>
-          ) : (
-            pickupQueue.map((item) => {
-              const isSelected = selectedItem?.id === item.id;
-              return (
-                <article
-                  key={item.id}
-                  onClick={() => handleSelectCard(item)}
-                  className={cn(
-                    'bg-white rounded-xl p-4 flex flex-col gap-2.5 cursor-pointer transition-all',
-                    isSelected
-                      ? 'border-2 border-brand-600 shadow-xs'
-                      : 'border border-slate-200 hover:border-slate-300'
-                  )}
-                >
-                  {/* Header kartu */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-xs text-slate-500 tabular-nums">
-                        {item.orderCode} · masuk {item.receivedTime}
-                      </p>
-                      <h3 className="text-base font-semibold text-slate-900 leading-[22.4px] truncate">
-                        {item.customerName}
-                      </h3>
-                    </div>
-                    <Badge
-                      variant={item.status === 'MENUNGGU_TIMBANG' ? 'warning' : 'info'}
-                      className="shrink-0"
-                    >
-                      {item.status === 'MENUNGGU_TIMBANG' ? 'Menunggu Timbang' : 'Menunggu Jemput'}
-                    </Badge>
-                  </div>
-
-                  {/* Lokasi, wadah, jumlah potong */}
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-slate-600">
-                    <span className="inline-flex items-center gap-1.5">
-                      <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>{item.pickupLocation}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <ShoppingBag className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>{item.bagLabel}</span>
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 tabular-nums">
-                      <Shirt className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>{item.totalPieces} ptg</span>
-                    </span>
-                  </div>
-
-                  {/* Catatan pelanggan */}
-                  {item.note && (
-                    <p className="text-sm italic text-slate-600 leading-[21px]">
-                      “{item.note}”
-                    </p>
-                  )}
-
-                  {/* Tag AI + Aksi */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                      {item.aiTags.map((tag, idx) => (
-                        <span
-                          key={`${item.id}-tag-${idx}`}
-                          className={cn(
-                            'inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full text-xs font-semibold',
-                            tag.variant === 'info' && 'bg-sky-100 text-sky-700',
-                            tag.variant === 'warning' && 'bg-amber-100 text-amber-800',
-                            tag.variant === 'danger' && 'bg-rose-100 text-rose-700'
-                          )}
-                        >
-                          {tag.kind === 'satuan' ? (
-                            <Bed className="w-3 h-3" />
-                          ) : tag.kind === 'urgent' ? (
-                            <Clock className="w-3 h-3" />
-                          ) : (
-                            <AlertTriangle className="w-3 h-3" />
-                          )}
-                          <span>{tag.label}</span>
-                        </span>
-                      ))}
-                      {item.aiTags.length > 0 && (
-                        <span className="text-xs text-slate-500 pl-0.5">
-                          dibaca AI dari catatan
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleSelectCard(item);
-                      }}
-                      className={cn(
-                        'h-9 px-3 rounded-lg border text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ml-auto shrink-0',
-                        isSelected
-                          ? 'bg-white border-brand-600 text-brand-600 hover:bg-brand-50'
-                          : 'bg-white border-slate-300 text-slate-900 hover:bg-slate-50'
-                      )}
-                    >
-                      <Scale className="w-4 h-4" />
-                      <span>Timbang &amp; Proses</span>
-                    </button>
-                  </div>
-                </article>
-              );
-            })
-          )}
-        </section>
-
-        {/* Kolom Kanan: Panel Konfirmasi & Timbang */}
-        <aside
-          id="panel-konfirmasi-timbang"
-          aria-label="Panel konfirmasi dan timbang"
-          className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col gap-3.5 lg:sticky lg:top-[96px]"
-        >
-          {!selectedItem ? (
-            <div className="py-10 text-center text-sm text-slate-500">
-              Pilih pesanan di antrean pick-up untuk menimbang dan menerbitkan nota.
-            </div>
-          ) : (
-            <>
-              <div>
-                <p className="text-xs text-slate-500 tabular-nums">{selectedItem.orderCode}</p>
-                <h2 className="text-base font-semibold text-slate-900 leading-[22.4px]">
-                  Konfirmasi &amp; Timbang ({selectedItem.customerName})
-                </h2>
-              </div>
-
-              {/* Info pelanggan */}
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[13px] text-slate-600">
-                <span className="inline-flex items-center gap-1.5 tabular-nums">
-                  <Phone className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{selectedItem.customerPhone}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{selectedItem.pickupLocation}</span>
-                </span>
-                <span className="inline-flex items-center gap-1.5">
-                  <ShoppingBag className="w-3.5 h-3.5 text-slate-400" />
-                  <span>{selectedItem.bagLabel}</span>
-                </span>
-              </div>
-
-              {/* Checklist pelanggan */}
-              <div className="bg-slate-50 rounded-lg px-3 py-2.5 flex flex-col gap-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-500">
-                    Checklist pelanggan
-                  </span>
-                  <Badge variant="neutral" className="tabular-nums">
-                    {selectedItem.totalPieces} ptg
-                  </Badge>
-                </div>
-                <p className="text-sm text-slate-900 leading-[22px]">
-                  {formatChecklistSummary(selectedItem.checklist) || 'Belum ada checklist item'}
-                </p>
-              </div>
-
-              {/* Berat & Jenis layanan */}
-              <div className="grid grid-cols-[140px_minmax(0,1fr)] gap-3 items-start">
-                <div>
-                  <label
-                    htmlFor="pickup-weight-input"
-                    className="text-[13px] font-semibold text-slate-600 block mb-1.5"
-                  >
-                    Berat (kg)
-                  </label>
-                  <div className="h-11 px-3 rounded-lg border border-brand-600 bg-white shadow-[0_0_0_3px_#dbeafe] flex items-center gap-2">
-                    <Scale className="w-4 h-4 text-brand-600 shrink-0" />
-                    <input
-                      id="pickup-weight-input"
-                      type="text"
-                      inputMode="decimal"
-                      value={weightInput}
-                      onChange={(e) => setWeightInput(e.target.value)}
-                      placeholder="0,0"
-                      className="w-full min-w-0 text-[15px] font-semibold text-slate-900 focus:outline-none tabular-nums"
-                    />
-                    <span className="text-sm font-medium text-slate-500 shrink-0">kg</span>
-                  </div>
-                </div>
-
-                <div>
-                  <span className="text-[13px] font-semibold text-slate-600 block mb-1.5">
-                    Jenis layanan
-                  </span>
-                  <div className="bg-slate-100 p-1 rounded-lg grid grid-cols-3 gap-1 h-11">
-                    {(
-                      [
-                        { code: 'REGULER', label: 'Reguler' },
-                        { code: 'EXPRESS', label: 'Express' },
-                        { code: 'KILAT', label: 'Kilat' },
-                      ] as const
-                    ).map((pkg) => {
-                      const active = speedPackage === pkg.code;
-                      return (
-                        <button
-                          key={pkg.code}
-                          type="button"
-                          onClick={() => setSpeedPackage(pkg.code)}
-                          className={cn(
-                            'rounded-[6px] text-[13px] transition-all',
-                            active
-                              ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                              : 'text-slate-600 font-medium hover:text-slate-900'
-                          )}
-                        >
-                          {pkg.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Layanan tambahan */}
-              <div>
-                <span className="text-[13px] font-semibold text-slate-600 block mb-1.5">
-                  Layanan tambahan
-                </span>
-                <div className="bg-slate-100 p-1 rounded-lg grid grid-cols-3 gap-1 h-11">
-                  {(
-                    [
-                      { code: 'TIDAK_ADA', label: 'Tidak ada' },
-                      { code: 'SETRIKA', label: 'Setrika' },
-                      { code: 'TREATMENT', label: 'Treatment' },
-                    ] as const
-                  ).map((opt) => {
-                    const active = additionalOption === opt.code;
-                    return (
-                      <button
-                        key={opt.code}
-                        type="button"
-                        onClick={() => setAdditionalOption(opt.code)}
-                        className={cn(
-                          'rounded-[6px] text-[13px] transition-all',
-                          active
-                            ? 'bg-white text-slate-900 font-semibold shadow-xs'
-                            : 'text-slate-600 font-medium hover:text-slate-900'
-                        )}
-                      >
-                        {opt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Satuan terdeteksi / tambahan */}
-              <div className="flex flex-col gap-2">
-                {satuanDraft.map((s) => (
-                  <div
-                    key={s.itemId}
-                    className="border border-slate-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Bed className="w-4 h-4 text-brand-600 shrink-0" />
-                      <span className="text-sm text-slate-900 truncate">
-                        {s.name} × {s.quantity}
-                      </span>
-                      <span className="text-xs text-slate-500 hidden sm:inline">
-                        (satuan, dari catatan)
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-sm font-semibold text-slate-900 tabular-nums">
-                        {formatRupiah(s.price * s.quantity)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveSatuanItem(s.itemId)}
-                        aria-label={`Hapus ${s.name}`}
-                        className="text-slate-400 hover:text-rose-600"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-
-                <div className="flex items-center gap-2">
-                  <select
-                    aria-label="Tambah item satuan"
-                    value={pickerItemId}
-                    onChange={(e) => setPickerItemId(e.target.value)}
-                    className="h-9 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:outline-none focus:border-brand-600"
-                  >
-                    {SATUAN_CATALOG.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.name} ({formatRupiah(item.price)})
-                      </option>
-                    ))}
-                  </select>
-                  <Button variant="secondary" size="sm" onClick={handleAddSatuanItem}>
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Tambah satuan</span>
-                  </Button>
-                </div>
-              </div>
-
-              {/* Kalkulasi otomatis */}
-              <div className="flex flex-col gap-1.5 pt-1 text-sm">
-                {validWeightKg > 0 && (
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span className="tabular-nums">
-                      Kiloan {formatWeightId(validWeightKg)} kg ×{' '}
-                      {formatRupiah(pricing.pricePerKg)}
-                    </span>
-                    <span className="text-slate-900 tabular-nums">
-                      {formatRupiah(pricing.rawKiloanPrice)}
-                    </span>
-                  </div>
-                )}
-
-                {pricing.roundingDelta !== 0 && (
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span>
-                      {pricing.roundingDelta < 0 ? 'Pembulatan ke bawah' : 'Pembulatan tunai'}
-                    </span>
-                    <span className="text-slate-900 tabular-nums">
-                      {formatRupiah(pricing.roundingDelta)}
-                    </span>
-                  </div>
-                )}
-
-                {pricing.additionalFee > 0 && (
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span>Treatment noda / khusus</span>
-                    <span className="text-slate-900 tabular-nums">
-                      {formatRupiah(pricing.additionalFee)}
-                    </span>
-                  </div>
-                )}
-
-                {pricing.combinedSatuanPrice > 0 && (
-                  <div className="flex items-center justify-between text-slate-600">
-                    <span>Satuan</span>
-                    <span className="text-slate-900 tabular-nums">
-                      {formatRupiah(pricing.combinedSatuanPrice)}
-                    </span>
-                  </div>
-                )}
-
-                <div className="border-t border-dashed border-slate-300 pt-2 mt-1 flex items-end justify-between gap-2">
-                  <span className="text-sm font-bold text-slate-900">Total otomatis</span>
-                  <span className="text-[26px] font-bold text-slate-900 leading-tight tabular-nums">
-                    {formatRupiah(pricing.totalPrice)}
-                  </span>
-                </div>
-              </div>
-
-              <Button
-                variant="primary"
-                size="lg"
-                disabled={isSaving}
-                onClick={handleSaveAndSendNota}
-                className="w-full h-[52px] text-base"
-              >
-                <Send className="w-4 h-4" />
-                <span>{isSaving ? 'Menyimpan...' : 'Simpan & Kirim Nota ke WA'}</span>
-              </Button>
-
-              <a
-                href={toWhatsAppLink(
-                  selectedItem.customerPhone,
-                  `Halo Kak ${selectedItem.customerName}, kami dari JB Laundry mengonfirmasi pesanan pick-up #${selectedItem.orderCode}.`
-                )}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="h-9 rounded-lg border border-green-600 text-green-700 text-xs font-semibold flex items-center justify-center gap-1.5 hover:bg-green-50 transition-colors"
-              >
-                <MessageCircle className="w-3.5 h-3.5" />
-                <span>Chat pelanggan dulu via WhatsApp</span>
-              </a>
-            </>
-          )}
-        </aside>
+        )}
       </div>
 
-      {/* Modal Link & QR Form Pick-Up (Figma 250:955) */}
+      {sortedPickupQueue.length === 0 ? (
+        <div className="rounded-surface border border-transparent bg-white px-6 py-12 text-center shadow-ring">
+          <CheckCircle2 aria-hidden="true" className="mx-auto size-7 text-success" />
+          <p className="mt-4 text-section font-bold text-ink">Semua permintaan pick-up sudah ditimbang</p>
+          <p className="mx-auto mt-1 max-w-[46ch] text-ui text-ink-3">
+            Permintaan baru masuk otomatis saat pelanggan mengisi form pick-up. Bagikan tautan atau QR-nya ke pelanggan.
+          </p>
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <Button onClick={() => setQrOpen(true)}>
+              <QrCode aria-hidden="true" />
+              Bagikan form pick-up
+            </Button>
+            <Link
+              to="/pickup"
+              className="inline-flex h-11 items-center rounded-full px-4 text-[15px] font-semibold text-brand-700 transition-colors duration-150 ease-out hover:bg-brand-100/70"
+            >
+              Buka form
+            </Link>
+          </div>
+        </div>
+      ) : (
+        <ul className="divide-y divide-ink/[0.07] rounded-surface border border-transparent bg-white shadow-ring">
+          {sortedPickupQueue.map((item) => {
+            const waiting = item.status === 'MENUNGGU_TIMBANG';
+            const checklistText = formatChecklistSummary(item.checklist);
+            return (
+              <li key={item.id} className="flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-start sm:px-6">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <StatusDot tone={waiting ? 'progress' : 'neutral'}>
+                      {waiting ? 'Menunggu timbang' : 'Menunggu jemput'}
+                    </StatusDot>
+                    <span className="text-caption tabular-nums text-ink-3">
+                      {item.orderCode} · masuk {item.receivedTime}
+                    </span>
+                  </div>
+                  <p className="mt-2 text-section font-bold text-ink">{item.customerName}</p>
+                  <p className="mt-0.5 text-ui text-ink-2">
+                    {item.pickupLocation} · {item.bagLabel} · {item.totalPieces} potong
+                  </p>
+                  {checklistText && <p className="mt-0.5 text-ui text-ink-3">{checklistText}</p>}
+                  {item.note && <p className="mt-2 max-w-[62ch] text-ui text-ink-2">“{item.note}”</p>}
+                  {item.aiTags.length > 0 && (
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {item.aiTags.map((tag, idx) => (
+                        <NoteTag key={`${item.id}-tag-${idx}`} tag={tag} />
+                      ))}
+                      <span className="text-caption text-ink-3">terbaca dari catatan</span>
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap shrink-0 items-center gap-2 self-stretch sm:self-start">
+                  <Button
+                    variant="secondary"
+                    onClick={() => handleTogglePickupStatus(item)}
+                    className={cn(
+                      'flex-1 sm:flex-none',
+                      !waiting && 'text-brand-700'
+                    )}
+                  >
+                    {waiting ? <RotateCcw aria-hidden="true" /> : <CheckCircle2 aria-hidden="true" />}
+                    {waiting ? 'Batalkan Jemput' : 'Sudah Dijemput'}
+                  </Button>
+                  <a
+                    href={chatHref(item)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`Chat ${item.customerName} di WhatsApp`}
+                    title="Chat di WhatsApp"
+                    className="flex size-11 shrink-0 items-center justify-center rounded-full text-success transition-colors duration-150 ease-out hover:bg-success-soft [&_svg]:size-5"
+                  >
+                    <MessageCircle />
+                  </a>
+                  <Button
+                    variant={selectedItem?.id === item.id && drawerOpen ? 'primary' : 'secondary'}
+                    onClick={() => handleSelectCard(item)}
+                    className="flex-1 sm:flex-none"
+                  >
+                    <Scale aria-hidden="true" />
+                    Timbang
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <Drawer
+        open={drawerOpen && (Boolean(readyNotice) || Boolean(selectedItem))}
+        onClose={closeDrawer}
+        title={readyNotice ? 'Nota siap dikirim' : `Timbang · ${selectedItem?.customerName ?? ''}`}
+        description={
+          readyNotice
+            ? `#${readyNotice.orderCode}${readyNotice.trackingCode ? ` · Kode Lacak ${readyNotice.trackingCode}` : ''}`
+            : selectedItem
+              ? `${selectedItem.orderCode} · ${selectedItem.pickupLocation}`
+              : undefined
+        }
+        footer={
+          readyNotice ? (
+            <>
+              <Button variant="ghost" onClick={closeDrawer}>
+                Kembali ke antrean
+              </Button>
+              <a
+                href={toWhatsAppLink(readyNotice.customerPhone, readyNotice.waText)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-11 items-center gap-2 rounded-full bg-success px-5 text-[15px] font-semibold text-white transition-[transform,background-color] duration-150 ease-out hover:bg-[#055C38] active:scale-[0.98] [&_svg]:size-[18px]"
+              >
+                <Send aria-hidden="true" />
+                Kirim nota via WhatsApp
+              </a>
+            </>
+          ) : selectedItem ? (
+            <>
+              <a
+                href={chatHref(selectedItem)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-11 items-center gap-2 rounded-full px-4 text-[15px] font-semibold text-success transition-colors duration-150 ease-out hover:bg-success-soft [&_svg]:size-[18px]"
+              >
+                <MessageCircle aria-hidden="true" />
+                Chat dulu
+              </a>
+              <Button disabled={isSaving} onClick={handleSaveAndSendNota}>
+                <Send aria-hidden="true" />
+                {isSaving ? 'Menyimpan…' : 'Simpan & terbitkan nota'}
+              </Button>
+            </>
+          ) : undefined
+        }
+      >
+        {readyNotice ? readyBody : weighingBody}
+      </Drawer>
+
       <PickupQrModal
         open={qrOpen}
         onClose={() => setQrOpen(false)}
-        onCopySuccess={() =>
-          pushToast('success', 'Link form pick-up disalin', 'Siap dibagikan ke pelanggan.')
-        }
+        onCopySuccess={() => pushToast('success', 'Link form pick-up disalin', 'Siap dibagikan ke pelanggan.')}
       />
-
-      {/* Modal Nota Siap Dikirim via WhatsApp (Figma 249:955) */}
-      {readyNotice && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="modal-ready-wa-title"
-          className="fixed inset-0 z-50 flex items-center justify-end bg-slate-900/45"
-        >
-          <div className="bg-white w-full max-w-[440px] h-full p-6 flex flex-col justify-between shadow-2xl overflow-y-auto">
-            <div>
-              <div className="flex items-start justify-between gap-3 pb-4 border-b border-slate-200">
-                <div>
-                  <p className="text-xs text-slate-500 tabular-nums">{readyNotice.orderCode}</p>
-                  <h3 id="modal-ready-wa-title" className="text-lg font-bold text-slate-900">
-                    Nota siap dikirim
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setReadyNotice(null)}
-                  aria-label="Tutup panel nota"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="py-8 flex flex-col items-center text-center gap-2">
-                <div className="w-12 h-12 rounded-full bg-green-100 text-green-700 flex items-center justify-center">
-                  <CheckCircle2 className="w-6 h-6" />
-                </div>
-                <p className="text-sm text-slate-500 mt-2">Total final</p>
-                <p className="text-[32px] font-bold text-slate-900 tabular-nums">
-                  {formatRupiah(readyNotice.totalPrice)}
-                </p>
-                <p className="text-xs text-slate-600 max-w-xs leading-[18px]">
-                  Status pesanan sekarang <span className="font-semibold">Diterima</span>. Kirim nota agar pelanggan tahu harga dan estimasi selesai ({readyNotice.estimateDateLabel}, {readyNotice.estimateTimeLabel}).
-                </p>
-              </div>
-
-              <div className="flex flex-col gap-2.5">
-                <a
-                  href={toWhatsAppLink(readyNotice.customerPhone, readyNotice.waText)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full h-11 rounded-lg bg-brand-600 text-white font-semibold text-sm flex items-center justify-center gap-2 hover:bg-brand-800 transition-colors"
-                >
-                  <Send className="w-4 h-4" />
-                  <span>Kirim Nota via WhatsApp</span>
-                </a>
-
-                <Link
-                  to={`/nota/${encodeURIComponent(readyNotice.orderId)}`}
-                  className="w-full h-11 rounded-lg border border-slate-300 bg-white text-slate-900 font-semibold text-sm flex items-center justify-center gap-2 hover:bg-slate-50"
-                >
-                  <Sparkles className="w-4 h-4 text-brand-600" />
-                  <span>Lihat Nota Digital</span>
-                </Link>
-
-                <Button
-                  variant="secondary"
-                  size="md"
-                  onClick={() => setReadyNotice(null)}
-                  className="w-full"
-                >
-                  Kembali ke antrean
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </AppShell>
   );
 }

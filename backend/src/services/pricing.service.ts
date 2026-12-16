@@ -55,11 +55,31 @@ export const IRONING_SERVICES: ReadonlySet<AdditionalService> = new Set<Addition
 type SlaSource = { default_duration_hours?: number | null } | undefined;
 
 /**
- * SLA standar (jam) sebuah pesanan. KHUSUS (setrika saja) mengikuti varian setrika
- * yang dipilih; jenis laundry lain mengikuti SLA jenis laundry-nya.
+ * Mode "Cuci Saja / Cuci Kering" (REGULER + LAINNYA) mengambil tarif & SLA dari layanan tambahan
+ * PER_KG (`LAINNYA`), sesuai pemetaan Frontend (`WASH_ONLY`) dan AI Service tanpa mengubah enum DS.
  */
-export const resolveSlaHours = (laundryType: LaundryType, laundry: SlaSource, additional: SlaSource): number | null => {
-  const hours = laundryType === 'KHUSUS' ? additional?.default_duration_hours : laundry?.default_duration_hours;
+export const isWashOnlyReguler = (laundryType: LaundryType, additionalService: AdditionalService): boolean =>
+  laundryType === 'REGULER' && additionalService === 'LAINNYA';
+
+/**
+ * SLA standar (jam) sebuah pesanan. KHUSUS (setrika saja) mengikuti varian setrika yang dipilih,
+ * REGULER + LAINNYA (Cuci Saja / Cuci Kering) mengikuti SLA LAINNYA jika tersedia,
+ * dan jenis laundry lain mengikuti SLA jenis laundry-nya.
+ */
+export const resolveSlaHours = (
+  laundryType: LaundryType,
+  laundry: SlaSource,
+  additional: SlaSource,
+  additionalService?: AdditionalService
+): number | null => {
+  let hours: number | null | undefined;
+  if (laundryType === 'KHUSUS') {
+    hours = additional?.default_duration_hours;
+  } else if (additionalService && isWashOnlyReguler(laundryType, additionalService) && additional?.default_duration_hours) {
+    hours = additional.default_duration_hours;
+  } else {
+    hours = laundry?.default_duration_hours;
+  }
   return hours && hours > 0 ? hours : null;
 };
 
@@ -85,6 +105,10 @@ const requireTariff = (entry: TariffEntry | undefined, field: string, code: stri
 
 export const calculateOrderPrice = (input: PriceInput, tariffs: TariffTable, rule: RoundingRule): PriceBreakdown => {
   if (input.clothing_type === 'SATUAN') {
+    // Pastikan layanan kiloan/tambahan yang dipilih tetap aktif meski order bertipe SATUAN.
+    requireTariff(tariffs.laundry[input.laundry_type], 'laundry_type', input.laundry_type);
+    requireTariff(tariffs.additional[input.additional_service], 'additional_service', input.additional_service);
+
     return {
       price_per_kg: 0,
       kiloan_subtotal: 0,
@@ -113,9 +137,19 @@ export const calculateOrderPrice = (input: PriceInput, tariffs: TariffTable, rul
     pricePerKg = additional.price;
     additionalFee = 0;
   } else {
-    pricePerKg = requireTariff(tariffs.laundry[input.laundry_type], 'laundry_type', input.laundry_type).price;
-    // Varian setrika (PER_KG) di luar KHUSUS hanya label; biaya tambahan dihitung dari layanan PER_ORDER.
-    additionalFee = additional.pricing_unit === 'PER_ORDER' ? additional.price : 0;
+    const laundryEntry = requireTariff(tariffs.laundry[input.laundry_type], 'laundry_type', input.laundry_type);
+    if (
+      isWashOnlyReguler(input.laundry_type, input.additional_service) &&
+      additional.pricing_unit === 'PER_KG' &&
+      additional.price > 0
+    ) {
+      pricePerKg = additional.price;
+      additionalFee = 0;
+    } else {
+      pricePerKg = laundryEntry.price;
+      // Varian setrika (PER_KG) di luar KHUSUS/LAINNYA hanya label; biaya tambahan dihitung dari layanan PER_ORDER.
+      additionalFee = additional.pricing_unit === 'PER_ORDER' ? additional.price : 0;
+    }
   }
 
   const kiloanSubtotal = roundKiloanPrice(input.weight_kg, pricePerKg, rule);

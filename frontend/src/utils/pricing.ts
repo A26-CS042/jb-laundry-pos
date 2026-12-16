@@ -13,21 +13,23 @@ import {
 export const DRY_CLEAN_SURCHARGE_PER_ITEM = 14000;
 
 /**
- * Tarif & aturan pembulatan resmi JB Laundry:
- * - Cuci Saja (washOnly): Reguler Rp6.000/kg, Express Rp10.000/kg, Kilat Rp12.000/kg
+ * Tarif & aturan pembulatan resmi JB Laundry (selaras 100% dengan backend & Project Hub DS/AI):
+ * - Cuci Saja / Cuci Kering (washOnly.REGULER -> REGULER + LAINNYA): Rp5.000/kg (48 jam)
+ * - Cuci Saja Express/Kilat (washOnly.EXPRESS/KILAT): Express Rp10.000/kg, Kilat Rp12.000/kg
  * - Setrika Saja (ironOnly): Reguler Rp6.000/kg, Express Rp8.000/kg, Kilat Rp10.000/kg
  * - Cuci + Setrika Lengkap (complete): Reguler Rp7.000/kg, Express Rp10.000/kg, Kilat Rp12.000/kg
  * - Treatment Noda / Khusus (PER_ORDER): +Rp10.000 / nota
- * - Pembulatan default: NEAREST ke Rp1.000 terdekat
+ * - Pembulatan default: NEAREST (half-up) ke Rp1.000 terdekat
  */
 export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
   washOnly: {
     REGULER: {
       code: 'REGULER',
       label: 'Reguler',
-      durationLabel: '3 hari',
-      durationHours: 72,
-      pricePerKg: 6000,
+      durationLabel: '2 hari',
+      durationHours: 48,
+      pricePerKg: 5000,
+      isActive: true,
     },
     EXPRESS: {
       code: 'EXPRESS',
@@ -35,6 +37,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '24 jam',
       durationHours: 24,
       pricePerKg: 10000,
+      isActive: true,
     },
     KILAT: {
       code: 'KILAT',
@@ -42,6 +45,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '12 jam',
       durationHours: 12,
       pricePerKg: 12000,
+      isActive: true,
     },
   },
   ironOnly: {
@@ -51,6 +55,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '3 hari',
       durationHours: 72,
       pricePerKg: 6000,
+      isActive: true,
     },
     EXPRESS: {
       code: 'EXPRESS',
@@ -58,6 +63,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '24 jam',
       durationHours: 24,
       pricePerKg: 8000,
+      isActive: true,
     },
     KILAT: {
       code: 'KILAT',
@@ -65,6 +71,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '12 jam',
       durationHours: 12,
       pricePerKg: 10000,
+      isActive: true,
     },
   },
   complete: {
@@ -74,6 +81,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '3 hari',
       durationHours: 72,
       pricePerKg: 7000,
+      isActive: true,
     },
     EXPRESS: {
       code: 'EXPRESS',
@@ -81,6 +89,7 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '24 jam',
       durationHours: 24,
       pricePerKg: 10000,
+      isActive: true,
     },
     KILAT: {
       code: 'KILAT',
@@ -88,9 +97,11 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
       durationLabel: '12 jam',
       durationHours: 12,
       pricePerKg: 12000,
+      isActive: true,
     },
   },
   treatmentFee: 10000,
+  treatmentActive: true,
   rounding: {
     mode: 'NEAREST',
     unit: 1000,
@@ -139,6 +150,41 @@ export function getTariffMapForMode(
   return catalog.complete;
 }
 
+const SPEED_PACKAGE_LIST: readonly SpeedPackage[] = ['REGULER', 'EXPRESS', 'KILAT'];
+
+/**
+ * Mengembalikan daftar paket waktu yang masih aktif untuk mode cuci tertentu.
+ * Untuk mode COMPLETE / WASH_ONLY dijamin menyisakan minimal REGULER sebagai pengaman.
+ */
+export function getActiveSpeedPackages(
+  catalog: TariffCatalog,
+  washMode: KiloanWashMode
+): SpeedPackage[] {
+  const modeMap = getTariffMapForMode(catalog, washMode);
+  const active = SPEED_PACKAGE_LIST.filter((pkg) => modeMap[pkg].isActive);
+  if (active.length === 0 && washMode !== 'IRON_ONLY') {
+    return ['REGULER'];
+  }
+  return active;
+}
+
+export function isWashModeAvailable(catalog: TariffCatalog, washMode: KiloanWashMode): boolean {
+  return getActiveSpeedPackages(catalog, washMode).length > 0;
+}
+
+export function resolveSafeSpeedPackage(
+  catalog: TariffCatalog,
+  washMode: KiloanWashMode,
+  current: SpeedPackage
+): SpeedPackage {
+  const modeMap = getTariffMapForMode(catalog, washMode);
+  if (modeMap[current]?.isActive) {
+    return current;
+  }
+  const active = getActiveSpeedPackages(catalog, washMode);
+  return active[0] ?? 'REGULER';
+}
+
 export function getWashModeLabel(washMode: KiloanWashMode): string {
   if (washMode === 'WASH_ONLY') return 'Cuci Saja';
   if (washMode === 'IRON_ONLY') return 'Setrika Saja';
@@ -146,7 +192,7 @@ export function getWashModeLabel(washMode: KiloanWashMode): string {
 }
 
 /**
- * Menghitung pembulatan nominal rupiah sesuai aturan (default: ribuan terdekat, <= Rp500 ke bawah).
+ * Menghitung pembulatan nominal rupiah sesuai aturan (default: ribuan terdekat, half-up: >= Rp500 ke atas).
  */
 export function roundPriceToRule(amount: number, rule: RoundingRule): number {
   if (!Number.isFinite(amount) || amount <= 0) {
@@ -161,12 +207,12 @@ export function roundPriceToRule(amount: number, rule: RoundingRule): number {
   }
 
   const remainder = roundedAmount - base;
-  return remainder <= unit / 2 ? base : base + unit;
+  return remainder * 2 >= unit ? base + unit : base;
 }
 
 /**
- * Menghitung pembulatan biaya kiloan menggunakan aritmetika integer (seperseratus kg).
- * Untuk mode NEAREST, sisa <= setengah unit (mis. <= Rp500) dibulatkan ke bawah.
+ * Menghitung pembulatan biaya kiloan menggunakan aritmetika integer (seperseratus kg),
+ * identik dengan pricing.service.ts di backend (half-up: sisa >= setengah unit dibulatkan ke atas).
  */
 export function roundKiloanPrice(weightKg: number, pricePerKg: number, rule: RoundingRule): number {
   if (!Number.isFinite(weightKg) || weightKg <= 0 || pricePerKg <= 0) {
@@ -182,7 +228,7 @@ export function roundKiloanPrice(weightKg: number, pricePerKg: number, rule: Rou
   }
 
   const remainderHundredths = rawHundredths - steps * unitHundredths;
-  return remainderHundredths <= unitHundredths / 2 ? steps * unit : (steps + 1) * unit;
+  return remainderHundredths * 2 >= unitHundredths ? (steps + 1) * unit : steps * unit;
 }
 
 export interface CalculatePosPriceParams {
@@ -196,7 +242,7 @@ export interface CalculatePosPriceParams {
   hasTreatment?: boolean;
   customSatuanPrice?: number;
   customDryCleanPrice?: number;
-  /** Pembulatan ke ribuan terdekat hanya aktif untuk pembayaran Tunai. */
+  /** Default true agar pratinjau pembulatan kiloan selalu selaras dengan kalkulasi backend. */
   applyRounding?: boolean;
 }
 
@@ -230,7 +276,9 @@ export function calculatePosPrice({
       : 0;
 
   const additionalFee =
-    serviceTab === 'KILOAN' && washMode !== 'IRON_ONLY' && hasTreatment ? catalog.treatmentFee : 0;
+    serviceTab === 'KILOAN' && washMode === 'COMPLETE' && hasTreatment && catalog.treatmentActive
+      ? catalog.treatmentFee
+      : 0;
 
   const presetSatuanSubtotal = selectedSatuan.reduce((sum, entry) => sum + entry.subtotal, 0);
   const manualSatuan = Number.isFinite(customSatuanPrice) && customSatuanPrice > 0 ? Math.round(customSatuanPrice) : 0;
@@ -243,7 +291,7 @@ export function calculatePosPrice({
   const combinedSatuanPrice = satuanSubtotal + dryCleanSubtotal;
 
   const subtotalRaw = rawKiloanPrice + additionalFee + combinedSatuanPrice;
-  const totalPrice = applyRounding ? roundPriceToRule(subtotalRaw, catalog.rounding) : subtotalRaw;
+  const totalPrice = kiloanSubtotal + additionalFee + combinedSatuanPrice;
   const roundingDelta = totalPrice - subtotalRaw;
 
   return {

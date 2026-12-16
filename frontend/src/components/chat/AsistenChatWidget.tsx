@@ -14,12 +14,13 @@ import {
 import { formatIndonesianDateInfo, toWhatsAppLink } from '../../utils/format';
 import {
   buildLocalChatReply,
-  buildRichBlockFromServerAction,
   createWelcomeMessage,
   DEFAULT_QUICK_CHIPS,
   formatChatClock,
   OUTLET_WA_PHONE,
+  resolveServerChatReply,
 } from '../../utils/chatbotEngine';
+import { getPublicPickupUrl } from '../../config/outlet';
 import { buildIntentAutoReply } from '../../utils/pickupAi';
 import { DEFAULT_TARIFF_CATALOG } from '../../utils/pricing';
 import {
@@ -65,9 +66,13 @@ function readStoredCustomerName(): string {
   return 'Pelanggan Web';
 }
 
-function mapSourceMetaToIntent(meta?: ChatWidgetMessage['sourceMeta']): AiIntentType {
+function mapSourceMetaToIntent(
+  meta?: ChatWidgetMessage['sourceMeta'],
+  state?: ChatWidgetMessage['state']
+): AiIntentType {
+  if (state === 'guardrail') return 'OUT_OF_DOMAIN';
   if (meta === 'PEMESANAN') return 'PEMESANAN';
-  if (meta === 'INFO_LAYANAN') return 'TANYA_TARIF';
+  if (meta === 'INFO_LAYANAN' || meta === 'INFO_FAQ') return 'TANYA_TARIF';
   if (meta === 'LACAK_STATUS') return 'TANYA_STATUS';
   if (meta === 'KELUHAN') return 'KELUHAN';
   return 'TANYA_STATUS';
@@ -89,12 +94,11 @@ export function AsistenChatWidget(): JSX.Element | null {
   } = useApp();
 
   const pathname = location.pathname;
-  const isHiddenRoute =
-    pathname === '/pickup' ||
-    pathname.startsWith('/pickup/') ||
-    pathname === '/portal' ||
-    pathname.startsWith('/portal/') ||
-    pathname === '/login';
+  const isCustomerHome = pathname === '/';
+  const isHiddenRoute = !isCustomerHome;
+  // Beranda sudah punya pintu chat di kolom lacak ("Tanya CS") dan seksi bantuan,
+  // sehingga chat head mengambang tidak perlu tampil saat panel tertutup.
+  const hasInlineChatEntry = isCustomerHome;
 
   const [sessionId, setSessionId] = useState<string>(() => getOrCreateSessionId());
   const [customerName, setCustomerName] = useState<string>(() => readStoredCustomerName());
@@ -132,6 +136,7 @@ export function AsistenChatWidget(): JSX.Element | null {
 
   // Sinkronkan tarif aktif (termasuk Cuci Saja Reguler Rp6.000/kg)
   useEffect(() => {
+    if (isHiddenRoute) return;
     let active = true;
     fetchTariffCatalog().then((cat) => {
       if (active) setTariffCatalog(cat);
@@ -139,11 +144,11 @@ export function AsistenChatWidget(): JSX.Element | null {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isHiddenRoute]);
 
   // Tampilkan teaser sekali per sesi beberapa detik setelah halaman dimuat
   useEffect(() => {
-    if (isHiddenRoute || hasOpenedOnce || isChatOpen) return;
+    if (isHiddenRoute || hasInlineChatEntry || hasOpenedOnce || isChatOpen) return;
     let alreadySeen = false;
     try {
       alreadySeen = sessionStorage.getItem(TEASER_STORAGE_KEY) === '1';
@@ -158,7 +163,7 @@ export function AsistenChatWidget(): JSX.Element | null {
     }, 2400);
 
     return () => window.clearTimeout(timer);
-  }, [isHiddenRoute, hasOpenedOnce, isChatOpen]);
+  }, [isHiddenRoute, hasInlineChatEntry, hasOpenedOnce, isChatOpen]);
 
   // Tutup panel saat menekan tombol Escape
   useEffect(() => {
@@ -172,10 +177,19 @@ export function AsistenChatWidget(): JSX.Element | null {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isChatOpen, closeChatWidget]);
 
+  // Tutup panel chat saat berpindah ke rute operasional kasir/pemilik atau rute tersembunyi
+  useEffect(() => {
+    if (isHiddenRoute && isChatOpen) {
+      closeChatWidget();
+    }
+  }, [isHiddenRoute, isChatOpen, closeChatWidget]);
+
   const activeThread = useMemo(
     () => aiInbox.find((item) => item.sessionId === sessionId),
     [aiInbox, sessionId]
   );
+
+  const isAiActiveForThread = activeThread ? (activeThread.aiEnabled ?? true) : true;
 
   const messages: ChatWidgetMessage[] = useMemo(() => {
     const base: ChatWidgetMessage[] = [welcomeMsgRef.current];
@@ -185,6 +199,7 @@ export function AsistenChatWidget(): JSX.Element | null {
           id: m.id,
           role: m.sender === 'customer' ? 'user' : m.sender === 'admin' ? 'admin' : 'bot',
           senderName: m.senderName,
+          senderRole: m.senderRole,
           state: m.state ?? 'text',
           text: m.text,
           timeLabel: m.timeLabel,
@@ -230,7 +245,7 @@ export function AsistenChatWidget(): JSX.Element | null {
     }
   }, [messages, isSending, isChatOpen]);
 
-  // Sembunyikan chat head / widget pada halaman form pick-up, portal internal, & login
+  // Sembunyikan chat head / widget pada rute operasional kasir & pemilik, form pick-up, & login
   if (isHiddenRoute) {
     return null;
   }
@@ -314,15 +329,39 @@ export function AsistenChatWidget(): JSX.Element | null {
 
     setPendingUserMsg(optimisticUser);
     setInputValue('');
+
+    const dateInfo = formatIndonesianDateInfo(now);
+
+    if (!isAiActiveForThread) {
+      sendCustomerChatMessage({
+        sessionId,
+        customerName,
+        text: trimmed,
+        intent: activeThread?.intent ?? 'TANYA_STATUS',
+        confidence: 100,
+        isFallback: false,
+        botReply: undefined,
+        routeLabel: 'Web Chat Pelanggan -> Ditangani Admin Langsung',
+        suggestedReply: '',
+        timeLabel: dateInfo.timeWib.replace(' WIB', ''),
+      });
+      setPendingUserMsg(null);
+      return;
+    }
+
     setIsSending(true);
 
     // Susun riwayat multi-turn untuk POST /api/v1/chat (CS042-57)
     const historyTurns: ChatMessageTurnInput[] = (activeThread?.messages ?? [])
-      .filter((m) => m.sender === 'customer' || m.sender === 'bot')
+      .filter(
+        (m) =>
+          (m.sender === 'customer' || m.sender === 'bot' || m.sender === 'admin') &&
+          m.text.trim().length > 0
+      )
       .slice(-12)
       .map((m) => ({
         role: m.sender === 'customer' ? 'user' : 'assistant',
-        content: m.text,
+        content: m.text.trim(),
       }));
 
     const apiResponse = await sendChatbotMessage(trimmed, sessionId, historyTurns);
@@ -332,61 +371,61 @@ export function AsistenChatWidget(): JSX.Element | null {
       await new Promise((resolve) => window.setTimeout(resolve, 420));
     }
 
-    const localResult = buildLocalChatReply(trimmed, orders, tariffCatalog, new Date());
-    const serverActionDisplay = apiResponse
-      ? buildRichBlockFromServerAction(apiResponse, trimmed)
-      : {};
+    const pickupUrl = getPublicPickupUrl();
 
-    const replyText =
-      apiResponse?.reply ||
-      serverActionDisplay.fallbackReply ||
-      (localResult.botMessage.state === 'guardrail'
-        ? 'Terima kasih Kak, pesan Anda sudah diteruskan ke Admin JB Laundry. Mohon tunggu balasan admin langsung di chat ini ya Kak.'
-        : localResult.botMessage.text);
+    let botReplyForThread: LiveChatThreadMessage;
+    let nextQuickChips: ChatQuickChipItem[];
+    let mappedIntent: AiIntentType;
+    let confidence: number;
+    let isFallback: boolean;
+    let complaintToLog: { ticketCode: string; summary: string } | undefined;
 
-    const botState: ChatWidgetMessage['state'] =
-      localResult.botMessage.state === 'guardrail' && !apiResponse?.reply
-        ? 'text'
-        : localResult.botMessage.state;
-
-    // Prioritaskan blok dari server_action_result (LOOKUP_ORDER / CREATE_COMPLAINT) saat online
-    const resolvedRichBlock =
-      serverActionDisplay.richBlock ??
-      (apiResponse?.server_action_result ? undefined : localResult.botMessage.richBlock);
-
-    const mappedIntent = mapSourceMetaToIntent(localResult.botMessage.sourceMeta);
-    const dateInfo = formatIndonesianDateInfo(now);
-    const pickupUrl =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}/pickup`
-        : 'http://localhost:5173/pickup';
-
-    const botReplyForThread: LiveChatThreadMessage = {
-      id: `bot-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      sender: 'bot',
-      senderName: 'Asisten JB Laundry',
-      text: replyText,
-      timeLabel: formatChatClock(new Date()),
-      state: botState,
-      richBlock: resolvedRichBlock,
-      sourceMeta: apiResponse?.is_fallback ? 'FALLBACK' : localResult.botMessage.sourceMeta,
-    };
-
-    setIsOnline(Boolean(apiResponse));
-
-    const apiQuickChips: ChatQuickChipItem[] | null =
-      apiResponse?.quick_replies && apiResponse.quick_replies.length > 0
-        ? apiResponse.quick_replies.slice(0, 4).map((qr, idx) => ({
-            id: `api-qr-${now.getTime()}-${idx}`,
-            label: qr.label,
-            prompt: qr.prompt || qr.label,
-            variant: 'default',
-            action: 'SEND_PROMPT',
-          }))
-        : null;
+    if (apiResponse) {
+      const serverResult = resolveServerChatReply(apiResponse, trimmed, new Date());
+      botReplyForThread = {
+        id: serverResult.botMessage.id,
+        sender: 'bot',
+        senderName: 'Asisten JB Laundry',
+        text: serverResult.botMessage.text,
+        timeLabel: serverResult.botMessage.timeLabel,
+        state: serverResult.botMessage.state,
+        richBlock: serverResult.botMessage.richBlock,
+        sourceMeta: serverResult.botMessage.sourceMeta,
+      };
+      nextQuickChips = serverResult.quickChips;
+      mappedIntent = serverResult.intent;
+      confidence = serverResult.confidence;
+      isFallback = serverResult.isFallback;
+      complaintToLog = serverResult.complaintToLog;
+      setIsOnline(!isFallback);
+    } else {
+      const localResult = buildLocalChatReply(trimmed, orders, tariffCatalog, new Date());
+      botReplyForThread = {
+        id: localResult.botMessage.id,
+        sender: 'bot',
+        senderName: 'Asisten JB Laundry',
+        text: localResult.botMessage.text,
+        timeLabel: localResult.botMessage.timeLabel,
+        state: localResult.botMessage.state,
+        richBlock: localResult.botMessage.richBlock,
+        sourceMeta:
+          localResult.botMessage.state === 'guardrail'
+            ? undefined
+            : localResult.botMessage.sourceMeta ?? 'FALLBACK',
+      };
+      nextQuickChips = localResult.quickChips;
+      mappedIntent = mapSourceMetaToIntent(
+        localResult.botMessage.sourceMeta,
+        localResult.botMessage.state
+      );
+      confidence = 65;
+      isFallback = true;
+      complaintToLog = localResult.complaintToLog;
+      setIsOnline(false);
+    }
 
     setPendingUserMsg(null);
-    setQuickChips(apiQuickChips ?? localResult.quickChips);
+    setQuickChips(nextQuickChips);
     setIsSending(false);
 
     sendCustomerChatMessage({
@@ -394,20 +433,21 @@ export function AsistenChatWidget(): JSX.Element | null {
       customerName,
       text: trimmed,
       intent: mappedIntent,
-      confidence: 95,
+      confidence,
+      isFallback,
       botReply: botReplyForThread,
-      routeLabel: localResult.complaintToLog
-        ? `Web Chat · Tiket ${localResult.complaintToLog.ticketCode} -> Menunggu Admin`
+      routeLabel: complaintToLog
+        ? `Web Chat · Tiket ${complaintToLog.ticketCode} -> Menunggu Admin`
         : 'Web Chat Pelanggan -> Kotak Masuk Admin',
       suggestedReply: buildIntentAutoReply(mappedIntent, customerName, pickupUrl),
       timeLabel: dateInfo.timeWib.replace(' WIB', ''),
     });
 
-    if (localResult.complaintToLog) {
+    if (complaintToLog) {
       pushToast(
         'info',
-        `Tiket keluhan ${localResult.complaintToLog.ticketCode}`,
-        'Pesan diteruskan ke Admin di menu AI Intent & Chat WA.'
+        `Tiket keluhan ${complaintToLog.ticketCode}`,
+        'Pesan diteruskan ke Admin di menu Chat Pelanggan.'
       );
     }
   };
@@ -421,19 +461,6 @@ export function AsistenChatWidget(): JSX.Element | null {
       void sendMessageText(chip.prompt);
     }
   };
-
-  const hasAppShellBottomNav =
-    pathname.startsWith('/kasir') ||
-    pathname.startsWith('/antrean-pickup') ||
-    pathname.startsWith('/ai-intent') ||
-    pathname.startsWith('/pesanan') ||
-    pathname.startsWith('/rekap-kas');
-
-  const mobileBottomClass = pathname.startsWith('/kasir')
-    ? 'bottom-[180px] md:bottom-6'
-    : hasAppShellBottomNav
-    ? 'bottom-[84px] md:bottom-6'
-    : 'bottom-6';
 
   return (
     <>
@@ -509,6 +536,12 @@ export function AsistenChatWidget(): JSX.Element | null {
             )}
           </div>
 
+          {!isAiActiveForThread && (
+            <div className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 text-[11px] font-medium text-amber-900 shrink-0">
+              Asisten AI sedang nonaktif · Percakapan ditangani langsung oleh tim JB Laundry.
+            </div>
+          )}
+
           {/* Messages Viewport */}
           <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 flex flex-col gap-2.5">
             {messages.map((msg) => (
@@ -561,8 +594,8 @@ export function AsistenChatWidget(): JSX.Element | null {
       <div
         className={cn(
           'no-print fixed right-4 md:right-6 z-40 items-center gap-3',
-          mobileBottomClass,
-          isChatOpen ? 'hidden md:flex' : 'flex'
+          'bottom-6',
+          isChatOpen ? 'hidden md:flex' : hasInlineChatEntry ? 'hidden' : 'flex'
         )}
       >
         {!isChatOpen && showTeaser && (
@@ -598,7 +631,7 @@ export function AsistenChatWidget(): JSX.Element | null {
           aria-label={isChatOpen ? 'Tutup Asisten JB Laundry' : 'Buka Asisten JB Laundry'}
           aria-expanded={isChatOpen}
           className={cn(
-            'relative rounded-full flex items-center justify-center transition-all active:scale-95 shrink-0',
+            'relative rounded-full flex items-center justify-center transition-[transform,background-color] duration-150 ease-out active:scale-[0.98] shrink-0',
             'w-[56px] h-[56px] md:w-[60px] md:h-[60px]',
             'shadow-[0_8px_12px_rgba(15,23,42,0.22)]',
             isChatOpen

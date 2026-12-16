@@ -1,5 +1,6 @@
 import React from 'react';
 import { NavLink } from 'react-router-dom';
+import { motion } from 'motion/react';
 import { cn } from '../../lib/utils';
 
 export interface PickupOpsTabsProps {
@@ -7,65 +8,49 @@ export interface PickupOpsTabsProps {
   aiInboxCount: number;
 }
 
-/**
- * Tab navigasi sekunder di bawah header untuk berpindah antara Antrean Pick-Up
- * dan AI Intent & Chat WA sesuai layout Admin & Kasir Inbox di Figma.
- */
-export function PickupOpsTabs({ pickupCount, aiInboxCount }: PickupOpsTabsProps): JSX.Element {
-  return (
-    <div className="no-print bg-white border-b border-slate-200 -mx-4 px-4 lg:-mx-8 lg:px-8 -mt-4 lg:-mt-7 mb-5 flex items-center gap-1 overflow-x-auto">
-      <NavLink
-        to="/antrean-pickup"
-        className={({ isActive }) =>
-          cn(
-            'h-11 px-3.5 inline-flex items-center gap-2 text-sm border-b-2 transition-colors whitespace-nowrap',
-            isActive
-              ? 'border-brand-600 text-brand-600 font-semibold'
-              : 'border-transparent text-slate-600 font-medium hover:text-slate-900'
-          )
-        }
-      >
-        {({ isActive }) => (
-          <>
-            <span>Antrean Pick-Up</span>
-            <span
-              className={cn(
-                'inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums',
-                isActive ? 'bg-brand-100 text-brand-800' : 'bg-slate-100 text-slate-700'
-              )}
-            >
-              {pickupCount}
-            </span>
-          </>
-        )}
-      </NavLink>
+const TABS = [
+  { to: '/antrean-pickup', label: 'Antrean Pick-Up', countKey: 'pickupCount' },
+  { to: '/ai-intent', label: 'Chat Pelanggan', countKey: 'aiInboxCount' },
+] as const;
 
-      <NavLink
-        to="/ai-intent"
-        className={({ isActive }) =>
-          cn(
-            'h-11 px-3.5 inline-flex items-center gap-2 text-sm border-b-2 transition-colors whitespace-nowrap',
-            isActive
-              ? 'border-brand-600 text-brand-600 font-semibold'
-              : 'border-transparent text-slate-600 font-medium hover:text-slate-900'
-          )
-        }
-      >
-        {({ isActive }) => (
-          <>
-            <span>AI Intent &amp; Chat WA</span>
-            <span
-              className={cn(
-                'inline-flex items-center justify-center px-2 py-0.5 rounded-full text-xs font-semibold tabular-nums',
-                isActive ? 'bg-brand-100 text-brand-800' : 'bg-slate-100 text-slate-700'
-              )}
+/**
+ * Tab sekunder antara Antrean Pick-Up dan Chat Pelanggan. Garis penanda berpindah
+ * antar-halaman lewat layoutId yang hanya dipakai pasangan tab ini.
+ */
+export function PickupOpsTabs(props: PickupOpsTabsProps): JSX.Element {
+  return (
+    <nav aria-label="Antrean masuk" className="no-print -mx-4 mb-6 overflow-x-auto px-4 [scrollbar-width:none] lg:mx-0 lg:px-0 [&::-webkit-scrollbar]:hidden">
+      <ul className="flex gap-6 border-b border-ink/[0.08]">
+        {TABS.map((tab) => (
+          <li key={tab.to}>
+            <NavLink
+              to={tab.to}
+              className={({ isActive }) =>
+                cn(
+                  'relative inline-flex h-11 items-center gap-2 whitespace-nowrap text-ui transition-colors duration-150 ease-out',
+                  isActive ? 'font-bold text-ink' : 'font-semibold text-ink-3 hover:text-ink-2'
+                )
+              }
             >
-              {aiInboxCount}
-            </span>
-          </>
-        )}
-      </NavLink>
-    </div>
+              {({ isActive }) => (
+                <>
+                  {tab.label}
+                  <span className="tabular-nums text-ink-3">{props[tab.countKey]}</span>
+                  {isActive && (
+                    <motion.span
+                      layoutId="pickup-ops-tab-indicator"
+                      aria-hidden="true"
+                      className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-brand-600"
+                      transition={{ type: 'spring', duration: 0.4, bounce: 0 }}
+                    />
+                  )}
+                </>
+              )}
+            </NavLink>
+          </li>
+        ))}
+      </ul>
+    </nav>
   );
 }
 

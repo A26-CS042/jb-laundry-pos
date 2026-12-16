@@ -85,6 +85,7 @@ describe('POST /orders', () => {
     const r = await api('POST', '/orders', biasa({ additional_service: 'TREATMENT', pickup_address: 'Alamat Demo 1', notes: 'pisahkan kemeja putih' }));
     assert.equal(r.status, 201);
     assert.match(r.json.data.order_code, /^JBL-\d{8}-001$/);
+    assert.match(r.json.data.tracking_code, /^JBL[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{5}$/);
 
     const row = await prisma.order.findUniqueOrThrow({ where: { id: r.json.data.id } });
     assert.equal(Number(row.weight_kg), 3.5);
@@ -233,6 +234,8 @@ describe('GET /orders and GET /orders/:id', () => {
     const [, date, seq] = first.order_code.split('-');
 
     assert.deepEqual(await search(`#${first.order_code}`), ['Pelanggan Demo 1']);
+    assert.deepEqual(await search(first.tracking_code), ['Pelanggan Demo 1']);
+    assert.deepEqual(await search(`#${first.tracking_code.toLowerCase()}`), ['Pelanggan Demo 1']);
     assert.deepEqual(await search(`#jbl ${date} ${seq}`), ['Pelanggan Demo 1']);
     assert.equal((await search(`JBL-${date}`)).length, 3);
     assert.deepEqual(await search('demo 2'), ['Pelanggan Demo 2']);

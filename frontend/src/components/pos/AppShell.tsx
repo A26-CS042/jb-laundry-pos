@@ -1,16 +1,20 @@
-import React from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   List,
   LogOut,
+  LucideIcon,
   MessageSquare,
   Package,
   ReceiptText,
+  SlidersHorizontal,
   TrendingUp,
+  WalletCards,
 } from 'lucide-react';
-import { Button } from '../ui/button';
 import { cn } from '../../lib/utils';
 import { useApp } from '../../context/AppContext';
+import { Wordmark } from '../brand/Wordmark';
 
 export interface AppShellProps {
   pageTitle: string;
@@ -20,363 +24,361 @@ export interface AppShellProps {
   children: React.ReactNode;
 }
 
-export function AppShell({
-  pageTitle,
-  pageSubtitle,
-  headerRight,
-  mobileHeaderRight,
-  children,
-}: AppShellProps): JSX.Element {
-  const navigate = useNavigate();
-  const { user, logout, orders, ordersTotalCount, pickupQueue, aiInbox, pushToast } = useApp();
-  const isOwner = user.role === 'OWNER';
-  const unreadWebChats = aiInbox.reduce((sum, item) => sum + (item.unreadByAdmin ?? 0), 0);
+interface NavItem {
+  to: string;
+  label: string;
+  shortLabel: string;
+  icon: LucideIcon;
+  group: 'Operasional' | 'Laporan';
+  count?: number;
+  alert?: number;
+  mobileNav?: boolean;
+}
 
-  const handleLogout = async (): Promise<void> => {
-    await logout();
-    pushToast('info', 'Sesi berakhir', 'Anda keluar ke Portal Kasir & Pemilik.');
-    navigate('/portal');
-  };
+const INDICATOR_SPRING = { type: 'spring', duration: 0.4, bounce: 0 } as const;
+
+function useNavItems(): NavItem[] {
+  const { user, orders, ordersTotalCount, pickupQueue, aiInbox } = useApp();
+  const unreadWebChats = aiInbox.reduce((sum, item) => sum + (item.unreadByAdmin ?? 0), 0);
+  const items: NavItem[] = [
+    { to: '/kasir', label: 'Kasir', shortLabel: 'Kasir', icon: ReceiptText, group: 'Operasional' },
+    {
+      to: '/antrean-pickup',
+      label: 'Antrean Pick-Up',
+      shortLabel: 'Pick-Up',
+      icon: Package,
+      group: 'Operasional',
+      count: pickupQueue.length,
+    },
+    {
+      to: '/ai-intent',
+      label: 'Chat Pelanggan',
+      shortLabel: 'Chat',
+      icon: MessageSquare,
+      group: 'Operasional',
+      count: aiInbox.length,
+      alert: unreadWebChats,
+    },
+    {
+      to: '/pesanan',
+      label: 'Daftar Pesanan',
+      shortLabel: 'Pesanan',
+      icon: List,
+      group: 'Operasional',
+      count: ordersTotalCount || orders.length,
+    },
+  ];
+  // Rekap Kas & Tarif khusus Pemilik; Riwayat Pembayaran tersedia untuk Kasir dan Pemilik.
+  if (user.role === 'OWNER') {
+    items.push({
+      to: '/rekap-kas',
+      label: 'Rekap Kas',
+      shortLabel: 'Rekap',
+      icon: TrendingUp,
+      group: 'Laporan',
+      mobileNav: false,
+    });
+    items.push({
+      to: '/riwayat-pembayaran',
+      label: 'Riwayat Pembayaran',
+      shortLabel: 'Bayar',
+      icon: WalletCards,
+      group: 'Laporan',
+      mobileNav: false,
+    });
+    items.push({
+      to: '/pengaturan-tarif',
+      label: 'Tarif & Pengaturan',
+      shortLabel: 'Tarif',
+      icon: SlidersHorizontal,
+      group: 'Laporan',
+      mobileNav: false,
+    });
+  } else {
+    items.push({
+      to: '/riwayat-pembayaran',
+      label: 'Riwayat Pembayaran',
+      shortLabel: 'Bayar',
+      icon: WalletCards,
+      group: 'Laporan',
+      mobileNav: true,
+    });
+  }
+  return items;
+}
+
+function SidebarLink({ item }: { item: NavItem }): JSX.Element {
+  const Icon = item.icon;
+  return (
+    <NavLink
+      to={item.to}
+      className={({ isActive }) =>
+        cn(
+          'relative flex h-11 items-center gap-3 rounded-full px-3.5 text-[15px] transition-colors duration-150 ease-out',
+          isActive ? 'font-bold text-ink' : 'font-semibold text-ink-2 hover:bg-ink/[0.04] hover:text-ink'
+        )
+      }
+    >
+      {({ isActive }) => (
+        <>
+          {isActive && (
+            <motion.span
+              layoutId="shell-nav-desktop"
+              aria-hidden="true"
+              className="absolute inset-0 rounded-full border border-transparent bg-white shadow-ring"
+              transition={INDICATOR_SPRING}
+            />
+          )}
+          <Icon className={cn('relative size-5 shrink-0', isActive ? 'text-brand-600' : 'text-ink-3')} />
+          <span className="relative min-w-0 flex-1 truncate">{item.label}</span>
+          {item.alert ? (
+            <span
+              className="relative inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-danger px-1.5 text-[11px] font-bold tabular-nums text-white"
+              aria-label={`${item.alert} chat web belum dibaca`}
+            >
+              {item.alert}
+            </span>
+          ) : null}
+          {typeof item.count === 'number' && (
+            <span className="relative text-ui font-semibold tabular-nums text-ink-3" aria-label={`${item.count} item`}>
+              {item.count}
+            </span>
+          )}
+        </>
+      )}
+    </NavLink>
+  );
+}
+
+function AccountMenu({ onLogout }: { onLogout: () => void }): JSX.Element {
+  const { user } = useApp();
+  const [open, setOpen] = useState<boolean>(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent): void => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row print:bg-white print:min-h-0">
-      {/* Sidebar Desktop (256px) */}
-      <aside className="no-print hidden lg:flex w-[256px] shrink-0 bg-white border-r border-slate-200 px-4 py-5 flex-col gap-6 sticky top-0 h-screen">
-        {/* Brand Header */}
-        <div className="flex items-center gap-3 px-2 py-1">
-          <div className="w-10 h-10 rounded-[10px] bg-brand-600 text-white flex items-center justify-center font-extrabold text-[15px] shrink-0">
-            JB
-          </div>
-          <div className="min-w-0">
-            <p className="text-base font-semibold text-slate-900 leading-[22.4px] truncate">
-              JB Laundry
-            </p>
-            <p className="text-xs text-slate-500 leading-[18px]">
-              Java Brothers · Duren Sawit
-            </p>
-          </div>
-        </div>
-
-        {/* Navigasi */}
-        <nav aria-label="Menu utama" className="flex-1 flex flex-col gap-6 overflow-y-auto">
-          <div className="flex flex-col gap-1">
-            <p className="px-3 pb-1 text-xs font-semibold text-slate-500 leading-[18px]">
-              Operasional
-            </p>
-
-            <NavLink
-              to="/kasir"
-              className={({ isActive }) =>
-                cn(
-                  'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
-                  isActive
-                    ? 'bg-brand-100 text-brand-800 font-semibold'
-                    : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <ReceiptText
-                    className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
-                  />
-                  <span className="flex-1 truncate">Kasir</span>
-                </>
-              )}
-            </NavLink>
-
-            <NavLink
-              to="/antrean-pickup"
-              className={({ isActive }) =>
-                cn(
-                  'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
-                  isActive
-                    ? 'bg-brand-100 text-brand-800 font-semibold'
-                    : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <Package
-                    className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
-                  />
-                  <span className="flex-1 truncate">Antrean Pick-Up</span>
-                  <span
-                    className={cn(
-                      'inline-flex items-center justify-center px-2 h-5 rounded-full text-xs font-semibold tabular-nums',
-                      isActive ? 'bg-white/80 text-brand-800' : 'bg-slate-100 text-slate-700'
-                    )}
-                  >
-                    {pickupQueue.length}
-                  </span>
-                </>
-              )}
-            </NavLink>
-
-            <NavLink
-              to="/ai-intent"
-              className={({ isActive }) =>
-                cn(
-                  'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
-                  isActive
-                    ? 'bg-brand-100 text-brand-800 font-semibold'
-                    : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <MessageSquare
-                    className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
-                  />
-                  <span className="flex-1 truncate">AI Intent &amp; Chat WA</span>
-                  {unreadWebChats > 0 && (
-                    <span
-                      title={`${unreadWebChats} chat web baru`}
-                      className="inline-flex items-center justify-center min-w-[20px] px-1.5 h-5 rounded-full bg-red-600 text-white text-[11px] font-bold tabular-nums"
-                    >
-                      {unreadWebChats}
-                    </span>
-                  )}
-                  <span
-                    className={cn(
-                      'inline-flex items-center justify-center px-2 h-5 rounded-full text-xs font-semibold tabular-nums',
-                      isActive ? 'bg-white/80 text-brand-800' : 'bg-slate-100 text-slate-700'
-                    )}
-                  >
-                    {aiInbox.length}
-                  </span>
-                </>
-              )}
-            </NavLink>
-
-            <NavLink
-              to="/pesanan"
-              className={({ isActive }) =>
-                cn(
-                  'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
-                  isActive
-                    ? 'bg-brand-100 text-brand-800 font-semibold'
-                    : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
-                )
-              }
-            >
-              {({ isActive }) => (
-                <>
-                  <List
-                    className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
-                  />
-                  <span className="flex-1 truncate">Daftar Pesanan</span>
-                  <span
-                    className={cn(
-                      'inline-flex items-center justify-center px-2 h-5 rounded-full text-xs font-semibold tabular-nums',
-                      isActive ? 'bg-white/80 text-brand-800' : 'bg-slate-100 text-slate-700'
-                    )}
-                  >
-                    {ordersTotalCount || orders.length}
-                  </span>
-                </>
-              )}
-            </NavLink>
-          </div>
-
-          {isOwner && (
-            <div className="flex flex-col gap-1">
-              <p className="px-3 pb-1 text-xs font-semibold text-slate-500 leading-[18px]">
-                Laporan
-              </p>
-              <NavLink
-                to="/rekap-kas"
-                className={({ isActive }) =>
-                  cn(
-                    'w-full h-11 px-3 rounded-lg flex items-center gap-3 text-[15px] transition-colors',
-                    isActive
-                      ? 'bg-brand-100 text-brand-800 font-semibold'
-                      : 'text-slate-600 font-medium hover:bg-slate-50 hover:text-slate-900'
-                  )
-                }
-              >
-                {({ isActive }) => (
-                  <>
-                    <TrendingUp
-                      className={cn('w-5 h-5 shrink-0', isActive ? 'text-brand-800' : 'text-slate-500')}
-                    />
-                    <span className="flex-1 truncate">Rekap Kas</span>
-                  </>
-                )}
-              </NavLink>
-            </div>
-          )}
-        </nav>
-
-        {/* Profil Pengguna */}
-        <div className="rounded-xl border border-slate-200 bg-white p-4 flex flex-col gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-full bg-brand-100 text-brand-800 flex items-center justify-center text-[13px] font-bold shrink-0">
-              {user.initials}
-            </div>
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-slate-900 leading-[21px] truncate">
-                {user.name}
-              </p>
-              <p className="text-xs text-slate-500 leading-[18px] truncate">
+    <div ref={rootRef} className="relative">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Akun ${user.name}`}
+        onClick={() => setOpen((v) => !v)}
+        className="flex size-10 items-center justify-center rounded-full bg-brand-100 text-[13px] font-bold text-brand-800 transition-transform duration-150 ease-out enabled:active:scale-[0.98]"
+      >
+        {user.initials}
+      </button>
+      <AnimatePresence>
+        {open && (
+          <motion.div
+            role="menu"
+            initial={{ opacity: 0, scale: 0.97, y: -8 }}
+            animate={{ opacity: 1, scale: 1, y: 0, transition: { duration: 0.25, ease: 'easeOut' } }}
+            exit={{ opacity: 0, scale: 0.97, y: -4, transition: { duration: 0.15, ease: 'easeOut' } }}
+            style={{ transformOrigin: 'top right' }}
+            className="absolute right-0 top-12 z-40 w-56 rounded-surface border border-transparent bg-white p-2 shadow-overlay"
+          >
+            <div className="px-3 pb-2 pt-1.5">
+              <p className="truncate text-ui font-bold text-ink">{user.name}</p>
+              <p className="truncate text-caption text-ink-3">
                 {user.role === 'OWNER' ? 'Pemilik' : `Kasir · ${user.shiftLabel}`}
               </p>
             </div>
-          </div>
-          <Button variant="secondary" size="sm" onClick={handleLogout} className="w-full">
-            <LogOut className="w-4 h-4 text-slate-600" />
-            <span>Keluar</span>
-          </Button>
-        </div>
-      </aside>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={onLogout}
+              className="flex h-11 w-full items-center gap-2.5 rounded-inset px-3 text-ui font-semibold text-ink transition-colors duration-150 ease-out hover:bg-canvas [&_svg]:size-[18px]"
+            >
+              <LogOut className="text-ink-3" />
+              Keluar
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
 
-      {/* Main Column */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Topbar Desktop (72px) */}
-        <header className="no-print hidden lg:flex h-[72px] bg-white border-b border-slate-200 px-8 items-center justify-between gap-4 sticky top-0 z-20">
-          <div className="min-w-0">
-            <h1 className="text-xl font-bold text-slate-900 leading-[26px]">{pageTitle}</h1>
-            {pageSubtitle && (
-              <p className="text-[13px] text-slate-600 leading-[19.5px]">{pageSubtitle}</p>
-            )}
-          </div>
-          {headerRight && <div className="flex items-center gap-3 shrink-0">{headerRight}</div>}
-        </header>
+const OWNER_REPORT_PATHS = new Set(['/rekap-kas', '/riwayat-pembayaran', '/pengaturan-tarif']);
 
-        {/* Topbar Mobile (60px) */}
-        <header className="no-print lg:hidden h-[60px] bg-white border-b border-slate-200 px-4 flex items-center gap-3 sticky top-0 z-30">
-          <div className="w-8 h-8 rounded-[10px] bg-brand-600 text-white flex items-center justify-center font-extrabold text-xs shrink-0">
-            JB
+export function AppShell({ pageTitle, pageSubtitle, headerRight, mobileHeaderRight, children }: AppShellProps): JSX.Element {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const { user, logout, pushToast, isMobileReportSheetOpen, openMobileReportSheet } = useApp();
+  const navItems = useNavItems();
+  const mobileNavItems = navItems.filter((item) => item.mobileNav !== false);
+  const hasOwnerReportTab = user.role === 'OWNER';
+  const isLaporanActive = hasOwnerReportTab && OWNER_REPORT_PATHS.has(location.pathname);
+  const mobileTabCount = mobileNavItems.length + (hasOwnerReportTab ? 1 : 0);
+  const groups = ['Operasional', 'Laporan'] as const;
+
+  const handleLogout = async (): Promise<void> => {
+    await logout();
+    pushToast('info', 'Sesi berakhir', 'Anda telah keluar dari akun.');
+    navigate('/login');
+  };
+
+  const handleOpenMobileReports = (): void => {
+    openMobileReportSheet();
+  };
+
+  return (
+    <div className="flex min-h-dvh flex-col overflow-x-clip bg-canvas print:min-h-0 print:bg-white lg:flex-row">
+      <aside className="no-print sticky top-0 hidden h-dvh w-[248px] shrink-0 flex-col gap-8 px-4 pb-4 pt-6 lg:flex">
+        <NavLink to="/kasir" className="self-start rounded-inset px-2" aria-label="JB Laundry, ke halaman Kasir">
+          <Wordmark />
+        </NavLink>
+
+        <nav aria-label="Menu utama" className="flex flex-1 flex-col gap-6 overflow-y-auto overscroll-contain">
+          {groups.map((group) => {
+            const items = navItems.filter((item) => item.group === group);
+            if (items.length === 0) return null;
+            return (
+              <div key={group} className="flex flex-col gap-1">
+                <p className="px-3.5 pb-1 text-caption font-semibold text-ink-3">{group}</p>
+                {items.map((item) => (
+                  <SidebarLink key={item.to} item={item} />
+                ))}
+              </div>
+            );
+          })}
+        </nav>
+
+        <div className="flex items-center gap-3 rounded-surface border border-transparent bg-white p-3 shadow-ring">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-brand-100 text-[13px] font-bold text-brand-800">
+            {user.initials}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="break-words text-ui font-bold leading-tight text-ink">{user.name}</p>
+            <p className="truncate text-caption text-ink-3">
+              {user.role === 'OWNER' ? 'Pemilik' : `Kasir · ${user.shiftLabel}`}
+            </p>
           </div>
-          <h1 className="flex-1 text-base font-semibold text-slate-900 truncate">{pageTitle}</h1>
-          {mobileHeaderRight}
           <button
             type="button"
             onClick={handleLogout}
-            title={`${user.name} (Keluar)`}
-            className="w-8 h-8 rounded-full bg-brand-100 text-brand-800 flex items-center justify-center text-xs font-bold shrink-0"
+            aria-label="Keluar"
+            title="Keluar"
+            className="flex size-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 ease-out hover:bg-canvas hover:text-ink [&_svg]:size-[18px]"
           >
-            {user.initials}
+            <LogOut />
           </button>
+        </div>
+      </aside>
+
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="no-print sticky top-0 z-20 hidden min-h-[84px] items-center justify-between gap-4 border-b border-ink/[0.07] bg-canvas px-8 py-4 lg:flex">
+          <div className="min-w-0">
+            <h1 className="text-page font-bold text-ink">{pageTitle}</h1>
+            {pageSubtitle && <p className="mt-1 truncate text-ui text-ink-3">{pageSubtitle}</p>}
+          </div>
+          {headerRight && <div className="flex shrink-0 items-center gap-3">{headerRight}</div>}
         </header>
 
-        {/* Content Area */}
-        <main className="flex-1 w-full max-w-[1184px] mx-auto px-4 pt-4 pb-44 lg:px-8 lg:pt-7 lg:pb-10 print:max-w-none print:p-0 print:m-0">
+        <header className="no-print sticky top-0 z-30 flex h-14 items-center gap-3 border-b border-ink/[0.07] bg-canvas px-4 lg:hidden">
+          <h1 className="min-w-0 flex-1 truncate text-[17px] font-bold text-ink">{pageTitle}</h1>
+          {mobileHeaderRight}
+          <AccountMenu onLogout={handleLogout} />
+        </header>
+
+        <main className="mx-auto w-full max-w-page min-w-0 flex-1 px-4 pb-36 pt-5 print:m-0 print:max-w-none print:p-0 lg:px-8 lg:pb-12 lg:pt-8">
           {children}
         </main>
       </div>
 
-      {/* Bottom Navigation Mobile (68px; 5 tab untuk Owner, 4 tab untuk Kasir tanpa Rekap Kas) */}
       <nav
-        aria-label="Navigasi bawah mobile"
-        className={cn(
-          'no-print lg:hidden fixed bottom-0 inset-x-0 z-30 h-[68px] bg-white border-t border-slate-200 grid',
-          isOwner ? 'grid-cols-5' : 'grid-cols-4'
-        )}
+        aria-label="Navigasi bawah"
+        className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-ink/[0.07] bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
       >
-        <NavLink
-          to="/kasir"
-          className={({ isActive }) =>
-            cn(
-              'flex flex-col items-center justify-center gap-1 h-full relative',
-              isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-800'
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <ReceiptText className="w-[20px] h-[20px]" />
-              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
-                Kasir
-              </span>
-            </>
-          )}
-        </NavLink>
-
-        <NavLink
-          to="/antrean-pickup"
-          className={({ isActive }) =>
-            cn(
-              'flex flex-col items-center justify-center gap-1 h-full relative',
-              isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-800'
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <Package className="w-[20px] h-[20px]" />
-              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
-                Pick-Up
-              </span>
-            </>
-          )}
-        </NavLink>
-
-        <NavLink
-          to="/ai-intent"
-          className={({ isActive }) =>
-            cn(
-              'flex flex-col items-center justify-center gap-1 h-full relative',
-              isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-800'
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <div className="relative">
-                <MessageSquare className="w-[20px] h-[20px]" />
-                {unreadWebChats > 0 && (
-                  <span className="absolute -top-1 -right-1.5 w-2.5 h-2.5 rounded-full bg-red-600 border border-white" />
+        <ul className={cn('grid h-16', mobileTabCount === 5 ? 'grid-cols-5' : 'grid-cols-4')}>
+          {mobileNavItems.map((item) => {
+            const Icon = item.icon;
+            return (
+              <li key={item.to} className="flex min-w-0">
+                <NavLink
+                  to={item.to}
+                  className={({ isActive }) =>
+                    cn(
+                      'flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-0.5 text-[11px] transition-colors duration-150 ease-out',
+                      isActive ? 'font-bold text-brand-700' : 'font-semibold text-ink-3'
+                    )
+                  }
+                >
+                  {({ isActive }) => (
+                    <>
+                      <span className="relative flex h-7 w-12 max-w-full items-center justify-center">
+                        {isActive && (
+                          <motion.span
+                            layoutId="shell-nav-mobile"
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-full bg-brand-100"
+                            transition={INDICATOR_SPRING}
+                          />
+                        )}
+                        <Icon className="relative size-5" />
+                        {item.alert ? (
+                          <span
+                            aria-label={`${item.alert} chat web belum dibaca`}
+                            className="absolute right-1.5 top-0.5 size-2.5 rounded-full border-2 border-white bg-danger"
+                          />
+                        ) : null}
+                      </span>
+                      <span className="max-w-full truncate">{item.shortLabel}</span>
+                    </>
+                  )}
+                </NavLink>
+              </li>
+            );
+          })}
+          {hasOwnerReportTab && (
+            <li className="flex min-w-0">
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={isMobileReportSheetOpen}
+                onClick={handleOpenMobileReports}
+                className={cn(
+                  'flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-0.5 text-[11px] transition-colors duration-150 ease-out',
+                  isLaporanActive ? 'font-bold text-brand-700' : 'font-semibold text-ink-3'
                 )}
-              </div>
-              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
-                Chat WA
-              </span>
-            </>
-          )}
-        </NavLink>
-
-        <NavLink
-          to="/pesanan"
-          className={({ isActive }) =>
-            cn(
-              'flex flex-col items-center justify-center gap-1 h-full relative',
-              isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-800'
-            )
-          }
-        >
-          {({ isActive }) => (
-            <>
-              <List className="w-[20px] h-[20px]" />
-              <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
-                Pesanan
-              </span>
-            </>
-          )}
-        </NavLink>
-
-        {isOwner && (
-          <NavLink
-            to="/rekap-kas"
-            className={({ isActive }) =>
-              cn(
-                'flex flex-col items-center justify-center gap-1 h-full relative',
-                isActive ? 'text-brand-600' : 'text-slate-500 hover:text-slate-800'
-              )
-            }
-          >
-            {({ isActive }) => (
-              <>
-                <TrendingUp className="w-[20px] h-[20px]" />
-                <span className={cn('text-[11px] leading-tight', isActive ? 'font-bold' : 'font-medium')}>
-                  Rekap Kas
+              >
+                <span className="relative flex h-7 w-12 max-w-full items-center justify-center">
+                  {isLaporanActive && (
+                    <motion.span
+                      layoutId="shell-nav-mobile"
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-full bg-brand-100"
+                      transition={INDICATOR_SPRING}
+                    />
+                  )}
+                  <TrendingUp className="relative size-5" />
                 </span>
-              </>
-            )}
-          </NavLink>
-        )}
+                <span className="max-w-full truncate">Laporan</span>
+              </button>
+            </li>
+          )}
+        </ul>
       </nav>
     </div>
   );

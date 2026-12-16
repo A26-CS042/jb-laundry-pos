@@ -3,8 +3,12 @@ import { Check, Scale, Shirt, Sparkles } from 'lucide-react';
 import { Input } from '../ui/input';
 import { cn } from '../../lib/utils';
 import { KiloanWashMode, ServiceTab, SpeedPackage, TariffCatalog } from '../../types/pos';
-import { formatCompactRate, formatRupiah } from '../../utils/format';
-import { getTariffMapForMode } from '../../utils/pricing';
+import { formatCompactRate, formatRupiah, getRoundedWeightPreview } from '../../utils/format';
+import {
+  getActiveSpeedPackages,
+  getTariffMapForMode,
+  isWashModeAvailable,
+} from '../../utils/pricing';
 
 export interface ServiceSelectionCardProps {
   serviceTab: ServiceTab;
@@ -19,10 +23,9 @@ export interface ServiceSelectionCardProps {
   onWashModeChange: (mode: KiloanWashMode) => void;
   onSpeedPackageChange: (pkg: SpeedPackage) => void;
   onWeightInputChange: (raw: string) => void;
+  onWeightBlur?: () => void;
   onHasTreatmentChange: (checked: boolean) => void;
 }
-
-const SPEED_ORDER: SpeedPackage[] = ['REGULER', 'EXPRESS', 'KILAT'];
 
 const WASH_OPTIONS: Array<{
   value: KiloanWashMode;
@@ -59,14 +62,22 @@ export function ServiceSelectionCard({
   onWashModeChange,
   onSpeedPackageChange,
   onWeightInputChange,
+  onWeightBlur,
   onHasTreatmentChange,
 }: ServiceSelectionCardProps): JSX.Element {
   const activeTariffMap = getTariffMapForMode(catalog, washMode);
-
-  const roundingDescription =
-    catalog.rounding.mode === 'FLOOR'
-      ? 'Harga dihitung otomatis dari berat × tarif paket. Total dibulatkan ke bawah ke ribuan terdekat sesuai aturan outlet.'
-      : 'Harga dihitung otomatis dari berat × tarif paket. Total dibulatkan ke ribuan terdekat sesuai aturan outlet.';
+  const roundedWeightPreview = !weightError ? getRoundedWeightPreview(weightInput) : null;
+  const availableWashOptions = WASH_OPTIONS.filter((opt) => isWashModeAvailable(catalog, opt.value));
+  const availablePackages = getActiveSpeedPackages(
+    catalog,
+    serviceTab === 'KILOAN' ? washMode : 'COMPLETE'
+  );
+  const packageGridClass =
+    availablePackages.length === 1
+      ? 'grid-cols-1'
+      : availablePackages.length === 2
+      ? 'grid-cols-2'
+      : 'grid-cols-3';
 
   return (
     <section
@@ -78,9 +89,11 @@ export function ServiceSelectionCard({
         <h2 id="heading-layanan" className="text-base font-semibold text-slate-900 leading-[22.4px]">
           Layanan
         </h2>
-        <span className="text-xs text-slate-500 leading-[18px]">
-          {isLoadingTariffs ? 'Memuat tarif...' : 'Tarif dari Pengaturan Tarif'}
-        </span>
+        {isLoadingTariffs && (
+          <span className="text-xs text-slate-500 leading-[18px]">
+            Memuat tarif...
+          </span>
+        )}
       </div>
 
       {/* Segmented Control: Kiloan vs Satuan */}
@@ -133,9 +146,13 @@ export function ServiceSelectionCard({
             aria-label="Jenis cucian"
             className="flex flex-col gap-2.5"
           >
-            {WASH_OPTIONS.map((opt) => {
+            {availableWashOptions.map((opt) => {
               const isSelected = washMode === opt.value;
               const modeTariff = getTariffMapForMode(catalog, opt.value);
+              const modeActivePkgs = getActiveSpeedPackages(catalog, opt.value);
+              const minActivePrice = Math.min(
+                ...modeActivePkgs.map((pkg) => modeTariff[pkg].pricePerKg)
+              );
               return (
                 <button
                   key={opt.value}
@@ -175,7 +192,7 @@ export function ServiceSelectionCard({
                       isSelected ? 'text-brand-600' : 'text-slate-500'
                     )}
                   >
-                    Mulai {formatRupiah(modeTariff.REGULER.pricePerKg)}/kg
+                    Mulai {formatRupiah(minActivePrice)}/kg
                   </span>
                 </button>
               );
@@ -192,9 +209,9 @@ export function ServiceSelectionCard({
         <div
           role="radiogroup"
           aria-label="Paket waktu pengerjaan"
-          className="grid grid-cols-3 gap-2.5 sm:gap-3"
+          className={cn('grid gap-2.5 sm:gap-3', packageGridClass)}
         >
-          {SPEED_ORDER.map((pkgCode) => {
+          {availablePackages.map((pkgCode) => {
             const tariff = activeTariffMap[pkgCode];
             const isSelected = speedPackage === pkgCode;
             return (
@@ -260,22 +277,33 @@ export function ServiceSelectionCard({
                 inputMode="decimal"
                 value={weightInput}
                 onChange={(e) => onWeightInputChange(e.target.value)}
+                onBlur={onWeightBlur}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    onWeightBlur?.();
+                  }
+                }}
                 placeholder="0,0"
                 trailingAddon="kg"
                 className="tabular-nums"
-                helperText="Wajib diisi, lebih dari 0 kg."
+                helperText={
+                  roundedWeightPreview
+                    ? `Dibulatkan otomatis menjadi ${roundedWeightPreview} kg.`
+                    : 'Maksimal 50 kg, hingga 2 angka di belakang koma (contoh: 3,25 → 3,2; 3,26 → 3,3).'
+                }
                 error={weightError}
               />
             </div>
 
             <div className="flex-1 w-full sm:pt-[26px]">
               <div className="bg-slate-100 rounded-lg px-3 py-2.5 text-xs text-slate-500 leading-[18px]">
-                {roundingDescription}
+                Harga dihitung otomatis dari berat × tarif paket.
               </div>
             </div>
           </div>
 
-          {washMode !== 'IRON_ONLY' && (
+          {washMode === 'COMPLETE' && catalog.treatmentActive && (
             <label
               htmlFor="additional-treatment"
               className={cn(

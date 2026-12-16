@@ -3,9 +3,13 @@ import assert from 'node:assert/strict';
 import {
   businessDateKey,
   extractOrderCodeFromText,
+  extractTrackingCodeFromText,
+  generateTrackingCode,
   nextOrderCode,
   normalizeOrderCode,
+  normalizeTrackingCode,
   orderCodePrefix,
+  TRACKING_CODE_ALPHABET,
 } from '../src/utils/orderCode';
 
 test('uses the Jakarta date, not the UTC date', () => {
@@ -79,4 +83,47 @@ test('extractOrderCodeFromText extracts only complete order codes from free text
   for (const input of nonMatches) {
     assert.equal(extractOrderCodeFromText(input), null, `"${input}" should not match`);
   }
+});
+
+test('generateTrackingCode produces 8-char unambiguous JBLXXXXX codes', () => {
+  const allowed = new Set(TRACKING_CODE_ALPHABET.split(''));
+  const seen = new Set<string>();
+  for (let i = 0; i < 100; i += 1) {
+    const code = generateTrackingCode();
+    assert.equal(code.length, 8);
+    assert.ok(code.startsWith('JBL'));
+    for (const ch of code.slice(3)) {
+      assert.ok(allowed.has(ch), `unexpected char "${ch}" in ${code}`);
+      assert.ok(!'0O1I'.includes(ch), `ambiguous char "${ch}" in ${code}`);
+    }
+    seen.add(code);
+  }
+  assert.ok(seen.size > 90, 'generated tracking codes should be highly unique');
+});
+
+test('normalizeTrackingCode and extractTrackingCodeFromText accept 8-char tracking codes and reject sequential order codes', () => {
+  assert.equal(normalizeTrackingCode('JBL7K9M2'), 'JBL7K9M2');
+  assert.equal(normalizeTrackingCode(' #jbl7k9m2 '), 'JBL7K9M2');
+  assert.equal(normalizeTrackingCode('jbl-7k9m2'), 'JBL7K9M2');
+
+  for (const rejected of [
+    '',
+    'JBL',
+    'JBL7K9M',
+    'JBL7K9M2A',
+    'JBL0K9M2',
+    'JBLOK9M2',
+    'JBL1K9M2',
+    'JBLIK9M2',
+    'JBL-20261208-003',
+    '#jbl-20261208-003',
+    'Pelanggan Demo',
+  ]) {
+    assert.equal(normalizeTrackingCode(rejected), null, `expected null for ${rejected}`);
+  }
+
+  assert.equal(extractTrackingCodeFromText('Cek status cucian #jbl7k9m2 ya kak'), 'JBL7K9M2');
+  assert.equal(extractTrackingCodeFromText('Cek JBL7K9M2.'), 'JBL7K9M2');
+  assert.equal(extractTrackingCodeFromText('Cek nota JBL-20261208-003'), null);
+  assert.equal(extractTrackingCodeFromText('Cek JBL0K9M2'), null);
 });

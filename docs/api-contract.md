@@ -52,10 +52,11 @@ Tarif diambil dari tabel `services`, aturan pembulatan dari tabel `settings` (`p
 | --- | --- |
 | `BIASA` | `round(weight_kg × tarif_laundry) + biaya flat layanan tambahan` |
 | `BIASA` + `laundry_type = KHUSUS` | `round(weight_kg × tarif_setrika)` (wajib `SETRIKA` / `SETRIKA_EXPRESS` / `SETRIKA_KILAT`) |
+| `BIASA` + `REGULER` + `LAINNYA` | `round(weight_kg × tarif_cuci_saja)` (mengikuti `ADDITIONAL_SERVICE:LAINNYA`, default Rp5.000/kg, SLA 48 jam) |
 | `SATUAN` | `satuan_price` (input manual kasir) |
 | `BIASA_SATUAN` | biaya kiloan `BIASA` + `satuan_price` |
 
-Biaya flat per nota hanya untuk layanan tambahan ber-`pricing_unit = PER_ORDER` (saat ini `TREATMENT` +Rp10.000). Varian setrika di luar `KHUSUS` hanya label dan tidak menambah biaya, sesuai rumus Project Hub. Untuk `SATUAN`, `additional_service` hanya label; nominal sudah termasuk di `satuan_price`.
+Biaya flat per nota hanya untuk layanan tambahan ber-`pricing_unit = PER_ORDER` (saat ini `TREATMENT` +Rp10.000). Varian setrika di luar `KHUSUS` hanya label dan tidak menambah biaya, sesuai rumus Project Hub. Untuk `SATUAN`, `additional_service` hanya label; nominal sudah termasuk di `satuan_price`. Pembulatan kiloan di backend dan pratinjau kasir menggunakan mode `NEAREST` (half-up: Rp24.500 → Rp25.000) atau `FLOOR` sesuai tabel `settings`.
 
 Frontend boleh menampilkan pratinjau harga memakai `GET /services`, tetapi nilai yang tersimpan selalu hasil hitungan backend.
 
@@ -67,9 +68,9 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 
 | Akses | Endpoint |
 | --- | --- |
-| Publik | `GET /health`, `GET /services`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
-| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `POST /transactions`, `POST /ai/parse-whatsapp`, `GET /customers`, `GET /customers/:phone/churn-risk` |
-| Pemilik (`OWNER`) | `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
+| Publik | `GET /health`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
+| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `GET /transactions`, `POST /transactions`, `POST /ai/parse-whatsapp`, `POST /ai/draft-message`, `GET /customers`, `GET /customers/:phone/churn-risk` |
+| Pemilik (`OWNER`) | `GET /services?include_inactive=true`, `PATCH /services/:id`, `PATCH /settings`, `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
 
 Tanpa token `401`, peran tidak sesuai `403`. Autentikasi dicek sebelum validasi Joi, jadi request anonim tidak menerima detail validasi.
 
@@ -112,22 +113,76 @@ Profil pengguna yang sedang login, `{ "id", "name", "email", "role" }`, untuk me
 
 ### `GET /services`
 
-Katalog tarif aktif dan aturan pembulatan.
+Katalog tarif aktif dan aturan pembulatan. Mendukung query opsional `?include_inactive=true` khusus akun `OWNER` (`403` jika diakses publik atau `STAFF`) untuk melihat layanan yang sedang dinonaktifkan agar dapat diaktifkan kembali.
 
 ```json
 {
   "status": "success",
   "data": {
     "laundry_types": [
-      { "code": "REGULER", "name": "Cuci Komplit Reguler", "pricing_unit": "PER_KG", "price": 7000, "default_duration_hours": 72 }
+      {
+        "id": "uuid",
+        "dimension": "LAUNDRY_TYPE",
+        "code": "REGULER",
+        "name": "Cuci Komplit Reguler",
+        "pricing_unit": "PER_KG",
+        "price": 7000,
+        "default_duration_hours": 72,
+        "is_active": true
+      }
     ],
     "additional_services": [
-      { "code": "TREATMENT", "name": "Treatment Noda / Khusus", "pricing_unit": "PER_ORDER", "price": 10000, "default_duration_hours": null }
+      {
+        "id": "uuid",
+        "dimension": "ADDITIONAL_SERVICE",
+        "code": "TREATMENT",
+        "name": "Treatment Noda / Khusus",
+        "pricing_unit": "PER_ORDER",
+        "price": 10000,
+        "default_duration_hours": null,
+        "is_active": true
+      }
     ],
     "rounding": { "mode": "NEAREST", "unit": 1000 }
   }
 }
 ```
+
+### `PATCH /services/:id` (`OWNER`)
+
+Memperbarui tarif, nama tampil, SLA, atau status aktif layanan berdasarkan UUID. Tidak tersedia endpoint `POST /services` atau `DELETE /services/:id` karena 10 kombinasi dimensi/kode sudah ter-seed sesuai enum kontrak POS dan analitik. Perubahan tarif tidak memengaruhi nilai nota order yang sudah terbit (snapshot disimpan di tabel `orders`).
+
+| Field | Tipe | Aturan |
+| --- | --- | --- |
+| `name` | string | opsional, trim, 3–100 karakter |
+| `price` | integer | opsional; terkunci `0` untuk `LAUNDRY_TYPE:KHUSUS` dan `ADDITIONAL_SERVICE:TIDAK_ADA`; `500..500000` untuk `PER_KG` berbayar (termasuk `ADDITIONAL_SERVICE:LAINNYA` = Cuci Kering / Cuci Saja); `0..1000000` untuk `PER_ORDER` (`TREATMENT`) |
+| `default_duration_hours` | integer \| null | opsional; `1..720` jam atau `null` |
+| `is_active` | boolean | opsional; `LAUNDRY_TYPE:REGULER`, `LAUNDRY_TYPE:KHUSUS`, `ADDITIONAL_SERVICE:TIDAK_ADA`, dan `ADDITIONAL_SERVICE:LAINNYA` dilarang bernilai `false` |
+
+Minimal satu field wajib dikirim (`400` bila kosong atau `:id` bukan UUID; `404` bila layanan tidak ditemukan; `422` bila melanggar guard struktural/rentang tarif).
+
+### `GET /settings` (`STAFF` & `OWNER`)
+
+Membaca pengaturan pembulatan harga aktif dari tabel `settings` (respons dengan `Cache-Control: no-store`):
+
+```json
+{
+  "status": "success",
+  "data": {
+    "price_rounding_mode": "NEAREST",
+    "price_rounding_unit": 1000
+  }
+}
+```
+
+### `PATCH /settings` (`OWNER`)
+
+Memperbarui pengaturan pembulatan harga secara atomik via `prisma.$transaction`. Body hanya menerima strict allowlist berikut (minimal satu field wajib diisi):
+
+| Field | Tipe | Aturan |
+| --- | --- | --- |
+| `price_rounding_mode` | string | opsional, salah satu dari `'NEAREST'` atau `'FLOOR'` |
+| `price_rounding_unit` | integer | opsional, salah satu dari `1`, `100`, `500`, atau `1000` |
 
 ### `POST /orders`
 
@@ -140,7 +195,7 @@ Katalog tarif aktif dan aturan pembulatan.
 | `clothing_type` | enum | wajib |
 | `laundry_type` | enum | wajib |
 | `additional_service` | enum | default `TIDAK_ADA`; wajib varian setrika bila `laundry_type = KHUSUS` |
-| `weight_kg` | number | `BIASA`/`BIASA_SATUAN`: wajib `> 0`, maks 999.99, 2 desimal. `SATUAN`: `0` atau dikosongkan |
+| `weight_kg` | number | `BIASA`/`BIASA_SATUAN`: wajib `> 0`, maks 50, 2 desimal. `SATUAN`: `0` atau dikosongkan |
 | `satuan_price` | integer | `SATUAN`/`BIASA_SATUAN`: wajib `> 0`. `BIASA`: `0` atau dikosongkan |
 | `notes` | string \| null | opsional, maks 500 |
 | `raw_whatsapp_text`, `ai_intent_result`, `ai_extracted_metadata` | — | opsional, diisi bila order berasal dari parser WA |
@@ -167,6 +222,7 @@ Respons `201`:
   "data": {
     "id": "uuid",
     "order_code": "JBL-20261127-001",
+    "tracking_code": "JBL7K9M2",
     "customer_name": "Pelanggan Demo 1",
     "customer_phone": "081200000001",
     "clothing_type": "BIASA",
@@ -191,7 +247,7 @@ Respons `201`:
 }
 ```
 
-`price_per_kg`, `kiloan_subtotal`, `additional_fee`, dan `satuan_price` adalah snapshot saat order dibuat; perubahan tarif berikutnya tidak mengubah nota lama. `order_code` berurutan per tanggal WIB.
+`price_per_kg`, `kiloan_subtotal`, `additional_fee`, dan `satuan_price` adalah snapshot saat order dibuat; perubahan tarif berikutnya tidak mengubah nota lama. `order_code` berurutan per tanggal WIB untuk pencatatan kasir, sedangkan `tracking_code` berisi 8 karakter acak (`JBL` + 5 karakter dari alfabet 32 karakter bebas ambigu tanpa `0/O/1/I`) untuk pelacakan status publik.
 
 `estimated_completion_at` juga di-snapshot saat order dibuat dari SLA tarif (`default_duration_hours`; `KHUSUS` memakai SLA varian setrika) dengan `estimate_source = "SLA"`, jadi SLA yang diedit kemudian tidak menggeser estimasi nota lama. Bila tarif belum punya SLA, keduanya `null`. `customer_phone` selalu disimpan dalam format `08…` (`+62812…`, `62812…`, dan `0062812…` menjadi `0812…`).
 
@@ -202,7 +258,7 @@ Respons `201`:
 | `page` | default 1 |
 | `limit` | default 20, maks 100 |
 | `order_status`, `payment_status`, `order_source` | enum, opsional |
-| `q` | opsional, maks 100 karakter. Dicari di `order_code` (kode utuh boleh diawali `#`, huruf kecil, atau berspasi; potongan kode juga cocok), `customer_name` (sebagian, tidak peka huruf besar/kecil), dan `customer_phone` (minimal 4 digit; ketikan `62…`/`+62…` ikut dicocokkan ke format `08…`) |
+| `q` | opsional, maks 100 karakter. Dicari di `order_code` (kode utuh boleh diawali `#`, huruf kecil, atau berspasi; potongan kode juga cocok), `tracking_code` (kode lacak 8 karakter `JBLXXXXX`, boleh diawali `#` atau huruf kecil), `customer_name` (sebagian, tidak peka huruf besar/kecil), dan `customer_phone` (minimal 4 digit; ketikan `62…`/`+62…` ikut dicocokkan ke format `08…`) |
 | `from`, `to` | opsional, `YYYY-MM-DD` WIB berdasarkan tanggal order dibuat. Maks 366 hari; `to` sebelum `from` ditolak `400`. Hanya `to` → `from` = 30 hari sebelumnya; hanya `from` → `to` = hari ini |
 | `sort_by` | `created_at` (default), `estimated_completion_at` (order tanpa estimasi selalu di akhir), `total_price` |
 | `sort_order` | `desc` (default) atau `asc` |
@@ -269,7 +325,22 @@ Respons `200`:
 
 Penolakan: `400` ID/body tidak valid, `401` belum login, `403` `STAFF` memakai `allow_unpaid_completion`, `404` pesanan tidak ada, `409` status sudah final, transisi tidak ada di tabel (dengan `errors[0].field = "order_status"` berisi daftar tujuan yang diizinkan), pembatalan pesanan yang sudah dibayar, penyelesaian pesanan belum lunas, atau bentrok dengan kasir lain (coba lagi).
 
+### `GET /transactions` (`STAFF` & `OWNER`)
+
+Ledger pembayaran terpaginasi untuk memeriksa riwayat kas masuk (`Cache-Control: no-store`), diurutkan `paid_at DESC, created_at DESC`.
+
+Query opsional:
+- `page` (default `1`), `limit` (default `20`, maks `100`)
+- `from`, `to` (`YYYY-MM-DD` WIB pada `paid_at`, rentang maks 366 hari)
+- `payment_method` (`CASH`, `QRIS`, `BCA_TRANSFER`), `order_id` (UUID), `recorded_by` (UUID)
+- `q` (pencarian teks di `order_code`, `customer_name`, atau `notes`, maks 100 karakter)
+- `include_cancelled` (boolean, default `false` — menyembunyikan transaksi dari order `CANCELLED`)
+
+Setiap item mengembalikan transaksi beserta ringkasan `order` (`id`, `order_code`, `tracking_code`, `customer_name`, `order_status`, `payment_status`, `total_price`) dan `recorder` (`id`, `name`, `role`), serta `meta: { page, limit, total, total_pages, total_amount }` (`total_amount` menjumlahkan seluruh item yang cocok di semua halaman).
+
 ### `POST /transactions`
+
+Header opsional: `Idempotency-Key` (`^[A-Za-z0-9_-]{8,100}$`, diizinkan di CORS `allowedHeaders`; `400` bila diisi namun format tidak valid).
 
 | Field | Tipe | Aturan |
 | --- | --- | --- |
@@ -278,22 +349,57 @@ Penolakan: `400` ID/body tidak valid, `401` belum login, `403` `STAFF` memakai `
 | `amount` | integer | wajib `> 0`, tidak boleh melebihi sisa tagihan |
 | `notes` | string \| null | opsional, maks 255 |
 
-Pembayaran boleh dicicil. Order berubah menjadi `PAID` saat total pembayaran = `total_price`. Kembalian tunai tidak dicatat; kirim nominal tagihan, bukan uang yang diterima.
+Pembayaran boleh dicicil. Order berubah menjadi `PAID` saat total pembayaran = `total_price`. Kembalian tunai tidak dicatat; kirim nominal tagihan, bukan uang yang diterima. Bila `Idempotency-Key` sudah pernah dipakai untuk `(order_id, payment_method, amount)` yang identik (termasuk saat retry sekuensial atau race condition `P2002`), server mengembalikan `200 OK` dengan header `Idempotency-Replayed: true` (diekspos via CORS `exposedHeaders`) dan payload transaksi yang sama tanpa mencatat pembayaran ganda; bila payload berbeda, server mengembalikan `409 Conflict`.
 
-Respons `201`:
+Respons `201` (atau `200` bila replayed):
 
 ```json
 {
   "status": "success",
   "message": "Pembayaran tercatat. Pesanan JBL-20261127-001 lunas.",
   "data": {
-    "transaction": { "id": "uuid", "order_id": "uuid", "payment_method": "CASH", "amount": 35000, "paid_at": "…" },
+    "transaction": { "id": "uuid", "order_id": "uuid", "payment_method": "CASH", "amount": 35000, "idempotency_key": null, "paid_at": "…" },
     "order": { "id": "uuid", "order_code": "JBL-20261127-001", "total_price": 35000, "amount_paid": 35000, "amount_due": 0, "payment_status": "PAID" }
   }
 }
 ```
 
-Penolakan: `409` bila order sudah lunas atau dibatalkan, `422` bila `amount` melebihi sisa tagihan.
+Penolakan: `400` jika payload atau `Idempotency-Key` tidak valid, `409` bila order sudah lunas/dibatalkan atau `Idempotency-Key` bentrok dengan payload berbeda, `422` bila `amount` melebihi sisa tagihan.
+
+### `GET /orders/track/:code` (publik)
+
+Pelacakan status cucian dan rincian layanan/tagihan untuk halaman utama pelanggan (`chatRateLimiter`, header `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow`). `:code` **hanya** menerima kode lacak 8 karakter `JBLXXXXX` (contoh: `JBL7K9M2`; toleransi spasi/`-` setelah `JBL`, `#`, dan huruf kecil) atau UUID order. Kode nota sekuensial (`JBL-YYYYMMDD-NNN`), kode parsial, atau nama pelanggan ditolak `400`; pesanan tidak ada mengembalikan `404`.
+
+- `matched_by: "TRACKING_CODE"`: **bebas PII** — tidak memuat `id`, `receipt_url`, `customer_name`, `customer_phone`, `pickup_address`, maupun `notes`.
+- `matched_by: "ORDER_ID"`: pemegang UUID mendapat `id` dan `receipt_url` (tanpa data pribadi lain).
+- Jika `estimated_completion_at` di database `null`, dihitung memakai fallback SLA tabel `services`.
+
+```json
+{
+  "status": "success",
+  "data": {
+    "matched_by": "TRACKING_CODE",
+    "order_code": "JBL-20261212-001",
+    "tracking_code": "JBL7K9M2",
+    "order_status": "READY",
+    "order_source": "WHATSAPP",
+    "status_reason": null,
+    "payment_status": "PAID",
+    "created_at": "2026-12-12T03:00:00.000Z",
+    "estimated_completion_at": "2026-12-15T03:00:00.000Z",
+    "service": {
+      "clothing_type": "BIASA_SATUAN",
+      "laundry_type": "REGULER",
+      "laundry_type_name": "Cuci Komplit Reguler",
+      "additional_service": "TREATMENT",
+      "additional_service_name": "Treatment Noda / Khusus",
+      "weight_kg": 3.5
+    },
+    "pricing": { "price_per_kg": 7000, "kiloan_subtotal": 25000, "additional_fee": 10000, "satuan_price": 45000, "total_price": 80000 },
+    "payment": { "status": "PAID", "amount_paid": 80000, "amount_due": 0, "methods": ["CASH", "QRIS"] }
+  }
+}
+```
 
 ### `GET /orders/:id/receipt` (publik)
 
@@ -305,6 +411,7 @@ Data nota digital untuk halaman `/nota/:orderId`. Dapat dibuka siapa pun yang me
   "data": {
     "id": "uuid",
     "order_code": "JBL-20261127-001",
+    "tracking_code": "JBL7K9M2",
     "business_name": "JB Laundry",
     "customer_name": "Pelanggan Demo 1",
     "customer_phone_masked": "0812****0001",
@@ -339,8 +446,9 @@ Tautan `wa.me` siap buka untuk tombol "Kirim WhatsApp" di layar kasir. Memuat no
   "data": {
     "order_id": "uuid",
     "order_code": "JBL-20261127-001",
+    "tracking_code": "JBL7K9M2",
     "wa_number": "6281200000001",
-    "text": "Halo Kak Pelanggan Demo 1,\nterima kasih sudah mempercayakan cucian ke JB Laundry.\n\nNo. Nota: JBL-20261127-001\nLayanan: Cuci Komplit Reguler (3,5 kg)\nTambahan: Treatment Noda / Khusus\nTotal: Rp35.000\nPembayaran: Belum dibayar\nEstimasi selesai: Senin, 30 November 2026 pukul 10.00 WIB\n\nNota digital: http://localhost:5173/nota/uuid",
+    "text": "Halo Kak Pelanggan Demo 1,\nterima kasih sudah mempercayakan cucian ke JB Laundry.\n\nNo. Nota: JBL-20261127-001\nKode Lacak: JBL7K9M2\nLayanan: Cuci Komplit Reguler (3,5 kg)\nTambahan: Treatment Noda / Khusus\nTotal: Rp35.000\nPembayaran: Belum dibayar\nEstimasi selesai: Senin, 30 November 2026 pukul 10.00 WIB\n\nNota digital: http://localhost:5173/nota/uuid",
     "url": "https://wa.me/6281200000001?text=Halo%20Kak%20...",
     "receipt_url": "http://localhost:5173/nota/uuid"
   }
@@ -422,9 +530,9 @@ Default: 30 hari terakhir. Distribusi order per `laundry_type`, `clothing_type`,
 }
 ```
 
-#### `GET /dashboard/load-projection?date`
+#### `GET /dashboard/load-projection?date&days`
 
-Default: besok. Meneruskan prediksi Demand Forecasting dari FastAPI (`POST /api/v1/predict-demand` dengan payload `{ n_days, history, as_of }` dari riwayat 21 hari terakhir di PostgreSQL, timeout 2000 ms). Bila layanan DS gagal atau offline, dipakai baseline rata-rata 4 hari yang sama di minggu-minggu sebelumnya (hari tanpa order dihitung 0); bila belum ada riwayat sama sekali, nilainya `null`.
+Default (tanpa `date`): memproyeksikan **7 hari ke depan** dimulai besok (`n_days = 7`, bisa diubah lewat query opsional `days=1..7`) dengan `as_of = hari ini`. Jika `date` disertakan dalam rentang 1–7 hari ke depan, `n_days` minimal mengikuti horizon `date` (`days` opsional untuk memperpanjang hingga 7). Jika riwayat 21 hari di PostgreSQL masih kosong, backend **tidak** memanggil FastAPI agar tidak memakai dataset bawaan (`default_csv`), dan bila FastAPI mengembalikan `data_source = "default_csv"` tetap ditolak ke fallback baseline rata-rata 4 hari yang sama sebelumnya (atau `null` bila belum ada riwayat).
 
 ```json
 {
@@ -636,35 +744,64 @@ Tanpa pelanggan yang cocok: `200`, `data: []`, `total_candidates: 0`. `STAFF` �
 
 Menerima `{ "raw_chat_text": "…" }`, memvalidasi dengan Joi (minimal 3 karakter), lalu meneruskan ke `POST /api/v1/parse-chat` FastAPI dan mencatat hasilnya ke `ai_parsing_logs`. Format entitas sudah selaras dengan model 3-dimensi DS (`clothing_type`, `laundry_type`, `additional_service`, `service_name`, `estimated_weight_kg`, `pickup_address`, `notes`, `needs_manual_review`) serta 5 intent (`PEMESANAN`, `TANYA_STATUS`, `TANYA_TARIF`, `KELUHAN`, `OUT_OF_DOMAIN`).
 
+### `POST /ai/draft-message` (`STAFF` & `OWNER`, `Cache-Control: no-store`)
+
+Generator draf pesan WhatsApp kontekstual (zero-emoji) dengan timeout khusus LLM `FASTAPI_LLM_TIMEOUT_MS` (default `6000` ms, di-clamp maksimal `7000` ms tanpa auto-retry). Mendukung 3 mode:
+
+1. **Berbasis `order_id` (`ORDER_CONFIRMATION` default | `READY_PICKUP` | `PAYMENT_REMINDER`):** auto-hydrate data order, `receipt_url`, dan `wa_number` dari PostgreSQL. Untuk `ORDER_CONFIRMATION`, memanggil FastAPI `/api/v1/draft-message`, menyisipkan `receipt_url`, dan fallback ke `buildWhatsAppText(receipt)` bila FastAPI offline/timeout (`source: "FALLBACK_RECEIPT"`). Untuk `READY_PICKUP` / `PAYMENT_REMINDER`, menyusun template lokal berbasis `amount_due` dan `receipt_url` (`source: "LOCAL_TEMPLATE"`).
+2. **Retensi Pelanggan (`context: "CHURN_WINBACK"`):** menerima `customer_phone` dan/atau `customer_name` (serta `recency_hari` opsional). Bila `customer_phone` dikirim, nama terbaru dan `recency_hari` di-hydrate dari order non-`CANCELLED` terakhir di database.
+3. **Mode Manual (`ORDER_CONFIRMATION` tanpa `order_id`):** menerima `customer_name`, `service_name`, `total_price`, `estimated_completion`, `payment_status` (`LUNAS` / `BELUM_LUNAS`), serta opsional `order_code` & `customer_phone`, dengan fallback template lokal terstruktur zero-emoji bila FastAPI offline.
+
+Respons `200`:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "context": "ORDER_CONFIRMATION",
+    "order_id": "uuid",
+    "order_code": "JBL-20261215-001",
+    "draft_text": "…",
+    "wa_link": "https://wa.me/62812…",
+    "receipt_url": "https://…/nota/uuid",
+    "is_fallback": false,
+    "source": "FASTAPI_LLM"
+  },
+  "meta": { "is_fallback": false }
+}
+```
+
 ### `POST /ai/predict-churn`
 
 Menerima 11 fitur perilaku pelanggan DS (`frequency`, `total_belanja_rp`, `rata_belanja_rp`, `total_berat_kg`, `rata_berat_kg`, `rasio_express_kilat`, `rasio_satuan`, `freq_layanan_tambahan`, `rata_jeda_hari`, `recency_hari`, `tenure_hari`) dan meneruskannya ke `POST /api/v1/predict-churn` FastAPI. Bila FastAPI offline/timeout, memakai heuristik fallback deterministik berdasarkan `recency_hari` dan `frequency`. Untuk pelanggan yang sudah tercatat, frontend cukup memakai `GET /customers/:phone/churn-risk` atau `GET /customers/churn-risk`, yang menghitung 11 fitur ini otomatis dari riwayat order.
 
 ### `POST /chat` (proxy chatbot website, publik)
 
-Menerima `{ "session_id": "…", "messages": [{ "role": "user" | "assistant", "content": "…" }] }` (atau `{ "message": "…", "session_id": "…" }`), meneruskannya ke `POST /api/v1/chat` FastAPI (UDRIL + Adaptive FAISS RAG + Server-Driven UI blocks), mencatat log intent ke `ai_parsing_logs`, serta mengembalikan balasan beserta `blocks`, `quick_replies`, `server_action`, `server_action_result`, dan fallback lokal bila layanan AI offline.
+Menerima `{ "session_id": "…", "messages": [{ "role": "user" | "assistant", "content": "…" }] }` (atau `{ "message": "…", "session_id": "…" }`), meneruskannya ke `POST /api/v1/chat` FastAPI (UDRIL + Adaptive FAISS RAG + Server-Driven UI blocks) dengan timeout khusus `FASTAPI_CHAT_TIMEOUT_MS` (default `9000` ms), mencatat log intent ke `ai_parsing_logs`, serta mengembalikan balasan beserta `blocks`, `quick_replies`, `server_action`, `server_action_result`, dan fallback lokal bila layanan AI offline.
+
+Pada fallback lokal: pertanyaan FAQ operasional (jam buka, lokasi/pick-up, metode pembayaran) dan sapaan dipetakan ke intent `INFO_FAQ`, sedangkan `TANYA_TARIF` memuat tarif aktif dari tabel `services` (`price > 0`, `meta.kb_source: "db_dynamic_fallback"`) dan jatuh ke tarif statis bila basis data gagal dibaca (`"local_static_fallback"`), memisahkan sub-tabel Kiloan, Setrika/Treatment, dan Satuan/Dry Clean.
 
 #### `server_action_result` untuk `LOOKUP_ORDER`
 
-Endpoint ini publik, jadi `LOOKUP_ORDER` dari FastAPI hanya dieksekusi dengan referensi pesanan yang exact di `server_action.order_id`, dan hasilnya maksimal satu pesanan. `server_action.customer_name` diabaikan: potongan nama tidak pernah dipakai untuk mencari pesanan, sehingga input generik atau parsial tidak mengembalikan data pelanggan lain.
+Endpoint ini publik, jadi `LOOKUP_ORDER` dari FastAPI hanya dieksekusi dengan referensi pesanan yang exact di `server_action.order_id` (atau diekstrak dari pesan user terakhir bila FastAPI mengirim `LOOKUP_ORDER` dengan `order_id` kosong), dan hasilnya maksimal satu pesanan. `server_action.customer_name` diabaikan: potongan nama tidak pernah dipakai untuk mencari pesanan, sehingga input generik atau parsial tidak mengembalikan data pelanggan lain.
 
 | `server_action.order_id` | Hasil |
 | --- | --- |
-| UUID order (dari tautan nota `/nota/:id`) | `matched_by: "ORDER_ID"`, ringkasan nota: `id`, `order_code`, `customer_name`, `order_status`, `payment_status`, `total_price`, `created_at`, `receipt_url` |
-| Kode nota utuh `JBL-YYYYMMDD-NNN`; boleh diawali `#`, huruf kecil, atau dipisah spasi | `matched_by: "ORDER_CODE"`, status saja: `order_code`, `order_status`, `payment_status`, `created_at` |
+| UUID order (dari tautan nota `/nota/:id`) | `matched_by: "ORDER_ID"`, ringkasan nota: `id`, `order_code`, `tracking_code`, `customer_name`, `order_status`, `payment_status`, `total_price`, `created_at`, `receipt_url` |
+| Kode lacak 8 karakter `JBLXXXXX` (contoh: `JBL7K9M2`; boleh diawali `#`, huruf kecil, atau `JBL-XXXXX`) | `matched_by: "TRACKING_CODE"`, status saja: `order_code`, `tracking_code`, `order_status`, `payment_status`, `created_at` |
 | Kosong, termasuk bila FastAPI hanya mengirim `customer_name` | `found: false`, `reason: "ORDER_REFERENCE_REQUIRED"`, tanpa query database |
-| Bentuk lain (potongan kode, `JB-205`, nama, wildcard `%`) | `found: false`, `reason: "INVALID_ORDER_REFERENCE"`, tanpa query database |
+| Bentuk lain (kode nota sekuensial `JBL-YYYYMMDD-NNN`, potongan kode, `JB-205`, nama, wildcard `%`) | `found: false`, `reason: "INVALID_ORDER_REFERENCE"`, tanpa query database |
 
-Kode nota berurutan per hari sehingga mudah ditebak, maka pencarian dengan kode nota tidak mengembalikan UUID, `receipt_url`, nama pelanggan, maupun nominal tagihan. `reason` lain: `NOT_FOUND` (format valid, pesanan tidak ada) dan `LOOKUP_UNAVAILABLE` (basis data gagal dibaca). Saat `found: true`, `reason` bernilai `null`.
+Kode lacak acak 8 karakter mencegah enumerasi, namun pencarian publik lewat kode lacak tetap tidak mengembalikan UUID, `receipt_url`, nama pelanggan, maupun nominal tagihan. `reason` lain: `NOT_FOUND` (format valid, pesanan tidak ada) dan `LOOKUP_UNAVAILABLE` (basis data gagal dibaca). Saat `found: true`, `reason` bernilai `null`.
 
 ```json
 {
   "type": "LOOKUP_ORDER",
   "found": true,
-  "matched_by": "ORDER_CODE",
+  "matched_by": "TRACKING_CODE",
   "reason": null,
   "orders": [
-    { "order_code": "JBL-20261208-003", "order_status": "PROCESSING", "payment_status": "UNPAID", "created_at": "2026-12-08T03:00:00.000Z" }
+    { "order_code": "JBL-20261208-003", "tracking_code": "JBL7K9M2", "order_status": "PROCESSING", "payment_status": "UNPAID", "created_at": "2026-12-08T03:00:00.000Z" }
   ]
 }
 ```
@@ -676,5 +813,6 @@ Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP)
 - `created_by` (order), `recorded_by` (transaksi), dan `requested_by` (log `POST /ai/parse-whatsapp`) diisi otomatis dari pengguna yang login. Log `POST /chat` publik tetap `null`.
 - `JWT_SECRET` wajib diisi (minimal 32 karakter). Atribut cookie sesi diatur lewat `AUTH_COOKIE_NAME`, `AUTH_COOKIE_SAMESITE`, `AUTH_COOKIE_SECURE`, dan `AUTH_COOKIE_DOMAIN` (lihat `backend/.env.example`).
 - Alamat tautan nota memakai `PUBLIC_WEB_URL` (default sama dengan `CLIENT_ORIGIN`); nama usaha di nota memakai `BUSINESS_NAME`.
-- Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`).
-- Migrasi `20261209101655_order_lifecycle_sla_snapshot` menambah `estimate_source` dan `status_reason`, tiga indeks `orders`, serta menormalkan `customer_phone` lama ke format `08…` sekali jalan. Jalankan `npx prisma migrate dev` (lokal) atau `npx prisma migrate deploy` setelah pull.
+- Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`), kecuali `POST /ai/draft-message` memakai `FASTAPI_LLM_TIMEOUT_MS` (default 6000 ms, maks 7000 ms) dan `POST /chat` memakai `FASTAPI_CHAT_TIMEOUT_MS` (default 9000 ms).
+- Migrasi `20261209101655_order_lifecycle_sla_snapshot` menambah `estimate_source` dan `status_reason`, tiga indeks `orders`, serta menormalkan `customer_phone` lama ke format `08…` sekali jalan.
+- Migrasi `20261214140000_add_order_tracking_code` menambah kolom unik `orders.tracking_code` (`VARCHAR(16) NOT NULL`) dan melakukan backfill kode lacak acak 8 karakter (`JBLXXXXX`) sekali jalan untuk seluruh order lama. Jalankan `npx prisma migrate dev` (lokal) atau `npx prisma migrate deploy` setelah pull.

@@ -43,7 +43,7 @@ export function ChatComposerBar({
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={handleKeyDown}
         placeholder={
-          isSending ? 'Menunggu balasan asisten…' : 'Tulis pesan atau kode nota (JBL-YYYYMMDD-NNN)…'
+          isSending ? 'Menunggu balasan asisten…' : 'Tulis pesan atau kode lacak (cth. JBL7K9M2)…'
         }
         aria-label="Tulis pesan untuk Asisten JB Laundry"
         className={cn(

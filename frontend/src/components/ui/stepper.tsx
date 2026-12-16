@@ -30,7 +30,8 @@ export function Stepper({
   return (
     <div
       className={cn(
-        'h-10 rounded-lg border border-slate-300 bg-white inline-flex items-center overflow-hidden shrink-0 select-none',
+        'inline-flex h-11 shrink-0 items-center overflow-hidden rounded-inset border border-field bg-white',
+        value > 0 && 'border-brand-600',
         className
       )}
     >
@@ -39,14 +40,17 @@ export function Stepper({
         onClick={() => canDecrease && onChange(value - 1)}
         disabled={!canDecrease}
         aria-label={`Kurangi ${itemLabel}`}
-        className="w-10 h-full shrink-0 flex items-center justify-center text-slate-700 hover:bg-slate-50 active:bg-slate-100 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+        className="flex h-full w-11 shrink-0 items-center justify-center text-ink-2 transition-colors duration-150 ease-out hover:bg-canvas enabled:active:bg-brand-100 disabled:cursor-not-allowed disabled:opacity-35 [&_svg]:size-4"
       >
-        <Minus className="w-4 h-4" strokeWidth={2.2} />
+        <Minus />
       </button>
       <span
         aria-live="polite"
         aria-label={`Jumlah ${itemLabel}: ${value}`}
-        className="flex-1 min-w-[36px] h-full border-x border-slate-200 flex items-center justify-center text-[15px] font-bold text-slate-900 tabular-nums"
+        className={cn(
+          'flex h-full min-w-[40px] flex-1 items-center justify-center text-[15px] font-bold tabular-nums',
+          value > 0 ? 'text-ink' : 'text-ink-3'
+        )}
       >
         {value}
       </span>
@@ -55,9 +59,9 @@ export function Stepper({
         onClick={() => canIncrease && onChange(value + 1)}
         disabled={!canIncrease}
         aria-label={`Tambah ${itemLabel}`}
-        className="w-10 h-full shrink-0 flex items-center justify-center text-brand-600 hover:bg-brand-50 active:bg-brand-100 disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+        className="flex h-full w-11 shrink-0 items-center justify-center text-brand-600 transition-colors duration-150 ease-out hover:bg-brand-50 enabled:active:bg-brand-100 disabled:cursor-not-allowed disabled:opacity-35 [&_svg]:size-4"
       >
-        <Plus className="w-4 h-4" strokeWidth={2.2} />
+        <Plus />
       </button>
     </div>
   );

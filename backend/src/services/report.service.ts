@@ -11,7 +11,7 @@ import { AdditionalService, ClothingType, LaundryType, PaymentMethod, Prisma } f
 import prisma from '../config/prisma';
 import { BUSINESS_NAME, BUSINESS_TIMEZONE } from '../config/env';
 import { getCashSummary } from './dashboard.service';
-import { IRONING_SERVICES } from './pricing.service';
+import { IRONING_SERVICES, isWashOnlyReguler } from './pricing.service';
 import { DateRange, diffDays, listBuckets, resolveRange, toBusinessDateString, toUtcBounds } from '../utils/dateRange';
 import {
   formatBusinessDate,
@@ -63,7 +63,10 @@ const periodLabel = (range: DateRange): string =>
 
 const serviceLabel = (order: ReportLine['order'], names: Map<string, string>): string => {
   const isIroningOnly = order.laundry_type === 'KHUSUS' && IRONING_SERVICES.has(order.additional_service);
-  const name = isIroningOnly
+  const useAdditionalName =
+    isIroningOnly ||
+    (order.clothing_type !== 'SATUAN' && isWashOnlyReguler(order.laundry_type, order.additional_service));
+  const name = useAdditionalName
     ? names.get(`ADDITIONAL_SERVICE:${order.additional_service}`) ?? order.additional_service
     : names.get(`LAUNDRY_TYPE:${order.laundry_type}`) ?? order.laundry_type;
   if (order.clothing_type === 'SATUAN') return `${name} - satuan`;

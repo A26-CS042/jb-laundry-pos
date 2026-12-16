@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Check, CheckCircle2, Copy, ExternalLink, MessageCircle, Plus, X } from 'lucide-react';
+import { Check, CheckCircle2, Copy, Download, ExternalLink, Loader2, MessageCircle, Plus, X } from 'lucide-react';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
 import { SubmittedReceipt } from '../../types/pos';
@@ -9,8 +9,9 @@ import {
   formatRupiah,
   formatWeightId,
   getPaymentMethodLabel,
-  toWhatsAppLink,
 } from '../../utils/format';
+import { downloadReceiptPdf } from '../../utils/pdfReceipt';
+import { isValidUuid, openWhatsAppDraft } from '../../utils/waDraftLauncher';
 
 export interface OrderSuccessModalProps {
   receipt: SubmittedReceipt | null;
@@ -24,11 +25,13 @@ export function OrderSuccessModal({
   onNotifyCopied,
 }: OrderSuccessModalProps): JSX.Element | null {
   const [copied, setCopied] = useState<boolean>(false);
+  const [isPreparingWa, setIsPreparingWa] = useState<boolean>(false);
 
   if (!receipt) return null;
 
   const receiptText = buildWhatsAppReceiptText({
     orderCode: receipt.orderCode,
+    trackingCode: receipt.trackingCode,
     customerName: receipt.customerName,
     serviceTab: receipt.serviceTab,
     washModeLabel: receipt.washModeLabel,
@@ -46,6 +49,8 @@ export function OrderSuccessModal({
     totalPrice: receipt.totalPrice,
     paymentStatus: receipt.paymentStatus,
     paymentMethod: receipt.paymentMethod,
+    amountPaid: receipt.amountPaid,
+    amountDue: receipt.amountDue,
     cashReceived: receipt.cashReceived,
     changeAmount: receipt.changeAmount,
     estimateDateLabel: receipt.estimateDateLabel,
@@ -53,7 +58,37 @@ export function OrderSuccessModal({
     notes: receipt.notes,
   });
 
-  const waHref = toWhatsAppLink(receipt.customerPhone, receiptText);
+  const handleOpenWhatsApp = async (): Promise<void> => {
+    if (isPreparingWa) return;
+    setIsPreparingWa(true);
+    try {
+      const request = isValidUuid(receipt.orderId)
+        ? {
+            context: 'ORDER_CONFIRMATION' as const,
+            order_id: receipt.orderId,
+          }
+        : {
+            context: 'ORDER_CONFIRMATION' as const,
+            order_code: receipt.orderCode,
+            customer_name: receipt.customerName,
+            customer_phone: receipt.customerPhone,
+            service_name: `${receipt.washModeLabel} (${receipt.packageLabel})`,
+            total_price: receipt.totalPrice,
+            estimated_completion: `${receipt.estimateDateLabel}, ${receipt.estimateTimeLabel}`,
+            payment_status: (receipt.paymentStatus === 'PAID' ? 'LUNAS' : 'BELUM_LUNAS') as
+              | 'LUNAS'
+              | 'BELUM_LUNAS',
+          };
+
+      await openWhatsAppDraft({
+        request,
+        fallbackPhone: receipt.customerPhone,
+        fallbackMessage: receiptText,
+      });
+    } finally {
+      setIsPreparingWa(false);
+    }
+  };
 
   const handleCopy = async (): Promise<void> => {
     try {
@@ -65,6 +100,9 @@ export function OrderSuccessModal({
       // Fallback jika clipboard diblokir browser
     }
   };
+
+  const isPartialPaid = receipt.paymentStatus === 'UNPAID' && (receipt.amountPaid ?? 0) > 0;
+  const remainingDue = receipt.amountDue ?? Math.max(0, receipt.totalPrice - (receipt.amountPaid ?? 0));
 
   return (
     <div
@@ -85,8 +123,14 @@ export function OrderSuccessModal({
                 Nota Berhasil Diterbitkan!
               </h3>
               <p className="text-xs text-slate-500 tabular-nums">
-                Kode Nota: <span className="font-semibold text-slate-700">#{receipt.orderCode}</span>
+                No. Nota: <span className="font-semibold text-slate-700">#{receipt.orderCode}</span>
               </p>
+              {receipt.trackingCode && (
+                <p className="text-xs text-slate-500 tabular-nums mt-0.5">
+                  Kode Lacak:{' '}
+                  <span className="font-mono font-bold text-brand-700">{receipt.trackingCode}</span>
+                </p>
+              )}
             </div>
           </div>
 
@@ -108,7 +152,11 @@ export function OrderSuccessModal({
               <p className="text-xs text-slate-500">{receipt.customerPhone}</p>
             </div>
             <Badge variant={receipt.paymentStatus === 'PAID' ? 'success' : 'warning'}>
-              {receipt.paymentStatus === 'PAID' ? 'Lunas' : 'Belum Lunas'}
+              {receipt.paymentStatus === 'PAID'
+                ? 'Lunas'
+                : isPartialPaid
+                ? 'DP / Cicilan'
+                : 'Belum Lunas'}
             </Badge>
           </div>
 
@@ -180,9 +228,9 @@ export function OrderSuccessModal({
               </div>
             )}
 
-            <div className="border-t border-dashed border-slate-300 pt-2 flex items-center justify-between">
-              <span className="font-semibold text-slate-900">Total Tagihan</span>
-              <span className="text-lg font-bold text-slate-900 tabular-nums">
+            <div className="border-t border-dashed border-slate-300 pt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
+              <span className="font-semibold text-slate-900 shrink-0">Total Tagihan</span>
+              <span className="text-lg font-bold text-slate-900 tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]">
                 {formatRupiah(receipt.totalPrice)}
               </span>
             </div>
@@ -202,6 +250,19 @@ export function OrderSuccessModal({
                   <span className="tabular-nums">{formatRupiah(receipt.changeAmount)}</span>
                 </div>
               )}
+
+            {isPartialPaid && (
+              <>
+                <div className="flex items-center justify-between text-xs text-slate-700 font-semibold">
+                  <span>DP Dibayar</span>
+                  <span className="tabular-nums">{formatRupiah(receipt.amountPaid ?? 0)}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs text-amber-700 font-semibold">
+                  <span>Sisa Tagihan</span>
+                  <span className="tabular-nums">{formatRupiah(remainingDue)}</span>
+                </div>
+              </>
+            )}
           </div>
 
           <p className="text-xs text-slate-500">
@@ -214,15 +275,19 @@ export function OrderSuccessModal({
 
         {/* Tombol Aksi */}
         <div className="px-6 pb-6 pt-2 flex flex-col gap-2">
-          <a
-            href={waHref}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg border border-green-600 bg-white text-green-700 hover:bg-green-50 font-semibold text-[15px] active:scale-[0.98] transition-all"
+          <button
+            type="button"
+            disabled={isPreparingWa}
+            onClick={() => void handleOpenWhatsApp()}
+            className="inline-flex items-center justify-center gap-2 h-11 px-4 rounded-lg border border-green-600 bg-white text-green-700 hover:bg-green-50 font-semibold text-[15px] active:scale-[0.98] transition-all disabled:opacity-55"
           >
-            <MessageCircle className="w-[18px] h-[18px]" />
-            <span>Kirim Nota via WhatsApp</span>
-          </a>
+            {isPreparingWa ? (
+              <Loader2 className="w-[18px] h-[18px] animate-spin" />
+            ) : (
+              <MessageCircle className="w-[18px] h-[18px]" />
+            )}
+            <span>{isPreparingWa ? 'Menyiapkan Pesan WA...' : 'Kirim Nota via WhatsApp'}</span>
+          </button>
 
           <div className="grid grid-cols-2 gap-2">
             <Button variant="secondary" size="md" onClick={handleCopy} className="w-full">
@@ -242,6 +307,16 @@ export function OrderSuccessModal({
               <span>Lihat Nota</span>
             </Link>
           </div>
+
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => downloadReceiptPdf(receipt)}
+            className="w-full"
+          >
+            <Download className="w-4 h-4 text-brand-600" />
+            <span>Download Nota</span>
+          </Button>
 
           <Button
             variant="primary"

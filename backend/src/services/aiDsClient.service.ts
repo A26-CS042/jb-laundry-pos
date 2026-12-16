@@ -11,6 +11,7 @@
 
 import { Prisma } from '@prisma/client';
 import fastApiClient from '../config/axios';
+import { FASTAPI_CHAT_TIMEOUT_MS } from '../config/env';
 import prisma from '../config/prisma';
 import {
   DailyForecastItem,
@@ -23,10 +24,30 @@ import {
   PredictDemandResponse,
   WebsiteChatFastApiResponse,
   WebsiteChatMessageInput,
+  WebsiteChatServerAction,
   WebsiteChatServerActionResult,
 } from '../types/aiDs.types';
-import { buildChatFallback, buildChurnFallback, parseLocally3D } from './aiFallback.service';
+import { buildChatFallback, buildChurnFallback, extractOrderReferenceFromText, parseLocally3D } from './aiFallback.service';
 import { lookupOrderForChat } from './chatOrderLookup.service';
+
+/**
+ * Jika upstream mengembalikan LOOKUP_ORDER tanpa order_id, coba ekstrak kode lacak 8 karakter
+ * (JBLXXXXX) atau UUID dari pesan user terakhir sebelum lookup dijalankan.
+ */
+export const enrichChatServerAction = (
+  serverAction: WebsiteChatServerAction | null,
+  latestUserMessage: string
+): WebsiteChatServerAction | null => {
+  if (serverAction?.type !== 'LOOKUP_ORDER') {
+    return serverAction;
+  }
+  const existingRef = typeof serverAction.order_id === 'string' ? serverAction.order_id.trim() : '';
+  if (existingRef && extractOrderReferenceFromText(existingRef)) {
+    return serverAction;
+  }
+  const extracted = extractOrderReferenceFromText(latestUserMessage);
+  return extracted ? { ...serverAction, order_id: extracted } : serverAction;
+};
 
 export interface ParseChatParams {
   rawChatText: string;
@@ -172,7 +193,7 @@ export class AiDsClientService {
 
       const matched =
         (targetDate ? forecasts.find((item) => item.Tanggal === targetDate) : undefined) ??
-        forecasts[forecasts.length - 1];
+        forecasts[0];
 
       return {
         predictedTotalKg: Math.round(matched.Total_Berat_kg * 100) / 100,
@@ -206,10 +227,14 @@ export class AiDsClientService {
     let isFallback = false;
 
     try {
-      const response = await fastApiClient.post<WebsiteChatFastApiResponse>('/api/v1/chat', {
-        ...(sessionId ? { session_id: sessionId } : {}),
-        messages,
-      });
+      const response = await fastApiClient.post<WebsiteChatFastApiResponse>(
+        '/api/v1/chat',
+        {
+          ...(sessionId ? { session_id: sessionId } : {}),
+          messages,
+        },
+        { timeout: FASTAPI_CHAT_TIMEOUT_MS }
+      );
 
       if (!response.data?.message || typeof response.data.message.text !== 'string') {
         throw new Error('Format respons chatbot FastAPI tidak memuat message.text');
@@ -220,7 +245,7 @@ export class AiDsClientService {
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.warn(`[WARN] [AI Chat Fallback] Gagal menghubungi endpoint /api/v1/chat: ${errorMessage}`);
-      chatResponse = buildChatFallback(sessionId, messages);
+      chatResponse = await buildChatFallback(sessionId, messages);
       isFallback = true;
     }
 
@@ -232,7 +257,7 @@ export class AiDsClientService {
 
     let serverActionResult: WebsiteChatServerActionResult | null = null;
     let linkedOrderId: string | null = null;
-    const serverAction = chatResponse.server_action ?? null;
+    const serverAction = enrichChatServerAction(chatResponse.server_action ?? null, latestUserMessage);
 
     if (serverAction?.type === 'LOOKUP_ORDER') {
       const lookup = await lookupOrderForChat(serverAction);

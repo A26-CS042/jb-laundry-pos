@@ -14,10 +14,10 @@ import { useApp } from '../context/AppContext';
 import {
   AdditionalService,
   AiParsedDraft,
+  CashierPaymentSchedule,
   ClothingType,
   CreatedOrderData,
   CreateOrderPayload,
-  CustomerPhoneChurnRiskData,
   KiloanWashMode,
   LaundryType,
   PaymentMethod,
@@ -37,10 +37,13 @@ import {
   formatWeightId,
   generateDraftOrderCode,
   getPaymentMethodLabel,
-  isValidIndonesianPhone,
+  MAX_LAUNDRY_WEIGHT_KG,
   normalizePhone,
   parseRupiahInput,
   parseWeightInput,
+  sanitizeWeightInput,
+  validateIndonesianPhone08,
+  validateLaundryWeight,
 } from '../utils/format';
 import {
   calculatePosPrice,
@@ -48,15 +51,18 @@ import {
   DRY_CLEAN_CATALOG,
   getTariffMapForMode,
   getWashModeLabel,
+  isWashModeAvailable,
+  resolveSafeSpeedPackage,
   SATUAN_CATALOG,
 } from '../utils/pricing';
 import {
   createOrder,
   createTransaction,
-  fetchCustomerChurnRiskByPhone,
   fetchOrderCount,
   fetchTariffCatalog,
 } from '../services/posApi';
+import { generatePaymentIdempotencyKey } from '../utils/transactions';
+import { saveOrderCashier } from '../utils/orderCashierStore';
 
 interface ApiErrorShape {
   message?: string;
@@ -91,12 +97,9 @@ export function CashierPosPage(): JSX.Element {
     pickupAddress?: string;
   } | null>(null);
 
-  // Data Pelanggan & Lookup Risiko Churn (CS042-123)
+  // Data Pelanggan
   const [customerName, setCustomerName] = useState<string>('');
   const [customerPhone, setCustomerPhone] = useState<string>('');
-  const [customerChurnProfile, setCustomerChurnProfile] =
-    useState<CustomerPhoneChurnRiskData | null>(null);
-  const [isCheckingCustomerChurn, setIsCheckingCustomerChurn] = useState<boolean>(false);
 
   // Layanan & Item Satuan
   const [serviceTab, setServiceTab] = useState<ServiceTab>('KILOAN');
@@ -113,23 +116,24 @@ export function CashierPosPage(): JSX.Element {
   const [notes, setNotes] = useState<string>('');
 
   // Pembayaran
+  const [paymentSchedule, setPaymentSchedule] = useState<CashierPaymentSchedule>('FULL');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
   const [cashReceived, setCashReceived] = useState<number>(0);
   const [cashInputText, setCashInputText] = useState<string>('');
-  const [payOnPickup, setPayOnPickup] = useState<boolean>(false);
+  const [dpAmount, setDpAmount] = useState<number>(0);
+  const [dpInputText, setDpInputText] = useState<string>('');
 
   // Katalog & State API
   const [tariffCatalog, setTariffCatalog] = useState<TariffCatalog>(DEFAULT_TARIFF_CATALOG);
   const [isLoadingTariffs, setIsLoadingTariffs] = useState<boolean>(true);
-  const [orderCount, setOrderCount] = useState<number | null>(null);
   const [orderSequence, setOrderSequence] = useState<number>(() => orders.length + 1);
-  const [sessionCustomers, setSessionCustomers] = useState<Record<string, number>>({});
 
   // State Interaksi & Feedback
   const [fieldErrors, setFieldErrors] = useState<PosFormErrors>({});
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pendingPaymentOrder, setPendingPaymentOrder] = useState<CreatedOrderData | null>(null);
+  const paymentAttemptRef = useRef<{ signature: string; key: string } | null>(null);
   const [submittedReceipt, setSubmittedReceipt] = useState<SubmittedReceipt | null>(null);
   const [copiedReceipt, setCopiedReceipt] = useState<boolean>(false);
   const [now, setNow] = useState<Date>(() => new Date());
@@ -142,7 +146,6 @@ export function CashierPosPage(): JSX.Element {
       setTariffCatalog(catalog);
       setIsLoadingTariffs(false);
       if (count !== null) {
-        setOrderCount(count);
         setOrderSequence(count + 1);
       }
     }
@@ -153,6 +156,23 @@ export function CashierPosPage(): JSX.Element {
   }, []);
 
   useEffect(() => {
+    const modeAvailable =
+      serviceTab !== 'KILOAN' || isWashModeAvailable(tariffCatalog, washMode);
+    if (!modeAvailable) {
+      setWashMode('COMPLETE');
+    }
+    const effectiveMode: KiloanWashMode =
+      serviceTab === 'KILOAN' && modeAvailable ? washMode : 'COMPLETE';
+    const safePkg = resolveSafeSpeedPackage(tariffCatalog, effectiveMode, speedPackage);
+    if (safePkg !== speedPackage) {
+      setSpeedPackage(safePkg);
+    }
+    if (hasTreatment && !tariffCatalog.treatmentActive) {
+      setHasTreatment(false);
+    }
+  }, [tariffCatalog, serviceTab, washMode, speedPackage, hasTreatment]);
+
+  useEffect(() => {
     if (appliedPrefillRef.current || !routeState?.prefillDraft) return;
     appliedPrefillRef.current = true;
     const draft = routeState.prefillDraft;
@@ -160,14 +180,29 @@ export function CashierPosPage(): JSX.Element {
       setCustomerName(draft.customerName);
     }
     if (draft.customerPhone) {
-      setCustomerPhone(draft.customerPhone);
+      const cleanedDraftPhone = normalizePhone(draft.customerPhone);
+      const localPhone = cleanedDraftPhone.startsWith('+62')
+        ? `0${cleanedDraftPhone.slice(3).replace(/^0+/, '')}`
+        : cleanedDraftPhone.startsWith('62')
+        ? `0${cleanedDraftPhone.slice(2).replace(/^0+/, '')}`
+        : draft.customerPhone;
+      setCustomerPhone(localPhone);
+      const phoneErr = validateIndonesianPhone08(localPhone, 'live');
+      if (phoneErr) {
+        setFieldErrors((prev) => ({ ...prev, customer_phone: phoneErr }));
+      }
     }
     setServiceTab(draft.clothingType === 'SATUAN' ? 'SATUAN' : 'KILOAN');
     setWashMode(draft.washMode);
     setSpeedPackage(draft.speedPackage);
     setHasTreatment(draft.hasTreatment);
     if (draft.estimatedWeightKg > 0) {
-      setWeightInput(String(draft.estimatedWeightKg).replace('.', ','));
+      const rawWeight = sanitizeWeightInput(String(draft.estimatedWeightKg).replace('.', ','));
+      setWeightInput(rawWeight);
+      const weightErr = validateLaundryWeight(rawWeight, 'live');
+      if (weightErr) {
+        setFieldErrors((prev) => ({ ...prev, weight_kg: weightErr }));
+      }
     }
     if (draft.satuanItems.length > 0) {
       const qtyMap: Record<string, number> = {};
@@ -201,7 +236,24 @@ export function CashierPosPage(): JSX.Element {
   }, []);
 
   const parsedWeight = useMemo(() => parseWeightInput(weightInput), [weightInput]);
-  const validWeightKg = Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : 0;
+  const isWeightOverLimit = useMemo(() => {
+    if (serviceTab !== 'KILOAN') return false;
+    const rawNormalized = weightInput.trim().replace(/\s+/g, '').replace(',', '.');
+    const numericCandidate = /^\d+\.$/.test(rawNormalized)
+      ? rawNormalized.slice(0, -1)
+      : rawNormalized;
+    if (!/^\d+(\.\d+)?$/.test(numericCandidate)) return false;
+    const rawNumeric = Number(numericCandidate);
+    return !Number.isFinite(rawNumeric) || rawNumeric > MAX_LAUNDRY_WEIGHT_KG;
+  }, [serviceTab, weightInput]);
+
+  const validWeightKg =
+    !isWeightOverLimit &&
+    Number.isFinite(parsedWeight) &&
+    parsedWeight > 0 &&
+    parsedWeight <= MAX_LAUNDRY_WEIGHT_KG
+      ? parsedWeight
+      : 0;
 
   const selectedSatuan: SelectedSatuanItem[] = useMemo(() => {
     return SATUAN_CATALOG.filter((item) => (satuanQuantities[item.id] ?? 0) > 0).map((item) => {
@@ -227,7 +279,7 @@ export function CashierPosPage(): JSX.Element {
     );
   }, [dryCleanQuantities]);
 
-  const applyRounding = !payOnPickup && paymentMethod === 'CASH';
+  const applyRounding = true;
 
   const pricing = useMemo(
     () =>
@@ -276,42 +328,6 @@ export function CashierPosPage(): JSX.Element {
   const activeTariffMap = getTariffMapForMode(tariffCatalog, washMode);
   const packageLabel = activeTariffMap[speedPackage].label;
 
-  const normalizedPhone = normalizePhone(customerPhone);
-  const repeatOrderCount = normalizedPhone
-    ? (sessionCustomers[normalizedPhone] ?? 0) +
-      orders.filter((o) => normalizePhone(o.customerPhone) === normalizedPhone).length
-    : 0;
-
-  useEffect(() => {
-    if (!isValidIndonesianPhone(normalizedPhone)) {
-      setCustomerChurnProfile(null);
-      setIsCheckingCustomerChurn(false);
-      return;
-    }
-
-    let active = true;
-    const timer = window.setTimeout(() => {
-      setIsCheckingCustomerChurn(true);
-      fetchCustomerChurnRiskByPhone(normalizedPhone)
-        .then((res) => {
-          if (!active) return;
-          setCustomerChurnProfile(res.data);
-        })
-        .catch(() => {
-          if (!active) return;
-          setCustomerChurnProfile(null);
-        })
-        .finally(() => {
-          if (active) setIsCheckingCustomerChurn(false);
-        });
-    }, 450);
-
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [normalizedPhone]);
-
   const clearFieldError = (key: PosFieldErrorKey): void => {
     setFieldErrors((prev) => {
       if (!prev[key]) return prev;
@@ -321,12 +337,23 @@ export function CashierPosPage(): JSX.Element {
     });
   };
 
+  const setOrClearFieldError = (key: PosFieldErrorKey, message?: string): void => {
+    setFieldErrors((prev) => {
+      if (!message) {
+        if (!prev[key]) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      if (prev[key] === message) return prev;
+      return { ...prev, [key]: message };
+    });
+  };
+
   const resetFormFields = useCallback(
     (showFeedbackToast = false) => {
       setCustomerName('');
       setCustomerPhone('');
-      setCustomerChurnProfile(null);
-      setIsCheckingCustomerChurn(false);
       setServiceTab('KILOAN');
       setWashMode('COMPLETE');
       setSpeedPackage('REGULER');
@@ -339,13 +366,16 @@ export function CashierPosPage(): JSX.Element {
       setCustomDryCleanPrice(0);
       setCustomDryCleanText('');
       setNotes('');
+      setPaymentSchedule('FULL');
       setPaymentMethod('CASH');
       setCashReceived(0);
       setCashInputText('');
-      setPayOnPickup(false);
+      setDpAmount(0);
+      setDpInputText('');
       setFieldErrors({});
       setSubmitError(null);
       setPendingPaymentOrder(null);
+      paymentAttemptRef.current = null;
       setCopiedReceipt(false);
       setAutofillMeta(null);
       if (showFeedbackToast) {
@@ -366,6 +396,19 @@ export function CashierPosPage(): JSX.Element {
     clearFieldError('cash_received');
     setCashReceived(amount);
     setCashInputText(amount > 0 ? formatRupiah(amount) : '');
+  };
+
+  const handleDpInputChange = (raw: string): void => {
+    clearFieldError('cash_received');
+    const numeric = parseRupiahInput(raw);
+    setDpAmount(numeric);
+    setDpInputText(numeric > 0 ? formatRupiah(numeric) : '');
+  };
+
+  const handleQuickDpSelect = (amount: number): void => {
+    clearFieldError('cash_received');
+    setDpAmount(amount);
+    setDpInputText(amount > 0 ? formatRupiah(amount) : '');
   };
 
   const handleCustomSatuanChange = (raw: string): void => {
@@ -405,18 +448,15 @@ export function CashierPosPage(): JSX.Element {
       errors.customer_name = 'Nama pelanggan wajib diisi (minimal 2 karakter).';
     }
 
-    if (!customerPhone.trim()) {
-      errors.customer_phone = 'Nomor WhatsApp pelanggan wajib diisi untuk nota digital.';
-    } else if (!isValidIndonesianPhone(customerPhone)) {
-      errors.customer_phone =
-        'Format nomor WhatsApp tidak valid. Gunakan awalan 08xxx, 62xxx, atau +628xxx.';
+    const phoneError = validateIndonesianPhone08(customerPhone, 'final');
+    if (phoneError) {
+      errors.customer_phone = phoneError;
     }
 
     if (serviceTab === 'KILOAN') {
-      if (!weightInput.trim() || !Number.isFinite(parsedWeight) || parsedWeight <= 0) {
-        errors.weight_kg = 'Berat harus lebih dari 0 kg.';
-      } else if (parsedWeight > 999.99) {
-        errors.weight_kg = 'Berat cucian maksimal 999,99 kg.';
+      const weightError = validateLaundryWeight(weightInput, 'final');
+      if (weightError) {
+        errors.weight_kg = weightError;
       }
     } else if (
       selectedSatuan.length === 0 &&
@@ -428,13 +468,22 @@ export function CashierPosPage(): JSX.Element {
         'Pilih minimal 1 item satuan/dry clean atau isi nominal manual sebelum menerbitkan nota.';
     }
 
-    if (!payOnPickup && paymentMethod === 'CASH') {
+    if (paymentSchedule === 'FULL' && paymentMethod === 'CASH') {
       if (pricing.totalPrice <= 0) {
         errors.general = 'Total tagihan harus lebih dari Rp0.';
       } else if (cashReceived < pricing.totalPrice) {
         errors.cash_received = `Uang diterima kurang ${formatRupiah(
           pricing.totalPrice - cashReceived
         )} dari total tagihan.`;
+      }
+    } else if (paymentSchedule === 'DP') {
+      if (pricing.totalPrice <= 0) {
+        errors.general = 'Total tagihan harus lebih dari Rp0.';
+      } else if (dpAmount <= 0) {
+        errors.cash_received = 'Nominal DP wajib diisi dan lebih dari Rp0.';
+      } else if (dpAmount >= pricing.totalPrice) {
+        errors.cash_received =
+          'Nominal DP harus kurang dari total tagihan. Pilih Bayar lunas untuk membayar penuh.';
       }
     }
 
@@ -447,7 +496,7 @@ export function CashierPosPage(): JSX.Element {
       ['customer_phone', 'customer-phone'],
       ['weight_kg', 'weight-kg'],
       ['satuan', 'section-item-satuan'],
-      ['cash_received', 'cash-received'],
+      ['cash_received', paymentSchedule === 'DP' ? 'dp-amount' : 'cash-received'],
     ];
 
     for (const [key, elementId] of idMap) {
@@ -465,6 +514,7 @@ export function CashierPosPage(): JSX.Element {
   const handleCopyDraftReceipt = async (): Promise<void> => {
     const text = buildWhatsAppReceiptText({
       orderCode: draftOrderCode,
+      trackingCode: pendingPaymentOrder?.tracking_code ?? null,
       customerName: customerName || 'Pelanggan Walk-in',
       serviceTab,
       washModeLabel,
@@ -480,11 +530,25 @@ export function CashierPosPage(): JSX.Element {
       subtotalRaw: pricing.subtotalRaw,
       roundingDelta: pricing.roundingDelta,
       totalPrice: pricing.totalPrice,
-      paymentStatus: payOnPickup ? 'UNPAID' : 'PAID',
-      paymentMethod: payOnPickup ? null : paymentMethod,
-      cashReceived: paymentMethod === 'CASH' ? cashReceived : undefined,
+      paymentStatus: paymentSchedule === 'FULL' ? 'PAID' : 'UNPAID',
+      paymentMethod: paymentSchedule === 'LATER' ? null : paymentMethod,
+      amountPaid:
+        paymentSchedule === 'FULL'
+          ? pricing.totalPrice
+          : paymentSchedule === 'DP'
+          ? dpAmount
+          : 0,
+      amountDue:
+        paymentSchedule === 'FULL'
+          ? 0
+          : paymentSchedule === 'DP'
+          ? Math.max(0, pricing.totalPrice - dpAmount)
+          : pricing.totalPrice,
+      cashReceived: paymentSchedule === 'FULL' && paymentMethod === 'CASH' ? cashReceived : undefined,
       changeAmount:
-        paymentMethod === 'CASH' ? Math.max(0, cashReceived - pricing.totalPrice) : undefined,
+        paymentSchedule === 'FULL' && paymentMethod === 'CASH'
+          ? Math.max(0, cashReceived - pricing.totalPrice)
+          : undefined,
       estimateDateLabel: estimate.dateLabel,
       estimateTimeLabel: estimate.timeLabel,
       notes,
@@ -515,16 +579,24 @@ export function CashierPosPage(): JSX.Element {
       clothingType = 'BIASA_SATUAN';
     }
 
+    const safeWashMode: KiloanWashMode = isWashModeAvailable(tariffCatalog, washMode)
+      ? washMode
+      : 'COMPLETE';
+    const safePackage: SpeedPackage =
+      clothingType === 'SATUAN'
+        ? resolveSafeSpeedPackage(tariffCatalog, 'COMPLETE', speedPackage)
+        : resolveSafeSpeedPackage(tariffCatalog, safeWashMode, speedPackage);
+
     const laundryType: LaundryType =
-      serviceTab === 'KILOAN' && washMode === 'IRON_ONLY' ? 'KHUSUS' : speedPackage;
+      clothingType !== 'SATUAN' && safeWashMode === 'IRON_ONLY' ? 'KHUSUS' : safePackage;
 
     let additionalService: AdditionalService = 'TIDAK_ADA';
-    if (serviceTab === 'KILOAN') {
-      if (washMode === 'IRON_ONLY') {
-        additionalService = mapIroningAdditionalService(speedPackage);
-      } else if (hasTreatment) {
+    if (clothingType !== 'SATUAN') {
+      if (safeWashMode === 'IRON_ONLY') {
+        additionalService = mapIroningAdditionalService(safePackage);
+      } else if (hasTreatment && tariffCatalog.treatmentActive) {
         additionalService = 'TREATMENT';
-      } else if (washMode === 'WASH_ONLY') {
+      } else if (safeWashMode === 'WASH_ONLY') {
         additionalService = 'LAINNYA';
       }
     }
@@ -574,11 +646,19 @@ export function CashierPosPage(): JSX.Element {
       return;
     }
 
+    if (serviceTab === 'KILOAN' && validWeightKg > 0) {
+      setWeightInput(formatWeightId(validWeightKg));
+    }
+
     setIsSubmitting(true);
     setSubmitError(null);
     setFieldErrors({});
 
     let activeOrder: CreatedOrderData | null = pendingPaymentOrder;
+    let wasPaymentReplayed = false;
+    let recordedPaymentStatus: 'PAID' | 'UNPAID' = 'UNPAID';
+    let recordedAmountPaid = 0;
+    let recordedAmountDue = 0;
 
     try {
       if (!activeOrder) {
@@ -587,23 +667,53 @@ export function CashierPosPage(): JSX.Element {
         activeOrder = orderResult.data;
       }
 
-      if (!payOnPickup) {
-        const payableTotal = pricing.totalPrice > 0 ? pricing.totalPrice : activeOrder.total_price;
+      const authoritativeTotal =
+        activeOrder.total_price > 0 ? activeOrder.total_price : pricing.totalPrice;
+      recordedAmountDue = authoritativeTotal;
+
+      if (paymentSchedule !== 'LATER') {
+        const payableAmount =
+          paymentSchedule === 'DP'
+            ? Math.min(dpAmount, authoritativeTotal)
+            : authoritativeTotal;
+        const attemptSignature = `${activeOrder.id}|${paymentMethod}|${payableAmount}`;
+        if (!paymentAttemptRef.current || paymentAttemptRef.current.signature !== attemptSignature) {
+          paymentAttemptRef.current = {
+            signature: attemptSignature,
+            key: generatePaymentIdempotencyKey('pos'),
+          };
+        }
+
+        const txNotes =
+          paymentSchedule === 'DP'
+            ? `DP awal saat penerimaan (${getPaymentMethodLabel(paymentMethod)})`
+            : paymentMethod === 'CASH' && cashReceived > payableAmount
+            ? `Tunai diterima ${formatRupiah(cashReceived)}, kembalian ${formatRupiah(
+                cashReceived - payableAmount
+              )}`
+            : null;
+
         try {
-          await createTransaction({
-            order_id: activeOrder.id,
-            payment_method: paymentMethod,
-            amount: payableTotal,
-            notes:
-              paymentMethod === 'CASH' && cashReceived > payableTotal
-                ? `Tunai diterima ${formatRupiah(cashReceived)}, kembalian ${formatRupiah(
-                    cashReceived - payableTotal
-                  )}`
-                : null,
-          });
+          const txResult = await createTransaction(
+            {
+              order_id: activeOrder.id,
+              payment_method: paymentMethod,
+              amount: payableAmount,
+              notes: txNotes,
+            },
+            { idempotencyKey: paymentAttemptRef.current.key }
+          );
+          wasPaymentReplayed = txResult.replayed;
+          paymentAttemptRef.current = null;
+          recordedPaymentStatus = txResult.data.order.payment_status;
+          recordedAmountPaid = txResult.data.order.amount_paid;
+          recordedAmountDue = txResult.data.order.amount_due;
         } catch (txErr: unknown) {
           setPendingPaymentOrder(activeOrder);
           const errObj = txErr as ApiErrorShape;
+          if (errObj?.statusCode === 400 || errObj?.statusCode === 409 || errObj?.statusCode === 422) {
+            paymentAttemptRef.current = null;
+          }
           const msg =
             errObj?.message ||
             `Pesanan #${activeOrder.order_code} tersimpan, namun pencatatan pembayaran gagal.`;
@@ -613,9 +723,16 @@ export function CashierPosPage(): JSX.Element {
         }
       }
 
-      const finalTotal = pricing.totalPrice > 0 ? pricing.totalPrice : activeOrder.total_price;
+      const finalTotal = authoritativeTotal;
+      const finalPricePerKg = activeOrder.price_per_kg || pricing.pricePerKg;
+      const finalRawKiloan =
+        serviceTab === 'KILOAN' && validWeightKg > 0
+          ? Math.round((Math.round(validWeightKg * 100) * finalPricePerKg) / 100)
+          : 0;
+      const finalAdditionalFee = activeOrder.additional_fee ?? pricing.additionalFee;
+      const finalSubtotalRaw = finalRawKiloan + finalAdditionalFee + pricing.combinedSatuanPrice;
       const finalChange =
-        !payOnPickup && paymentMethod === 'CASH'
+        paymentSchedule === 'FULL' && paymentMethod === 'CASH'
           ? Math.max(0, cashReceived - finalTotal)
           : 0;
 
@@ -626,31 +743,40 @@ export function CashierPosPage(): JSX.Element {
       const receiptObj: SubmittedReceipt = {
         orderId: activeOrder.id,
         orderCode: activeOrder.order_code,
+        trackingCode: activeOrder.tracking_code ?? null,
         customerName: customerName.trim(),
         customerPhone: normalizePhone(customerPhone),
         serviceTab,
         washModeLabel,
         packageLabel,
         weightKg: validWeightKg,
-        pricePerKg: activeOrder.price_per_kg || pricing.pricePerKg,
-        rawKiloanPrice: pricing.rawKiloanPrice,
-        additionalFee: activeOrder.additional_fee ?? pricing.additionalFee,
+        pricePerKg: finalPricePerKg,
+        rawKiloanPrice: finalRawKiloan,
+        additionalFee: finalAdditionalFee,
         customSatuanPrice,
         customDryCleanPrice,
         selectedSatuan,
         selectedDryClean,
-        subtotalRaw: pricing.subtotalRaw,
-        roundingDelta: finalTotal - pricing.subtotalRaw,
+        subtotalRaw: finalSubtotalRaw,
+        roundingDelta: finalTotal - finalSubtotalRaw,
         totalPrice: finalTotal,
-        paymentStatus: payOnPickup ? 'UNPAID' : 'PAID',
-        paymentMethod: payOnPickup ? null : paymentMethod,
-        cashReceived: !payOnPickup && paymentMethod === 'CASH' ? cashReceived : 0,
+        paymentStatus: recordedPaymentStatus,
+        paymentMethod: paymentSchedule === 'LATER' ? null : paymentMethod,
+        amountPaid: recordedAmountPaid,
+        amountDue: recordedAmountDue,
+        cashReceived:
+          paymentSchedule === 'FULL' && paymentMethod === 'CASH'
+            ? cashReceived
+            : recordedAmountPaid,
         changeAmount: finalChange,
         estimateDateLabel: finalEstimate.dateLabel,
         estimateTimeLabel: finalEstimate.timeLabel,
+        cashierName: activeOrder.cashier_name || user.name,
         notes: notes.trim(),
         createdAt: activeOrder.created_at,
       };
+
+      saveOrderCashier(activeOrder.id, receiptObj.cashierName || user.name);
 
       const satuanShortList = [
         ...selectedSatuan.map((s) => `${s.item.name} ×${s.quantity}`),
@@ -669,26 +795,29 @@ export function CashierPosPage(): JSX.Element {
       addOrder({
         id: activeOrder.id,
         orderCode: activeOrder.order_code,
+        trackingCode: activeOrder.tracking_code ?? null,
         customerName: receiptObj.customerName,
         customerPhone: receiptObj.customerPhone,
-        orderSource: 'WALK_IN',
+        orderSource: autofillMeta ? 'WHATSAPP' : 'WALK_IN',
         serviceSummary,
         serviceTab,
         washModeLabel,
         packageLabel: `${packageLabel} (${activeTariffMap[speedPackage].durationLabel})`,
         weightKg: validWeightKg,
         pricePerKg: receiptObj.pricePerKg,
-        rawKiloanPrice: pricing.rawKiloanPrice,
+        rawKiloanPrice: finalRawKiloan,
         additionalFee: receiptObj.additionalFee,
         customSatuanPrice,
         customDryCleanPrice,
         selectedSatuan,
         selectedDryClean,
-        subtotalRaw: pricing.subtotalRaw,
+        subtotalRaw: finalSubtotalRaw,
         roundingDelta: receiptObj.roundingDelta,
         totalPrice: finalTotal,
         paymentStatus: receiptObj.paymentStatus,
         paymentMethod: receiptObj.paymentMethod,
+        amountPaid: recordedAmountPaid,
+        amountDue: recordedAmountDue,
         cashReceived: receiptObj.cashReceived,
         changeAmount: receiptObj.changeAmount,
         status: 'RECEIVED',
@@ -696,26 +825,25 @@ export function CashierPosPage(): JSX.Element {
         estimateDateLabel: finalEstimate.dateLabel,
         estimateTimeLabel: finalEstimate.timeLabel,
         estimateShortLabel: `${finalEstimate.dateLabel.split(', ')[1] || finalEstimate.dateLabel} · ${finalEstimate.timeLabel.replace('pukul ', '').replace(' WIB', '')}`,
-        cashierName: user.name,
+        cashierName: activeOrder.cashier_name || user.name,
         notes: notes.trim(),
       });
 
       setSubmittedReceipt(receiptObj);
       setPendingPaymentOrder(null);
       setOrderSequence((prev) => prev + 1);
-      setOrderCount((prev) => (prev !== null ? prev + 1 : 1));
-      if (normalizedPhone) {
-        setSessionCustomers((prev) => ({
-          ...prev,
-          [normalizedPhone]: (prev[normalizedPhone] ?? 0) + 1,
-        }));
-      }
 
       pushToast(
         'success',
         `Nota #${activeOrder.order_code} diterbitkan`,
-        payOnPickup
+        paymentSchedule === 'LATER'
           ? 'Pesanan tercatat sebagai Belum Lunas.'
+          : paymentSchedule === 'DP'
+          ? wasPaymentReplayed
+            ? `DP ${formatRupiah(recordedAmountPaid)} (${getPaymentMethodLabel(paymentMethod)}) terkonfirmasi, sisa ${formatRupiah(recordedAmountDue)}.`
+            : `DP ${formatRupiah(recordedAmountPaid)} (${getPaymentMethodLabel(paymentMethod)}) tercatat, sisa ${formatRupiah(recordedAmountDue)}.`
+          : wasPaymentReplayed
+          ? `Pembayaran ${getPaymentMethodLabel(paymentMethod)} sebesar ${formatRupiah(finalTotal)} terkonfirmasi (tanpa pencatatan ganda).`
           : `Pembayaran ${getPaymentMethodLabel(paymentMethod)} sebesar ${formatRupiah(finalTotal)} berhasil.`
       );
     } catch (err: unknown) {
@@ -806,17 +934,17 @@ export function CashierPosPage(): JSX.Element {
         {submitError && (
           <div
             role="alert"
-            className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            className="mb-5 flex flex-col justify-between gap-3 overflow-hidden rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 sm:flex-row sm:items-center"
           >
-            <div className="flex items-start gap-3">
+            <div className="flex min-w-0 flex-1 items-start gap-3">
               <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
-              <div className="text-sm">
+              <div className="min-w-0 flex-1 text-sm">
                 <p className="font-semibold text-rose-900">
                   {pendingPaymentOrder
                     ? `Pesanan #${pendingPaymentOrder.order_code} tersimpan, pembayaran tertunda`
                     : 'Transaksi gagal dikirim ke server'}
                 </p>
-                <p className="text-xs text-rose-700 mt-0.5">{submitError}</p>
+                <p className="mt-0.5 break-words [overflow-wrap:anywhere] text-xs text-rose-700">{submitError}</p>
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -833,9 +961,6 @@ export function CashierPosPage(): JSX.Element {
             <CustomerCard
               customerName={customerName}
               customerPhone={customerPhone}
-              repeatOrderCount={repeatOrderCount}
-              customerChurnProfile={customerChurnProfile}
-              isCheckingCustomer={isCheckingCustomerChurn}
               nameError={fieldErrors.customer_name}
               phoneError={fieldErrors.customer_phone}
               onNameChange={(val) => {
@@ -843,12 +968,15 @@ export function CashierPosPage(): JSX.Element {
                 setCustomerName(val);
               }}
               onPhoneChange={(val) => {
-                clearFieldError('customer_phone');
                 setCustomerPhone(val);
+                setOrClearFieldError('customer_phone', validateIndonesianPhone08(val, 'live'));
               }}
-              onApplySuggestedName={(name) => {
-                clearFieldError('customer_name');
-                setCustomerName(name);
+              onPhoneBlur={() => {
+                if (!customerPhone.trim()) return;
+                setOrClearFieldError(
+                  'customer_phone',
+                  validateIndonesianPhone08(customerPhone, 'final')
+                );
               }}
             />
 
@@ -867,13 +995,25 @@ export function CashierPosPage(): JSX.Element {
                 setServiceTab(tab);
               }}
               onWashModeChange={(mode) => {
-                if (mode === 'IRON_ONLY') setHasTreatment(false);
+                if (mode !== 'COMPLETE') setHasTreatment(false);
                 setWashMode(mode);
               }}
               onSpeedPackageChange={setSpeedPackage}
               onWeightInputChange={(raw) => {
-                clearFieldError('weight_kg');
-                setWeightInput(raw);
+                const sanitized = sanitizeWeightInput(raw);
+                setWeightInput(sanitized);
+                setOrClearFieldError('weight_kg', validateLaundryWeight(sanitized, 'live'));
+              }}
+              onWeightBlur={() => {
+                if (!weightInput.trim()) return;
+                const err = validateLaundryWeight(weightInput, 'final');
+                setOrClearFieldError('weight_kg', err);
+                if (!err) {
+                  const rounded = parseWeightInput(weightInput);
+                  if (Number.isFinite(rounded) && rounded > 0) {
+                    setWeightInput(formatWeightId(rounded));
+                  }
+                }
               }}
               onHasTreatmentChange={setHasTreatment}
             />
@@ -915,6 +1055,7 @@ export function CashierPosPage(): JSX.Element {
             washModeLabel={washModeLabel}
             packageLabel={packageLabel}
             weightKg={validWeightKg}
+            isWeightOverLimit={isWeightOverLimit}
             selectedSatuan={selectedSatuan}
             customSatuanPrice={customSatuanPrice}
             selectedDryClean={selectedDryClean}
@@ -923,25 +1064,28 @@ export function CashierPosPage(): JSX.Element {
             roundingRule={tariffCatalog.rounding}
             estimateDateLabel={estimate.dateLabel}
             estimateTimeLabel={estimate.timeLabel}
-            estimateWindowRange={estimate.windowRange}
-            orderCount={orderCount ?? orders.length}
+            paymentSchedule={paymentSchedule}
             paymentMethod={paymentMethod}
             cashInputText={cashInputText}
             cashReceived={cashReceived}
-            cashError={fieldErrors.cash_received}
-            payOnPickup={payOnPickup}
+            cashError={paymentSchedule === 'FULL' ? fieldErrors.cash_received : undefined}
+            dpAmount={dpAmount}
+            dpInputText={dpInputText}
+            dpError={paymentSchedule === 'DP' ? fieldErrors.cash_received : undefined}
             isSubmitting={isSubmitting}
             copiedReceipt={copiedReceipt}
+            onPaymentScheduleChange={(schedule) => {
+              clearFieldError('cash_received');
+              setPaymentSchedule(schedule);
+            }}
             onPaymentMethodChange={(method) => {
               clearFieldError('cash_received');
               setPaymentMethod(method);
             }}
             onCashInputChange={handleCashInputChange}
             onQuickCashSelect={handleQuickCashSelect}
-            onPayOnPickupChange={(checked) => {
-              clearFieldError('cash_received');
-              setPayOnPickup(checked);
-            }}
+            onDpInputChange={handleDpInputChange}
+            onQuickDpSelect={handleQuickDpSelect}
             onSubmit={handleSubmit}
             onCopyReceipt={handleCopyDraftReceipt}
           />
@@ -949,11 +1093,23 @@ export function CashierPosPage(): JSX.Element {
       </AppShell>
 
       <div className="no-print lg:hidden fixed bottom-[68px] inset-x-0 z-20 bg-white border-t border-slate-200 px-4 py-3 flex flex-col gap-2.5 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[13px] text-slate-600 leading-[19.5px]">
-            Total · {payOnPickup ? 'Bayar nanti' : getPaymentMethodLabel(paymentMethod)}
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 min-w-0">
+          <span className="text-[13px] text-slate-600 leading-[19.5px] shrink-0">
+            {paymentSchedule === 'LATER'
+              ? 'Total · Bayar nanti'
+              : paymentSchedule === 'DP' && dpAmount > 0 && dpAmount < pricing.totalPrice
+              ? `DP ${formatRupiah(dpAmount)} · Sisa ${formatRupiah(pricing.totalPrice - dpAmount)}`
+              : paymentSchedule === 'DP'
+              ? `DP · ${getPaymentMethodLabel(paymentMethod)}`
+              : `Total · ${getPaymentMethodLabel(paymentMethod)}`}
           </span>
-          <span className="text-[22px] font-bold text-slate-900 leading-[30px] tabular-nums">
+          <span
+            className={
+              formatRupiah(pricing.totalPrice).length > 13
+                ? 'text-lg font-bold text-slate-900 leading-[26px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]'
+                : 'text-[22px] font-bold text-slate-900 leading-[30px] tabular-nums text-right ml-auto max-w-full [overflow-wrap:anywhere]'
+            }
+          >
             {formatRupiah(pricing.totalPrice)}
           </span>
         </div>

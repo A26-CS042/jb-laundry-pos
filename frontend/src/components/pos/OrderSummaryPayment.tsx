@@ -11,8 +11,10 @@ import {
 } from 'lucide-react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
+import { Segmented } from '../ui/segmented';
 import { cn } from '../../lib/utils';
 import {
+  CashierPaymentSchedule,
   PaymentMethod,
   PriceCalculationResult,
   RoundingRule,
@@ -21,6 +23,12 @@ import {
 } from '../../types/pos';
 import { formatRupiah, formatWeightId } from '../../utils/format';
 import { getQuickCashDenominations } from '../../utils/pricing';
+
+const PAYMENT_SCHEDULE_OPTIONS: ReadonlyArray<{ value: CashierPaymentSchedule; label: string }> = [
+  { value: 'FULL', label: 'Bayar lunas' },
+  { value: 'DP', label: 'DP / Cicilan' },
+  { value: 'LATER', label: 'Bayar nanti' },
+];
 
 export interface OrderSummaryPaymentProps {
   draftOrderCode: string;
@@ -37,17 +45,22 @@ export interface OrderSummaryPaymentProps {
   roundingRule: RoundingRule;
   estimateDateLabel: string;
   estimateTimeLabel: string;
+  paymentSchedule: CashierPaymentSchedule;
   paymentMethod: PaymentMethod;
   cashInputText: string;
   cashReceived: number;
   cashError?: string;
-  payOnPickup: boolean;
+  dpAmount: number;
+  dpInputText: string;
+  dpError?: string;
   isSubmitting: boolean;
   copiedReceipt: boolean;
+  onPaymentScheduleChange: (schedule: CashierPaymentSchedule) => void;
   onPaymentMethodChange: (method: PaymentMethod) => void;
   onCashInputChange: (raw: string) => void;
   onQuickCashSelect: (amount: number) => void;
-  onPayOnPickupChange: (checked: boolean) => void;
+  onDpInputChange: (raw: string) => void;
+  onQuickDpSelect: (amount: number) => void;
   onSubmit: () => void;
   onCopyReceipt: () => void;
 }
@@ -67,20 +80,29 @@ export function OrderSummaryPayment({
   roundingRule,
   estimateDateLabel,
   estimateTimeLabel,
+  paymentSchedule,
   paymentMethod,
   cashInputText,
   cashReceived,
   cashError,
-  payOnPickup,
+  dpAmount,
+  dpInputText,
+  dpError,
   isSubmitting,
   copiedReceipt,
+  onPaymentScheduleChange,
   onPaymentMethodChange,
   onCashInputChange,
   onQuickCashSelect,
-  onPayOnPickupChange,
+  onDpInputChange,
+  onQuickDpSelect,
   onSubmit,
   onCopyReceipt,
 }: OrderSummaryPaymentProps): JSX.Element {
+  const payLater = paymentSchedule === 'LATER';
+  const isDpMode = paymentSchedule === 'DP';
+  const isFullMode = paymentSchedule === 'FULL';
+
   const hasKiloanLine = serviceTab === 'KILOAN' && weightKg > 0;
   const hasAnyLine =
     hasKiloanLine ||
@@ -91,6 +113,20 @@ export function OrderSummaryPayment({
     pricing.additionalFee > 0;
 
   const quickDenominations = getQuickCashDenominations(pricing.totalPrice);
+  const quickDpPresets = (() => {
+    if (pricing.totalPrice <= 1000) return [];
+    const candidates = new Set<number>();
+    const halfRounded = Math.floor(pricing.totalPrice / 2 / 1000) * 1000;
+    if (halfRounded >= 1000 && halfRounded < pricing.totalPrice) {
+      candidates.add(halfRounded);
+    }
+    for (const fixed of [10000, 20000, 50000]) {
+      if (fixed < pricing.totalPrice) {
+        candidates.add(fixed);
+      }
+    }
+    return Array.from(candidates).sort((a, b) => a - b).slice(0, 3);
+  })();
   const cashChange = cashReceived - pricing.totalPrice;
   const isExactCashSelected =
     pricing.totalPrice > 0 && cashReceived === pricing.totalPrice;
@@ -311,12 +347,22 @@ export function OrderSummaryPayment({
           Metode Pembayaran
         </h2>
 
+        <Segmented
+          value={paymentSchedule}
+          onChange={onPaymentScheduleChange}
+          options={PAYMENT_SCHEDULE_OPTIONS}
+          ariaLabel="Status pembayaran awal"
+          layoutId="cashier-payment-schedule"
+          size="sm"
+          className="w-full"
+        />
+
         <div
           role="radiogroup"
           aria-label="Metode pembayaran"
           className={cn(
             'grid grid-cols-3 gap-2 transition-opacity',
-            payOnPickup && 'opacity-50 pointer-events-none'
+            payLater && 'opacity-50 pointer-events-none'
           )}
         >
           {(
@@ -326,14 +372,14 @@ export function OrderSummaryPayment({
               { code: 'BCA_TRANSFER', label: 'Transfer BCA', Icon: Landmark },
             ] as const
           ).map(({ code, label, Icon }) => {
-            const isSelected = !payOnPickup && paymentMethod === code;
+            const isSelected = !payLater && paymentMethod === code;
             return (
               <button
                 key={code}
                 type="button"
                 role="radio"
                 aria-checked={isSelected}
-                disabled={payOnPickup}
+                disabled={payLater}
                 onClick={() => onPaymentMethodChange(code)}
                 className={cn(
                   'rounded-lg flex flex-col items-center justify-center gap-1.5 px-2 transition-all',
@@ -356,7 +402,7 @@ export function OrderSummaryPayment({
           })}
         </div>
 
-        {!payOnPickup && paymentMethod === 'CASH' && (
+        {isFullMode && paymentMethod === 'CASH' && (
           <>
             <div className="flex flex-col">
               <label
@@ -436,14 +482,14 @@ export function OrderSummaryPayment({
           </>
         )}
 
-        {!payOnPickup && paymentMethod === 'QRIS' && (
+        {isFullMode && paymentMethod === 'QRIS' && (
           <div className="bg-sky-50 border border-sky-200 rounded-lg px-3.5 py-2.5 text-xs text-sky-800 leading-[18px]">
             Pastikan pelanggan memindai kode QRIS outlet dan nominal transfer tepat{' '}
             <span className="font-semibold tabular-nums">{formatRupiah(pricing.totalPrice)}</span>.
           </div>
         )}
 
-        {!payOnPickup && paymentMethod === 'BCA_TRANSFER' && (
+        {isFullMode && paymentMethod === 'BCA_TRANSFER' && (
           <div className="bg-sky-50 border border-sky-200 rounded-lg px-3.5 py-2.5 text-xs text-sky-800 leading-[18px]">
             Verifikasi bukti transfer ke rekening BCA JB Laundry sebesar{' '}
             <span className="font-semibold tabular-nums">{formatRupiah(pricing.totalPrice)}</span>{' '}
@@ -451,42 +497,87 @@ export function OrderSummaryPayment({
           </div>
         )}
 
-        <label
-          htmlFor="pay-on-pickup"
-          className={cn(
-            'rounded-lg border px-3.5 py-3 flex items-center gap-3 cursor-pointer select-none transition-colors',
-            payOnPickup
-              ? 'bg-amber-50 border-amber-400'
-              : 'bg-white border-slate-200 hover:bg-slate-50'
-          )}
-        >
-          <input
-            id="pay-on-pickup"
-            type="checkbox"
-            checked={payOnPickup}
-            onChange={(e) => onPayOnPickupChange(e.target.checked)}
-            className="sr-only"
-          />
-          <span
-            aria-hidden="true"
-            className={cn(
-              'w-5 h-5 rounded-[5px] flex items-center justify-center shrink-0 transition-colors',
-              payOnPickup
-                ? 'bg-brand-600 border-2 border-brand-600 text-white'
-                : 'bg-white border-2 border-slate-300'
+        {isDpMode && (
+          <>
+            <div className="flex flex-col">
+              <label
+                htmlFor="dp-amount"
+                className="text-[13px] font-semibold text-slate-600 leading-[19.5px] mb-1.5"
+              >
+                Nominal DP dibayar
+              </label>
+              <Input
+                id="dp-amount"
+                type="text"
+                inputMode="numeric"
+                value={dpInputText}
+                onChange={(e) => onDpInputChange(e.target.value)}
+                placeholder={
+                  pricing.totalPrice > 1000
+                    ? `Contoh: ${formatRupiah(Math.floor(pricing.totalPrice / 2 / 1000) * 1000)}`
+                    : 'Rp0'
+                }
+                className="tabular-nums"
+                error={dpError}
+              />
+            </div>
+
+            {quickDpPresets.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {quickDpPresets.map((preset) => {
+                  const isSelected = dpAmount === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => onQuickDpSelect(preset)}
+                      className={cn(
+                        'h-9 px-3.5 rounded-full border text-[13px] tabular-nums max-w-full break-all transition-all active:scale-[0.98]',
+                        isSelected
+                          ? 'bg-brand-600 border-brand-600 text-white font-semibold'
+                          : 'bg-white border-slate-300 text-slate-600 font-medium hover:bg-slate-50'
+                      )}
+                    >
+                      {formatRupiah(preset)}
+                    </button>
+                  );
+                })}
+              </div>
             )}
-          >
-            {payOnPickup && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
-          </span>
-          <span className="min-w-0 flex flex-col">
-            <span className="text-sm font-semibold text-slate-900 leading-[21px]">
-              Bayar saat pengambilan
-            </span>
-            <span className="text-xs text-slate-500 leading-[18px]">
-              Nota ditandai Belum Lunas dan masuk daftar piutang.
-            </span>
-          </span>
-        </label>
+
+            {pricing.totalPrice > 0 && dpAmount > 0 && dpAmount < pricing.totalPrice && (
+              <div className="bg-amber-50 border border-amber-200 rounded-lg px-3.5 py-3 flex flex-col gap-1.5 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-sm font-semibold text-amber-900">
+                  <span>Sisa tagihan nanti</span>
+                  <span className="tabular-nums">{formatRupiah(pricing.totalPrice - dpAmount)}</span>
+                </div>
+                <p className="text-xs text-amber-800 leading-[18px]">
+                  DP sebesar {formatRupiah(dpAmount)} langsung masuk kas sekarang. Sisa tagihan dapat dilunasi nanti di menu Daftar Pesanan.
+                </p>
+              </div>
+            )}
+
+            {pricing.totalPrice > 0 && dpAmount >= pricing.totalPrice && (
+              <div className="bg-rose-50 border border-rose-200 rounded-lg px-3.5 py-2.5 text-xs text-rose-800 leading-[18px]">
+                Nominal DP sudah mencapai total tagihan. Pilih{' '}
+                <button
+                  type="button"
+                  onClick={() => onPaymentScheduleChange('FULL')}
+                  className="font-bold underline"
+                >
+                  Bayar lunas
+                </button>{' '}
+                untuk mencatat pembayaran penuh.
+              </div>
+            )}
+          </>
+        )}
+
+        {payLater && (
+          <div className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-3 text-xs text-amber-900 leading-[18px]">
+            Nota ditandai <span className="font-semibold">Belum Lunas</span> dan masuk daftar piutang untuk dibayar saat pengambilan.
+          </div>
+        )}
       </section>
 
       {/* Tombol Aksi Desktop */}

@@ -1,7 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
-import { List, LogOut, LucideIcon, MessageSquare, Package, ReceiptText, SlidersHorizontal, TrendingUp } from 'lucide-react';
+import {
+  List,
+  LogOut,
+  LucideIcon,
+  MessageSquare,
+  Package,
+  ReceiptText,
+  SlidersHorizontal,
+  TrendingUp,
+  WalletCards,
+} from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useApp } from '../../context/AppContext';
 import { Wordmark } from '../brand/Wordmark';
@@ -42,8 +52,8 @@ function useNavItems(): NavItem[] {
     },
     {
       to: '/ai-intent',
-      label: 'AI Intent & Chat WA',
-      shortLabel: 'Chat WA',
+      label: 'Chat Pelanggan',
+      shortLabel: 'Chat',
       icon: MessageSquare,
       group: 'Operasional',
       count: aiInbox.length,
@@ -58,9 +68,24 @@ function useNavItems(): NavItem[] {
       count: ordersTotalCount || orders.length,
     },
   ];
-  // Rekap Kas & Tarif khusus Pemilik; Kasir tidak melihat menu ini sama sekali.
+  // Rekap Kas & Tarif khusus Pemilik; Riwayat Pembayaran tersedia untuk Kasir dan Pemilik.
   if (user.role === 'OWNER') {
-    items.push({ to: '/rekap-kas', label: 'Rekap Kas', shortLabel: 'Rekap', icon: TrendingUp, group: 'Laporan' });
+    items.push({
+      to: '/rekap-kas',
+      label: 'Rekap Kas',
+      shortLabel: 'Rekap',
+      icon: TrendingUp,
+      group: 'Laporan',
+      mobileNav: false,
+    });
+    items.push({
+      to: '/riwayat-pembayaran',
+      label: 'Riwayat Pembayaran',
+      shortLabel: 'Bayar',
+      icon: WalletCards,
+      group: 'Laporan',
+      mobileNav: false,
+    });
     items.push({
       to: '/pengaturan-tarif',
       label: 'Tarif & Pengaturan',
@@ -68,6 +93,15 @@ function useNavItems(): NavItem[] {
       icon: SlidersHorizontal,
       group: 'Laporan',
       mobileNav: false,
+    });
+  } else {
+    items.push({
+      to: '/riwayat-pembayaran',
+      label: 'Riwayat Pembayaran',
+      shortLabel: 'Bayar',
+      icon: WalletCards,
+      group: 'Laporan',
+      mobileNav: true,
     });
   }
   return items;
@@ -117,7 +151,6 @@ function SidebarLink({ item }: { item: NavItem }): JSX.Element {
 }
 
 function AccountMenu({ onLogout }: { onLogout: () => void }): JSX.Element {
-  const navigate = useNavigate();
   const { user } = useApp();
   const [open, setOpen] = useState<boolean>(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -171,20 +204,6 @@ function AccountMenu({ onLogout }: { onLogout: () => void }): JSX.Element {
                 {user.role === 'OWNER' ? 'Pemilik' : `Kasir · ${user.shiftLabel}`}
               </p>
             </div>
-            {user.role === 'OWNER' && (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false);
-                  navigate('/pengaturan-tarif');
-                }}
-                className="flex h-11 w-full items-center gap-2.5 rounded-inset px-3 text-ui font-semibold text-ink transition-colors duration-150 ease-out hover:bg-canvas [&_svg]:size-[18px]"
-              >
-                <SlidersHorizontal className="text-ink-3" />
-                Tarif &amp; Pengaturan
-              </button>
-            )}
             <button
               type="button"
               role="menuitem"
@@ -201,11 +220,17 @@ function AccountMenu({ onLogout }: { onLogout: () => void }): JSX.Element {
   );
 }
 
+const OWNER_REPORT_PATHS = new Set(['/rekap-kas', '/riwayat-pembayaran', '/pengaturan-tarif']);
+
 export function AppShell({ pageTitle, pageSubtitle, headerRight, mobileHeaderRight, children }: AppShellProps): JSX.Element {
   const navigate = useNavigate();
-  const { user, logout, pushToast } = useApp();
+  const location = useLocation();
+  const { user, logout, pushToast, isMobileReportSheetOpen, openMobileReportSheet } = useApp();
   const navItems = useNavItems();
   const mobileNavItems = navItems.filter((item) => item.mobileNav !== false);
+  const hasOwnerReportTab = user.role === 'OWNER';
+  const isLaporanActive = hasOwnerReportTab && OWNER_REPORT_PATHS.has(location.pathname);
+  const mobileTabCount = mobileNavItems.length + (hasOwnerReportTab ? 1 : 0);
   const groups = ['Operasional', 'Laporan'] as const;
 
   const handleLogout = async (): Promise<void> => {
@@ -214,8 +239,12 @@ export function AppShell({ pageTitle, pageSubtitle, headerRight, mobileHeaderRig
     navigate('/login');
   };
 
+  const handleOpenMobileReports = (): void => {
+    openMobileReportSheet();
+  };
+
   return (
-    <div className="flex min-h-dvh flex-col bg-canvas print:min-h-0 print:bg-white lg:flex-row">
+    <div className="flex min-h-dvh flex-col overflow-x-clip bg-canvas print:min-h-0 print:bg-white lg:flex-row">
       <aside className="no-print sticky top-0 hidden h-dvh w-[248px] shrink-0 flex-col gap-8 px-4 pb-4 pt-6 lg:flex">
         <NavLink to="/kasir" className="self-start rounded-inset px-2" aria-label="JB Laundry, ke halaman Kasir">
           <Wordmark />
@@ -273,7 +302,7 @@ export function AppShell({ pageTitle, pageSubtitle, headerRight, mobileHeaderRig
           <AccountMenu onLogout={handleLogout} />
         </header>
 
-        <main className="mx-auto w-full max-w-page flex-1 px-4 pb-36 pt-5 print:m-0 print:max-w-none print:p-0 lg:px-8 lg:pb-12 lg:pt-8">
+        <main className="mx-auto w-full max-w-page min-w-0 flex-1 px-4 pb-36 pt-5 print:m-0 print:max-w-none print:p-0 lg:px-8 lg:pb-12 lg:pt-8">
           {children}
         </main>
       </div>
@@ -282,23 +311,23 @@ export function AppShell({ pageTitle, pageSubtitle, headerRight, mobileHeaderRig
         aria-label="Navigasi bawah"
         className="no-print fixed inset-x-0 bottom-0 z-30 border-t border-ink/[0.07] bg-white pb-[env(safe-area-inset-bottom)] lg:hidden"
       >
-        <ul className={cn('grid h-16', mobileNavItems.length === 5 ? 'grid-cols-5' : 'grid-cols-4')}>
+        <ul className={cn('grid h-16', mobileTabCount === 5 ? 'grid-cols-5' : 'grid-cols-4')}>
           {mobileNavItems.map((item) => {
             const Icon = item.icon;
             return (
-              <li key={item.to} className="flex">
+              <li key={item.to} className="flex min-w-0">
                 <NavLink
                   to={item.to}
                   className={({ isActive }) =>
                     cn(
-                      'flex flex-1 flex-col items-center justify-center gap-1 text-[11px] transition-colors duration-150 ease-out',
+                      'flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-0.5 text-[11px] transition-colors duration-150 ease-out',
                       isActive ? 'font-bold text-brand-700' : 'font-semibold text-ink-3'
                     )
                   }
                 >
                   {({ isActive }) => (
                     <>
-                      <span className="relative flex h-7 w-12 items-center justify-center">
+                      <span className="relative flex h-7 w-12 max-w-full items-center justify-center">
                         {isActive && (
                           <motion.span
                             layoutId="shell-nav-mobile"
@@ -315,13 +344,40 @@ export function AppShell({ pageTitle, pageSubtitle, headerRight, mobileHeaderRig
                           />
                         ) : null}
                       </span>
-                      {item.shortLabel}
+                      <span className="max-w-full truncate">{item.shortLabel}</span>
                     </>
                   )}
                 </NavLink>
               </li>
             );
           })}
+          {hasOwnerReportTab && (
+            <li className="flex min-w-0">
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={isMobileReportSheetOpen}
+                onClick={handleOpenMobileReports}
+                className={cn(
+                  'flex min-w-0 flex-1 flex-col items-center justify-center gap-1 px-0.5 text-[11px] transition-colors duration-150 ease-out',
+                  isLaporanActive ? 'font-bold text-brand-700' : 'font-semibold text-ink-3'
+                )}
+              >
+                <span className="relative flex h-7 w-12 max-w-full items-center justify-center">
+                  {isLaporanActive && (
+                    <motion.span
+                      layoutId="shell-nav-mobile"
+                      aria-hidden="true"
+                      className="absolute inset-0 rounded-full bg-brand-100"
+                      transition={INDICATOR_SPRING}
+                    />
+                  )}
+                  <TrendingUp className="relative size-5" />
+                </span>
+                <span className="max-w-full truncate">Laporan</span>
+              </button>
+            </li>
+          )}
         </ul>
       </nav>
     </div>

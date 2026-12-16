@@ -39,8 +39,12 @@ export function FeedbackToast({ toasts, onDismiss }: FeedbackToastProps): JSX.El
             >
               <Icon aria-hidden="true" className={cn('mt-0.5 size-5 shrink-0', className)} />
               <div className="min-w-0 flex-1">
-                <p className="text-ui font-bold text-ink">{toast.title}</p>
-                {toast.description && <p className="mt-0.5 text-ui text-ink-3">{toast.description}</p>}
+                <p className="break-words text-ui font-bold text-ink">{toast.title}</p>
+                {toast.description && (
+                  <p className="mt-0.5 line-clamp-4 break-words [overflow-wrap:anywhere] text-ui text-ink-3">
+                    {toast.description}
+                  </p>
+                )}
               </div>
               <button
                 type="button"

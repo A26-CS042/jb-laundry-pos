@@ -189,6 +189,8 @@ export function AsistenChatWidget(): JSX.Element | null {
     [aiInbox, sessionId]
   );
 
+  const isAiActiveForThread = activeThread ? (activeThread.aiEnabled ?? true) : true;
+
   const messages: ChatWidgetMessage[] = useMemo(() => {
     const base: ChatWidgetMessage[] = [welcomeMsgRef.current];
     if (activeThread?.messages && activeThread.messages.length > 0) {
@@ -197,6 +199,7 @@ export function AsistenChatWidget(): JSX.Element | null {
           id: m.id,
           role: m.sender === 'customer' ? 'user' : m.sender === 'admin' ? 'admin' : 'bot',
           senderName: m.senderName,
+          senderRole: m.senderRole,
           state: m.state ?? 'text',
           text: m.text,
           timeLabel: m.timeLabel,
@@ -326,6 +329,26 @@ export function AsistenChatWidget(): JSX.Element | null {
 
     setPendingUserMsg(optimisticUser);
     setInputValue('');
+
+    const dateInfo = formatIndonesianDateInfo(now);
+
+    if (!isAiActiveForThread) {
+      sendCustomerChatMessage({
+        sessionId,
+        customerName,
+        text: trimmed,
+        intent: activeThread?.intent ?? 'TANYA_STATUS',
+        confidence: 100,
+        isFallback: false,
+        botReply: undefined,
+        routeLabel: 'Web Chat Pelanggan -> Ditangani Admin Langsung',
+        suggestedReply: '',
+        timeLabel: dateInfo.timeWib.replace(' WIB', ''),
+      });
+      setPendingUserMsg(null);
+      return;
+    }
+
     setIsSending(true);
 
     // Susun riwayat multi-turn untuk POST /api/v1/chat (CS042-57)
@@ -348,7 +371,6 @@ export function AsistenChatWidget(): JSX.Element | null {
       await new Promise((resolve) => window.setTimeout(resolve, 420));
     }
 
-    const dateInfo = formatIndonesianDateInfo(now);
     const pickupUrl = getPublicPickupUrl();
 
     let botReplyForThread: LiveChatThreadMessage;
@@ -425,7 +447,7 @@ export function AsistenChatWidget(): JSX.Element | null {
       pushToast(
         'info',
         `Tiket keluhan ${complaintToLog.ticketCode}`,
-        'Pesan diteruskan ke Admin di menu AI Intent & Chat WA.'
+        'Pesan diteruskan ke Admin di menu Chat Pelanggan.'
       );
     }
   };
@@ -513,6 +535,12 @@ export function AsistenChatWidget(): JSX.Element | null {
               </>
             )}
           </div>
+
+          {!isAiActiveForThread && (
+            <div className="bg-amber-50 border-b border-amber-200 px-3 py-1.5 text-[11px] font-medium text-amber-900 shrink-0">
+              Asisten AI sedang nonaktif · Percakapan ditangani langsung oleh tim JB Laundry.
+            </div>
+          )}
 
           {/* Messages Viewport */}
           <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 flex flex-col gap-2.5">

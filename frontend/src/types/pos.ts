@@ -131,6 +131,7 @@ export interface CreatedOrderData {
   amount_due: number;
   estimated_completion_at?: string | null;
   estimate_source?: EstimateSource;
+  cashier_name?: string | null;
   notes?: string | null;
   created_at: string;
 }
@@ -187,6 +188,9 @@ export interface CreatedTransactionData {
     payment_method: PaymentMethod;
     amount: number;
     paid_at: string;
+    idempotency_key?: string | null;
+    notes?: string | null;
+    recorded_by?: string | null;
   };
   order: {
     id: string;
@@ -198,6 +202,69 @@ export interface CreatedTransactionData {
     payment_status: 'UNPAID' | 'PAID';
   };
 }
+
+export interface CreateTransactionResult {
+  data: CreatedTransactionData;
+  message: string;
+  replayed: boolean;
+}
+
+export interface TransactionLedgerOrderSummary {
+  id: string;
+  order_code: string;
+  tracking_code: string | null;
+  customer_name: string;
+  order_status: BackendOrderStatus;
+  payment_status: 'UNPAID' | 'PAID';
+  total_price: number;
+}
+
+export interface TransactionLedgerRecorder {
+  id: string;
+  name: string;
+  role: UserRole;
+}
+
+export interface TransactionLedgerItem {
+  id: string;
+  order_id: string;
+  payment_method: PaymentMethod;
+  amount: number;
+  paid_at: string;
+  recorded_by: string | null;
+  notes: string | null;
+  idempotency_key: string | null;
+  created_at: string;
+  order: TransactionLedgerOrderSummary;
+  recorder: TransactionLedgerRecorder | null;
+}
+
+export interface FetchTransactionsParams {
+  page?: number;
+  limit?: number;
+  from?: string;
+  to?: string;
+  payment_method?: PaymentMethod;
+  order_id?: string;
+  recorded_by?: string;
+  q?: string;
+  include_cancelled?: boolean;
+}
+
+export interface TransactionsListMeta {
+  page: number;
+  limit: number;
+  total: number;
+  total_pages: number;
+  total_amount: number;
+}
+
+export interface TransactionsListResult {
+  items: TransactionLedgerItem[];
+  meta: TransactionsListMeta;
+}
+
+export type CashierPaymentSchedule = 'FULL' | 'DP' | 'LATER';
 
 export interface SubmittedReceipt {
   orderId: string;
@@ -221,10 +288,13 @@ export interface SubmittedReceipt {
   totalPrice: number;
   paymentStatus: 'PAID' | 'UNPAID';
   paymentMethod: PaymentMethod | null;
+  amountPaid?: number;
+  amountDue?: number;
   cashReceived: number;
   changeAmount: number;
   estimateDateLabel: string;
   estimateTimeLabel: string;
+  cashierName?: string;
   notes: string;
   createdAt: string;
 }
@@ -335,6 +405,7 @@ export interface AiParsedDraft {
   notes: string;
   notesConf: number;
   needsManualReview: boolean;
+  orderReference?: string | null;
 }
 
 export interface ChatParserHistoryItem {
@@ -645,6 +716,7 @@ export interface LiveChatThreadMessage {
   id: string;
   sender: 'customer' | 'bot' | 'admin';
   senderName?: string;
+  senderRole?: UserRole;
   text: string;
   timeLabel: string;
   state?: 'sent' | 'text' | 'guardrail' | 'error';
@@ -669,6 +741,7 @@ export interface AiInboxMessage {
   source?: 'WHATSAPP' | 'WEB_CHAT';
   sessionId?: string;
   messages?: LiveChatThreadMessage[];
+  aiEnabled?: boolean;
   unreadByAdmin?: number;
   unreadByCustomer?: number;
   ownerNotified?: boolean;
@@ -757,10 +830,51 @@ export interface ChatWidgetMessage {
   id: string;
   role: 'user' | 'bot' | 'admin';
   senderName?: string;
+  senderRole?: UserRole;
   state?: 'sent' | 'text' | 'guardrail' | 'error';
   text: string;
   timeLabel: string;
   richBlock?: ChatRichBlock;
   sourceMeta?: ChatMetaIntent;
   retryPrompt?: string;
+}
+
+// ---------------------------------------------------------------------------
+// AI Contextual WhatsApp Draft Message (POST /api/v1/ai/draft-message)
+// ---------------------------------------------------------------------------
+
+export type AiDraftMessageContext =
+  | 'ORDER_CONFIRMATION'
+  | 'READY_PICKUP'
+  | 'PAYMENT_REMINDER'
+  | 'CHURN_WINBACK';
+
+export type AiDraftMessageSource =
+  | 'FASTAPI_LLM'
+  | 'FASTAPI_FALLBACK'
+  | 'FALLBACK_RECEIPT'
+  | 'LOCAL_TEMPLATE';
+
+export interface GenerateAiDraftMessageRequest {
+  context?: AiDraftMessageContext;
+  order_id?: string;
+  order_code?: string | null;
+  customer_name?: string;
+  customer_phone?: string | null;
+  service_name?: string;
+  total_price?: number;
+  estimated_completion?: string;
+  payment_status?: 'LUNAS' | 'BELUM_LUNAS';
+  recency_hari?: number;
+}
+
+export interface AiDraftMessageData {
+  context: AiDraftMessageContext;
+  order_id: string | null;
+  order_code: string | null;
+  draft_text: string;
+  wa_link: string | null;
+  receipt_url: string | null;
+  is_fallback: boolean;
+  source: AiDraftMessageSource;
 }

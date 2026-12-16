@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
   Bed,
   CheckCircle2,
   Clock,
@@ -15,7 +17,6 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppShell } from '../components/pos/AppShell';
-import { PickupOpsTabs } from '../components/pos/PickupOpsHeader';
 import { PickupQrModal } from '../components/pos/PickupQrModal';
 import { Button } from '../components/ui/button';
 import { Drawer } from '../components/ui/drawer';
@@ -48,6 +49,7 @@ import {
   SATUAN_CATALOG,
 } from '../utils/pricing';
 import { createOrder, fetchTariffCatalog } from '../services/posApi';
+import { saveOrderCashier } from '../utils/orderCashierStore';
 
 type AdditionalOption = 'TIDAK_ADA' | 'SETRIKA' | 'TREATMENT';
 
@@ -101,10 +103,11 @@ function FieldLabel({ htmlFor, children }: { htmlFor?: string; children: React.R
 }
 
 export function AntreanPickUpPage(): JSX.Element {
-  const { user, pickupQueue, aiInbox, updatePickupStatus, completePickupItem, addOrder, pushToast } = useApp();
+  const { user, pickupQueue, updatePickupStatus, completePickupItem, addOrder, pushToast } = useApp();
 
   const [tariffCatalog, setTariffCatalog] = useState<TariffCatalog>(DEFAULT_TARIFF_CATALOG);
-  const [selectedId, setSelectedId] = useState<string>(() => pickupQueue[0]?.id ?? '');
+  const [sortOrder, setSortOrder] = useState<'oldest' | 'newest'>('oldest');
+  const [selectedId, setSelectedId] = useState<string>('');
   const [weightInput, setWeightInput] = useState<string>('');
   const [speedPackage, setSpeedPackage] = useState<SpeedPackage>('REGULER');
   const [additionalOption, setAdditionalOption] = useState<AdditionalOption>('TIDAK_ADA');
@@ -131,10 +134,15 @@ export function AntreanPickUpPage(): JSX.Element {
     };
   }, []);
 
+  const sortedPickupQueue = useMemo(
+    () => (sortOrder === 'oldest' ? [...pickupQueue].reverse() : pickupQueue),
+    [pickupQueue, sortOrder]
+  );
+
   const selectedItem: PickupQueueItem | null = useMemo(() => {
-    if (pickupQueue.length === 0) return null;
-    return pickupQueue.find((q) => q.id === selectedId) ?? pickupQueue[0];
-  }, [pickupQueue, selectedId]);
+    if (sortedPickupQueue.length === 0) return null;
+    return sortedPickupQueue.find((q) => q.id === selectedId) ?? sortedPickupQueue[0];
+  }, [sortedPickupQueue, selectedId]);
 
   useEffect(() => {
     if (!selectedItem) return;
@@ -394,7 +402,9 @@ export function AntreanPickUpPage(): JSX.Element {
       savedTrackingCode = res.data.tracking_code ?? null;
       if (res.data.total_price > 0) authoritativeTotal = res.data.total_price;
       if (res.data.price_per_kg > 0) authoritativePricePerKg = res.data.price_per_kg;
-      if (typeof res.data.additional_fee === 'number') authoritativeAdditionalFee = res.data.additional_fee;
+      if (typeof res.data.additional_fee === 'number') {
+        authoritativeAdditionalFee = res.data.additional_fee;
+      }
     } catch {
       // Tetap lanjut menyimpan lokal agar kasir bisa bekerja saat offline
     }
@@ -403,7 +413,8 @@ export function AntreanPickUpPage(): JSX.Element {
       clothingType !== 'SATUAN' && validWeightKg > 0
         ? Math.round((Math.round(validWeightKg * 100) * authoritativePricePerKg) / 100)
         : 0;
-    const actualSubtotalRaw = actualRawKiloan + authoritativeAdditionalFee + pricing.combinedSatuanPrice;
+    const actualSubtotalRaw =
+      actualRawKiloan + authoritativeAdditionalFee + pricing.combinedSatuanPrice;
 
     const satuanSummary = selectedSatuanEntries
       .map((s) => `${s.item.name} ×${s.quantity}`)
@@ -456,6 +467,8 @@ export function AntreanPickUpPage(): JSX.Element {
       cashierName: user.name,
       notes: selectedItem.note,
     });
+
+    saveOrderCashier(savedId, user.name);
 
     const receiptUrl = `${window.location.origin}/nota/${encodeURIComponent(savedId)}`;
     const waText =
@@ -694,7 +707,7 @@ export function AntreanPickUpPage(): JSX.Element {
   return (
     <AppShell
       pageTitle="Antrean Pick-Up"
-      pageSubtitle={`${dateInfo.headerDate} · dari form pick-up dan chat WhatsApp`}
+      pageSubtitle={dateInfo.headerDate}
       headerRight={qrButton}
       mobileHeaderRight={
         <button
@@ -707,16 +720,39 @@ export function AntreanPickUpPage(): JSX.Element {
         </button>
       }
     >
-      <PickupOpsTabs pickupCount={pickupQueue.length} aiInboxCount={aiInbox.length} />
-
-      <div className="mb-4 flex flex-wrap items-baseline justify-between gap-2">
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-section font-bold text-ink">
           {pickupQueue.length > 0 ? `${pickupQueue.length} menunggu diproses` : 'Antrean kosong'}
         </h2>
-        {pickupQueue.length > 0 && <p className="text-ui text-ink-3">Urut dari yang paling lama masuk</p>}
+        {pickupQueue.length > 0 && (
+          <div className="flex items-center gap-2">
+            <p className="text-ui text-ink-3">
+              {sortOrder === 'oldest'
+                ? 'Urut dari yang paling lama masuk'
+                : 'Urut dari yang paling baru masuk'}
+            </p>
+            <button
+              type="button"
+              onClick={() => setSortOrder((prev) => (prev === 'oldest' ? 'newest' : 'oldest'))}
+              aria-label={
+                sortOrder === 'oldest'
+                  ? 'Ubah urutan ke paling baru masuk'
+                  : 'Ubah urutan ke paling lama masuk'
+              }
+              title={
+                sortOrder === 'oldest'
+                  ? 'Urutkan dari yang paling baru masuk'
+                  : 'Urutkan dari yang paling lama masuk'
+              }
+              className="flex size-9 shrink-0 items-center justify-center rounded-full border border-field bg-white text-ink-2 transition-colors duration-150 ease-out hover:border-ink-3 hover:text-ink [&_svg]:size-4"
+            >
+              {sortOrder === 'oldest' ? <ArrowUp aria-hidden="true" /> : <ArrowDown aria-hidden="true" />}
+            </button>
+          </div>
+        )}
       </div>
 
-      {pickupQueue.length === 0 ? (
+      {sortedPickupQueue.length === 0 ? (
         <div className="rounded-surface border border-transparent bg-white px-6 py-12 text-center shadow-ring">
           <CheckCircle2 aria-hidden="true" className="mx-auto size-7 text-success" />
           <p className="mt-4 text-section font-bold text-ink">Semua permintaan pick-up sudah ditimbang</p>
@@ -738,7 +774,7 @@ export function AntreanPickUpPage(): JSX.Element {
         </div>
       ) : (
         <ul className="divide-y divide-ink/[0.07] rounded-surface border border-transparent bg-white shadow-ring">
-          {pickupQueue.map((item) => {
+          {sortedPickupQueue.map((item) => {
             const waiting = item.status === 'MENUNGGU_TIMBANG';
             const checklistText = formatChecklistSummary(item.checklist);
             return (

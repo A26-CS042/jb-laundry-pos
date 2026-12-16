@@ -39,8 +39,8 @@ import {
   formatRupiah,
   formatWeightId,
   getPaymentMethodLabel,
-  toWhatsAppLink,
 } from '../utils/format';
+import { openWhatsAppDraft } from '../utils/waDraftLauncher';
 import {
   fetchCashReport,
   fetchChurnRiskList,
@@ -49,6 +49,8 @@ import {
   fetchDashboardServiceDistribution,
   fetchDashboardSummary,
 } from '../services/posApi';
+import { getWibTodayIso, shiftIsoDate } from '../utils/transactions';
+import { downloadCashReportPdf } from '../utils/pdfCashReport';
 
 function normalizeChurnRiskLevel(raw?: string | null): ChurnRiskLevel {
   const upper = (raw || 'LOW').toUpperCase();
@@ -130,17 +132,8 @@ const ID_SHORT_MONTHS = [
 
 const DAILY_PAGE_SIZE = 7;
 
-function toLocalIsoDate(d: Date): string {
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
 function isoDateOffset(daysOffset: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() + daysOffset);
-  return toLocalIsoDate(d);
+  return shiftIsoDate(getWibTodayIso(), daysOffset);
 }
 
 function parseIsoParts(iso: string): { year: number; month: number; day: number } {
@@ -327,7 +320,44 @@ export function CashRecapPage(): JSX.Element {
   const [isScoringChurn, setIsScoringChurn] = useState<boolean>(true);
   const [churnRiskFilter, setChurnRiskFilter] = useState<'ALL' | ChurnRiskLevel>('ALL');
   const [churnMinRecency, setChurnMinRecency] = useState<number>(0);
+  const [draftingChurnId, setDraftingChurnId] = useState<string | null>(null);
   const churnReqSeqRef = useRef<number>(0);
+
+  const handleSapaChurnCustomer = async (cust: ChurnRiskCustomer): Promise<void> => {
+    if (draftingChurnId === cust.id) return;
+    setDraftingChurnId(cust.id);
+    const fallbackMessage =
+      `Halo Kak ${cust.customerName}, apa kabar? Kami dari ${OUTLET_NAME} ingin menyapa Kakak. ` +
+      `Jika sedang ada tumpukan cucian, kami siap bantu jemput hari ini. Balas pesan ini ya Kak!`;
+
+    try {
+      const result = await openWhatsAppDraft({
+        request: {
+          context: 'CHURN_WINBACK',
+          customer_phone: cust.waNumber || cust.customerPhone,
+          customer_name: cust.customerName,
+          recency_hari: cust.recencyHari,
+        },
+        fallbackPhone: cust.waNumber || cust.customerPhone,
+        fallbackMessage,
+      });
+
+      if (result.popupBlocked) {
+        try {
+          await navigator.clipboard.writeText(result.draftText);
+          pushToast(
+            'info',
+            'Popup WhatsApp diblokir browser',
+            'Draf sapaan pelanggan sudah disalin ke clipboard.'
+          );
+        } catch {
+          pushToast('info', 'Popup WhatsApp diblokir browser', 'Izinkan popup untuk membuka WhatsApp.');
+        }
+      }
+    } finally {
+      setDraftingChurnId(null);
+    }
+  };
 
   const activeRange = useMemo(() => {
     const today = isoDateOffset(0);
@@ -571,14 +601,18 @@ export function CashRecapPage(): JSX.Element {
         setVisibleChurnCount(3);
 
         if (showToastOnDone) {
+          const isFallback =
+            result.meta.is_fallback ||
+            result.meta.deadline_exceeded ||
+            result.meta.circuit_open;
           pushToast(
-            mapped.length === 0 || !result.meta.is_fallback ? 'success' : 'info',
-            'Prediksi churn diperbarui',
+            mapped.length === 0 || !isFallback ? 'success' : 'info',
+            'Daftar pelanggan diperbarui',
             mapped.length === 0
-              ? 'Belum ada profil pelanggan yang memenuhi kriteria saat ini.'
-              : result.meta.is_fallback || result.meta.deadline_exceeded || result.meta.circuit_open
-              ? 'Sebagian/seluruh prediksi menggunakan fallback aturan lokal backend.'
-              : 'Dihitung dari riwayat transaksi melalui GET /api/v1/customers/churn-risk.'
+              ? 'Belum ada pelanggan yang perlu disapa ulang saat ini.'
+              : isFallback
+              ? 'Sebagian hasil memakai perkiraan standar karena sistem analisis sedang sibuk.'
+              : 'Daftar pelanggan berisiko sudah diperbarui dari riwayat transaksi terbaru.'
           );
         }
       } catch (err) {
@@ -587,14 +621,18 @@ export function CashRecapPage(): JSX.Element {
         const message =
           err && typeof err === 'object' && 'message' in err && typeof err.message === 'string'
             ? err.message
-            : 'Gagal memuat daftar risiko churn pelanggan dari server.';
+            : 'Tidak dapat terhubung ke server saat ini. Coba beberapa saat lagi.';
 
         setChurnRisks([]);
         setChurnMeta(null);
         setChurnError(message);
 
         if (showToastOnDone) {
-          pushToast('error', 'Gagal memuat prediksi churn', message);
+          pushToast(
+            'error',
+            'Gagal memperbarui daftar pelanggan',
+            'Tidak dapat terhubung ke server saat ini. Coba beberapa saat lagi.'
+          );
         }
       } finally {
         if (reqId === churnReqSeqRef.current) {
@@ -732,20 +770,22 @@ export function CashRecapPage(): JSX.Element {
       setReportSource('backend');
       setLastSyncedLabel(formatClockWib(new Date()));
 
+      const filename = await downloadCashReportPdf(freshReport);
+
       if (freshReport.is_empty) {
         pushToast(
           'info',
-          'Nihil transaksi pada periode ini',
-          freshReport.empty_message || 'Pilih "Save as PDF" untuk menyimpan laporan kas nihil.'
+          'PDF rekap kas nihil diunduh',
+          `${filename} berhasil disimpan (tidak ada kas masuk pada periode ini).`
         );
       } else {
         pushToast(
           'success',
-          'Laporan PDF A4 siap dicetak',
-          'Pilih "Save as PDF" pada dialog cetak browser untuk mengunduh PDF A4.'
+          'Laporan PDF A4 berhasil diunduh',
+          `${filename} telah disimpan ke perangkat Anda.`
         );
       }
-      setPendingPrint(true);
+      setIsPreparingPrint(false);
     } catch (err: unknown) {
       const apiErr = err as { statusCode?: number; message?: string };
       if (apiErr?.statusCode === 401) {
@@ -767,6 +807,29 @@ export function CashRecapPage(): JSX.Element {
         'Gagal memuat laporan kas dari server',
         apiErr?.message || 'Pastikan backend aktif lalu coba lagi.'
       );
+      setIsPreparingPrint(false);
+    }
+  };
+
+  const handlePrintReport = async (): Promise<void> => {
+    if (isPreparingPrint) return;
+    setIsPreparingPrint(true);
+
+    try {
+      const freshReport = await fetchCashReport(activeRange.from, activeRange.to);
+      setCashReport(freshReport);
+      setReportSource('backend');
+      setLastSyncedLabel(formatClockWib(new Date()));
+      setPendingPrint(true);
+    } catch (err: unknown) {
+      const apiErr = err as { statusCode?: number; message?: string };
+      if (apiErr?.statusCode !== 401) {
+        pushToast(
+          'error',
+          'Gagal memuat laporan kas dari server',
+          apiErr?.message || 'Pastikan backend aktif lalu coba lagi.'
+        );
+      }
       setIsPreparingPrint(false);
     }
   };
@@ -844,20 +907,20 @@ export function CashRecapPage(): JSX.Element {
   const churnTone = (level: ChurnRiskLevel) => (level === 'HIGH' ? 'danger' : level === 'MEDIUM' ? 'warning' : 'done');
 
   const churnStatus = (() => {
-    if (isScoringChurn && !churnMeta) return { tone: 'neutral' as const, label: 'Memeriksa model churn' };
-    if (churnError) return { tone: 'danger' as const, label: 'Model churn tidak terhubung' };
-    if (!churnMeta || churnMeta.evaluated_candidates === 0) return { tone: 'neutral' as const, label: 'Belum ada pelanggan dievaluasi' };
+    if (isScoringChurn) return { tone: 'neutral' as const, label: 'Sedang menghubungkan' };
+    if (churnError || churnMeta?.is_fallback || churnMeta?.deadline_exceeded || churnMeta?.circuit_open)
+      return { tone: 'danger' as const, label: 'Gagal terhubung' };
+    if (!churnMeta || churnMeta.evaluated_candidates === 0)
+      return { tone: 'neutral' as const, label: 'Belum ada pelanggan' };
     if (churnMeta.fallback_count > 0 && churnMeta.fallback_count < churnMeta.evaluated_candidates)
-      return { tone: 'warning' as const, label: 'Sebagian memakai aturan lokal' };
-    if (churnMeta.is_fallback || churnMeta.deadline_exceeded || churnMeta.circuit_open)
-      return { tone: 'danger' as const, label: 'Model offline, aturan lokal aktif' };
-    return { tone: 'ready' as const, label: 'Model churn terhubung' };
+      return { tone: 'warning' as const, label: 'Sebagian perkiraan standar' };
+    return { tone: 'ready' as const, label: 'Terhubung' };
   })();
 
   const downloadButton = (
     <Button disabled={isPreparingPrint} onClick={() => void handleDownloadReport()}>
       {isPreparingPrint ? <Loader2 aria-hidden="true" className="motion-safe:animate-spin" /> : <Download aria-hidden="true" />}
-      {isPreparingPrint ? 'Menyiapkan…' : 'Unduh laporan PDF'}
+      {isPreparingPrint ? 'Menyiapkan…' : 'Unduh Laporan PDF'}
     </Button>
   );
 
@@ -870,7 +933,7 @@ export function CashRecapPage(): JSX.Element {
           <StatusDot tone={syncTone} className="text-caption">
             {syncLabel}
           </StatusDot>
-          <Button variant="secondary" disabled={isPreparingPrint} onClick={() => void handleDownloadReport()}>
+          <Button variant="secondary" disabled={isPreparingPrint} onClick={() => void handlePrintReport()}>
             <Printer aria-hidden="true" />
             Cetak
           </Button>
@@ -882,7 +945,7 @@ export function CashRecapPage(): JSX.Element {
           type="button"
           disabled={isPreparingPrint}
           onClick={() => void handleDownloadReport()}
-          aria-label="Unduh laporan kas PDF"
+          aria-label="Unduh Laporan PDF"
           className="flex size-10 shrink-0 items-center justify-center rounded-full bg-brand-600 text-white disabled:opacity-45 [&_svg]:size-5"
         >
           <Download />
@@ -994,7 +1057,7 @@ export function CashRecapPage(): JSX.Element {
                   { label: '14 hari', from: isoDateOffset(-13) },
                   {
                     label: 'Awal bulan',
-                    from: toLocalIsoDate(new Date(new Date().getFullYear(), new Date().getMonth(), 1)),
+                    from: `${getWibTodayIso().slice(0, 8)}01`,
                   },
                 ].map((preset) => (
                   <button
@@ -1519,7 +1582,7 @@ export function CashRecapPage(): JSX.Element {
           {!churnError && churnMeta && (churnMeta.deadline_exceeded || churnMeta.circuit_open) && (
             <p className="mt-4 flex items-start gap-2 rounded-inset bg-warning-soft px-4 py-3 text-ui text-warning">
               <AlertTriangle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-              Layanan model sedang lambat; sebagian profil dihitung dengan aturan lokal agar ringkasan tetap tampil.
+              Sistem analisis sedang sibuk, jadi sebagian hasil sementara memakai perkiraan standar.
             </p>
           )}
 
@@ -1578,9 +1641,7 @@ export function CashRecapPage(): JSX.Element {
             <>
               <ul className="mt-4 divide-y divide-ink/[0.06]">
                 {visibleChurnRisks.map((cust) => {
-                  const waRetentionMsg =
-                    `Halo Kak ${cust.customerName}, apa kabar? Kami dari ${OUTLET_NAME} ingin menyapa Kakak. ` +
-                    `Jika sedang ada tumpukan cucian, kami siap bantu jemput hari ini. Balas pesan ini ya Kak!`;
+                  const isDrafting = draftingChurnId === cust.id;
                   return (
                     <li key={cust.id} className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center">
                       <div className="min-w-0 flex-1">
@@ -1589,22 +1650,26 @@ export function CashRecapPage(): JSX.Element {
                           <StatusDot tone={churnTone(cust.riskLevel)} className="text-caption">
                             Risiko {cust.riskLevel === 'HIGH' ? 'Tinggi' : cust.riskLevel === 'MEDIUM' ? 'Sedang' : 'Rendah'}
                           </StatusDot>
-                          {cust.isFallback && <span className="text-caption text-ink-3">aturan lokal</span>}
+                          {cust.isFallback && <span className="text-caption text-ink-3">perkiraan standar</span>}
                         </div>
                         <p className="mt-0.5 text-caption tabular-nums text-ink-3">
                           {cust.frequency}× transaksi · terakhir {cust.recencyHari} hari lalu · total {formatRupiah(cust.totalBelanjaRp)}
                         </p>
                         <p className="mt-1.5 max-w-[70ch] text-ui text-ink-2">{cust.recommendedAction}</p>
                       </div>
-                      <a
-                        href={toWhatsAppLink(cust.waNumber || cust.customerPhone, waRetentionMsg)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start rounded-full px-3.5 text-[13px] font-semibold text-success transition-colors duration-150 ease-out hover:bg-success-soft sm:self-center [&_svg]:size-4"
+                      <button
+                        type="button"
+                        disabled={isDrafting}
+                        onClick={() => void handleSapaChurnCustomer(cust)}
+                        className="inline-flex h-9 shrink-0 items-center gap-1.5 self-start rounded-full px-3.5 text-[13px] font-semibold text-success transition-colors duration-150 ease-out hover:bg-success-soft disabled:opacity-55 sm:self-center [&_svg]:size-4"
                       >
-                        <Send aria-hidden="true" />
-                        Sapa via WA
-                      </a>
+                        {isDrafting ? (
+                          <Loader2 aria-hidden="true" className="motion-safe:animate-spin" />
+                        ) : (
+                          <Send aria-hidden="true" />
+                        )}
+                        {isDrafting ? 'Menyiapkan…' : 'Sapa via WA'}
+                      </button>
                     </li>
                   );
                 })}
@@ -1639,12 +1704,24 @@ export function CashRecapPage(): JSX.Element {
               </h2>
               <p className="mt-0.5 text-ui text-ink-3">Pembayaran tercatat; order dibatalkan tidak dihitung</p>
             </div>
+            <Link
+              to={`/riwayat-pembayaran?from=${activeRange.from}&to=${activeRange.to}${
+                methodFilter !== 'ALL' ? `&payment_method=${methodFilter}` : ''
+              }`}
+              className="inline-flex min-h-10 items-center gap-1 text-ui font-bold text-brand-700 underline-offset-4 hover:underline [&_svg]:size-4"
+            >
+              Lihat rincian transaksi
+              <ChevronRight aria-hidden="true" />
+            </Link>
           </div>
           <div className="overflow-x-auto overscroll-x-contain">
             <table className="w-full min-w-[640px] border-collapse text-left text-ui tabular-nums">
               <thead>
                 <tr className="text-caption font-semibold text-ink-3">
-                  <th scope="col" className="px-5 pb-3 pt-2 font-semibold sm:px-6">
+                  <th
+                    scope="col"
+                    className="sticky left-0 z-10 whitespace-nowrap bg-white px-5 pb-3 pt-2 font-semibold shadow-[1px_0_0_0_rgba(6,21,42,0.08)] sm:px-6 md:static md:shadow-none"
+                  >
                     Tanggal
                   </th>
                   <th scope="col" className="px-3 pb-3 pt-2 text-right font-semibold">
@@ -1674,7 +1751,10 @@ export function CashRecapPage(): JSX.Element {
                 ) : (
                   paginatedDailyRows.map((row) => (
                     <tr key={row.dateLabel} className="border-t border-ink/[0.06]">
-                      <th scope="row" className="px-5 py-3 font-semibold text-ink sm:px-6">
+                      <th
+                        scope="row"
+                        className="sticky left-0 z-10 whitespace-nowrap bg-white px-5 py-3 font-semibold text-ink shadow-[1px_0_0_0_rgba(6,21,42,0.08)] sm:px-6 md:static md:shadow-none"
+                      >
                         {row.dateLabel}
                       </th>
                       <td className="px-3 py-3 text-right text-ink-2">{row.ordersCount}</td>
@@ -1688,7 +1768,10 @@ export function CashRecapPage(): JSX.Element {
               </tbody>
               <tfoot>
                 <tr className="border-t border-ink/[0.12] bg-canvas font-bold text-ink">
-                  <th scope="row" className="px-5 py-3.5 text-left sm:px-6">
+                  <th
+                    scope="row"
+                    className="sticky left-0 z-10 whitespace-nowrap bg-canvas px-5 py-3.5 text-left shadow-[1px_0_0_0_rgba(6,21,42,0.08)] sm:px-6 md:static md:shadow-none"
+                  >
                     Total {data.periodLabel}
                   </th>
                   <td className="px-3 py-3.5 text-right">{filteredTotals.tx}</td>

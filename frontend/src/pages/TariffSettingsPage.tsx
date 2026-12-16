@@ -563,7 +563,7 @@ export function TariffSettingsPage(): JSX.Element {
                     options={ROUNDING_MODE_OPTIONS}
                     ariaLabel="Mode pembulatan harga"
                     layoutId="settings-rounding-mode"
-                    className="w-full sm:w-fit"
+                    className="w-fit max-w-full"
                   />
                 </div>
 
@@ -579,14 +579,14 @@ export function TariffSettingsPage(): JSX.Element {
                     options={ROUNDING_UNIT_OPTIONS}
                     ariaLabel="Unit pembulatan harga"
                     layoutId="settings-rounding-unit"
-                    className="w-full sm:w-fit"
+                    className="w-fit max-w-full"
                   />
                 </div>
               </div>
 
               <div className="mt-5 flex flex-col gap-4 border-t border-ink/[0.08] pt-4 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-ui tabular-nums text-ink-2">
-                  Simulasi:{' '}
+                  Contoh:{' '}
                   <span className="font-semibold text-ink">Rp24.500</span> →{' '}
                   <span className="font-bold text-brand-700">
                     {formatRupiah(roundPriceToRule(24500, roundingRulePreview))}

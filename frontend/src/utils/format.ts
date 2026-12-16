@@ -353,6 +353,8 @@ export interface BuildReceiptTextParams {
   totalPrice: number;
   paymentStatus: 'PAID' | 'UNPAID';
   paymentMethod: PaymentMethod | null;
+  amountPaid?: number;
+  amountDue?: number;
   cashReceived?: number;
   changeAmount?: number;
   estimateDateLabel: string;
@@ -418,6 +420,12 @@ export function buildWhatsAppReceiptText(params: BuildReceiptTextParams): string
     if (params.paymentMethod === 'CASH' && params.cashReceived && params.cashReceived > 0) {
       lines.push(`Diterima: ${formatRupiah(params.cashReceived)} · Kembalian: ${formatRupiah(params.changeAmount ?? 0)}`);
     }
+  } else if ((params.amountPaid ?? 0) > 0) {
+    const paid = params.amountPaid ?? 0;
+    const due = params.amountDue ?? Math.max(0, params.totalPrice - paid);
+    lines.push('Status: *BELUM LUNAS (DP / Cicilan)*');
+    lines.push(`DP Dibayar: ${formatRupiah(paid)} (${getPaymentMethodLabel(params.paymentMethod)})`);
+    lines.push(`Sisa Tagihan: *${formatRupiah(due)}*`);
   } else {
     lines.push('Status: *BELUM LUNAS* (Bayar saat pengambilan)');
   }

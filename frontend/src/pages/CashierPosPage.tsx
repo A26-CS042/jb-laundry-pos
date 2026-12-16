@@ -14,6 +14,7 @@ import { useApp } from '../context/AppContext';
 import {
   AdditionalService,
   AiParsedDraft,
+  CashierPaymentSchedule,
   ClothingType,
   CreatedOrderData,
   CreateOrderPayload,
@@ -60,6 +61,8 @@ import {
   fetchOrderCount,
   fetchTariffCatalog,
 } from '../services/posApi';
+import { generatePaymentIdempotencyKey } from '../utils/transactions';
+import { saveOrderCashier } from '../utils/orderCashierStore';
 
 interface ApiErrorShape {
   message?: string;
@@ -113,10 +116,12 @@ export function CashierPosPage(): JSX.Element {
   const [notes, setNotes] = useState<string>('');
 
   // Pembayaran
+  const [paymentSchedule, setPaymentSchedule] = useState<CashierPaymentSchedule>('FULL');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
   const [cashReceived, setCashReceived] = useState<number>(0);
   const [cashInputText, setCashInputText] = useState<string>('');
-  const [payOnPickup, setPayOnPickup] = useState<boolean>(false);
+  const [dpAmount, setDpAmount] = useState<number>(0);
+  const [dpInputText, setDpInputText] = useState<string>('');
 
   // Katalog & State API
   const [tariffCatalog, setTariffCatalog] = useState<TariffCatalog>(DEFAULT_TARIFF_CATALOG);
@@ -128,6 +133,7 @@ export function CashierPosPage(): JSX.Element {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [pendingPaymentOrder, setPendingPaymentOrder] = useState<CreatedOrderData | null>(null);
+  const paymentAttemptRef = useRef<{ signature: string; key: string } | null>(null);
   const [submittedReceipt, setSubmittedReceipt] = useState<SubmittedReceipt | null>(null);
   const [copiedReceipt, setCopiedReceipt] = useState<boolean>(false);
   const [now, setNow] = useState<Date>(() => new Date());
@@ -360,13 +366,16 @@ export function CashierPosPage(): JSX.Element {
       setCustomDryCleanPrice(0);
       setCustomDryCleanText('');
       setNotes('');
+      setPaymentSchedule('FULL');
       setPaymentMethod('CASH');
       setCashReceived(0);
       setCashInputText('');
-      setPayOnPickup(false);
+      setDpAmount(0);
+      setDpInputText('');
       setFieldErrors({});
       setSubmitError(null);
       setPendingPaymentOrder(null);
+      paymentAttemptRef.current = null;
       setCopiedReceipt(false);
       setAutofillMeta(null);
       if (showFeedbackToast) {
@@ -387,6 +396,19 @@ export function CashierPosPage(): JSX.Element {
     clearFieldError('cash_received');
     setCashReceived(amount);
     setCashInputText(amount > 0 ? formatRupiah(amount) : '');
+  };
+
+  const handleDpInputChange = (raw: string): void => {
+    clearFieldError('cash_received');
+    const numeric = parseRupiahInput(raw);
+    setDpAmount(numeric);
+    setDpInputText(numeric > 0 ? formatRupiah(numeric) : '');
+  };
+
+  const handleQuickDpSelect = (amount: number): void => {
+    clearFieldError('cash_received');
+    setDpAmount(amount);
+    setDpInputText(amount > 0 ? formatRupiah(amount) : '');
   };
 
   const handleCustomSatuanChange = (raw: string): void => {
@@ -446,13 +468,22 @@ export function CashierPosPage(): JSX.Element {
         'Pilih minimal 1 item satuan/dry clean atau isi nominal manual sebelum menerbitkan nota.';
     }
 
-    if (!payOnPickup && paymentMethod === 'CASH') {
+    if (paymentSchedule === 'FULL' && paymentMethod === 'CASH') {
       if (pricing.totalPrice <= 0) {
         errors.general = 'Total tagihan harus lebih dari Rp0.';
       } else if (cashReceived < pricing.totalPrice) {
         errors.cash_received = `Uang diterima kurang ${formatRupiah(
           pricing.totalPrice - cashReceived
         )} dari total tagihan.`;
+      }
+    } else if (paymentSchedule === 'DP') {
+      if (pricing.totalPrice <= 0) {
+        errors.general = 'Total tagihan harus lebih dari Rp0.';
+      } else if (dpAmount <= 0) {
+        errors.cash_received = 'Nominal DP wajib diisi dan lebih dari Rp0.';
+      } else if (dpAmount >= pricing.totalPrice) {
+        errors.cash_received =
+          'Nominal DP harus kurang dari total tagihan. Pilih Bayar lunas untuk membayar penuh.';
       }
     }
 
@@ -465,7 +496,7 @@ export function CashierPosPage(): JSX.Element {
       ['customer_phone', 'customer-phone'],
       ['weight_kg', 'weight-kg'],
       ['satuan', 'section-item-satuan'],
-      ['cash_received', 'cash-received'],
+      ['cash_received', paymentSchedule === 'DP' ? 'dp-amount' : 'cash-received'],
     ];
 
     for (const [key, elementId] of idMap) {
@@ -499,11 +530,25 @@ export function CashierPosPage(): JSX.Element {
       subtotalRaw: pricing.subtotalRaw,
       roundingDelta: pricing.roundingDelta,
       totalPrice: pricing.totalPrice,
-      paymentStatus: payOnPickup ? 'UNPAID' : 'PAID',
-      paymentMethod: payOnPickup ? null : paymentMethod,
-      cashReceived: paymentMethod === 'CASH' ? cashReceived : undefined,
+      paymentStatus: paymentSchedule === 'FULL' ? 'PAID' : 'UNPAID',
+      paymentMethod: paymentSchedule === 'LATER' ? null : paymentMethod,
+      amountPaid:
+        paymentSchedule === 'FULL'
+          ? pricing.totalPrice
+          : paymentSchedule === 'DP'
+          ? dpAmount
+          : 0,
+      amountDue:
+        paymentSchedule === 'FULL'
+          ? 0
+          : paymentSchedule === 'DP'
+          ? Math.max(0, pricing.totalPrice - dpAmount)
+          : pricing.totalPrice,
+      cashReceived: paymentSchedule === 'FULL' && paymentMethod === 'CASH' ? cashReceived : undefined,
       changeAmount:
-        paymentMethod === 'CASH' ? Math.max(0, cashReceived - pricing.totalPrice) : undefined,
+        paymentSchedule === 'FULL' && paymentMethod === 'CASH'
+          ? Math.max(0, cashReceived - pricing.totalPrice)
+          : undefined,
       estimateDateLabel: estimate.dateLabel,
       estimateTimeLabel: estimate.timeLabel,
       notes,
@@ -610,6 +655,10 @@ export function CashierPosPage(): JSX.Element {
     setFieldErrors({});
 
     let activeOrder: CreatedOrderData | null = pendingPaymentOrder;
+    let wasPaymentReplayed = false;
+    let recordedPaymentStatus: 'PAID' | 'UNPAID' = 'UNPAID';
+    let recordedAmountPaid = 0;
+    let recordedAmountDue = 0;
 
     try {
       if (!activeOrder) {
@@ -618,23 +667,53 @@ export function CashierPosPage(): JSX.Element {
         activeOrder = orderResult.data;
       }
 
-      if (!payOnPickup) {
-        const payableTotal = activeOrder.total_price > 0 ? activeOrder.total_price : pricing.totalPrice;
+      const authoritativeTotal =
+        activeOrder.total_price > 0 ? activeOrder.total_price : pricing.totalPrice;
+      recordedAmountDue = authoritativeTotal;
+
+      if (paymentSchedule !== 'LATER') {
+        const payableAmount =
+          paymentSchedule === 'DP'
+            ? Math.min(dpAmount, authoritativeTotal)
+            : authoritativeTotal;
+        const attemptSignature = `${activeOrder.id}|${paymentMethod}|${payableAmount}`;
+        if (!paymentAttemptRef.current || paymentAttemptRef.current.signature !== attemptSignature) {
+          paymentAttemptRef.current = {
+            signature: attemptSignature,
+            key: generatePaymentIdempotencyKey('pos'),
+          };
+        }
+
+        const txNotes =
+          paymentSchedule === 'DP'
+            ? `DP awal saat penerimaan (${getPaymentMethodLabel(paymentMethod)})`
+            : paymentMethod === 'CASH' && cashReceived > payableAmount
+            ? `Tunai diterima ${formatRupiah(cashReceived)}, kembalian ${formatRupiah(
+                cashReceived - payableAmount
+              )}`
+            : null;
+
         try {
-          await createTransaction({
-            order_id: activeOrder.id,
-            payment_method: paymentMethod,
-            amount: payableTotal,
-            notes:
-              paymentMethod === 'CASH' && cashReceived > payableTotal
-                ? `Tunai diterima ${formatRupiah(cashReceived)}, kembalian ${formatRupiah(
-                    cashReceived - payableTotal
-                  )}`
-                : null,
-          });
+          const txResult = await createTransaction(
+            {
+              order_id: activeOrder.id,
+              payment_method: paymentMethod,
+              amount: payableAmount,
+              notes: txNotes,
+            },
+            { idempotencyKey: paymentAttemptRef.current.key }
+          );
+          wasPaymentReplayed = txResult.replayed;
+          paymentAttemptRef.current = null;
+          recordedPaymentStatus = txResult.data.order.payment_status;
+          recordedAmountPaid = txResult.data.order.amount_paid;
+          recordedAmountDue = txResult.data.order.amount_due;
         } catch (txErr: unknown) {
           setPendingPaymentOrder(activeOrder);
           const errObj = txErr as ApiErrorShape;
+          if (errObj?.statusCode === 400 || errObj?.statusCode === 409 || errObj?.statusCode === 422) {
+            paymentAttemptRef.current = null;
+          }
           const msg =
             errObj?.message ||
             `Pesanan #${activeOrder.order_code} tersimpan, namun pencatatan pembayaran gagal.`;
@@ -644,7 +723,7 @@ export function CashierPosPage(): JSX.Element {
         }
       }
 
-      const finalTotal = activeOrder.total_price > 0 ? activeOrder.total_price : pricing.totalPrice;
+      const finalTotal = authoritativeTotal;
       const finalPricePerKg = activeOrder.price_per_kg || pricing.pricePerKg;
       const finalRawKiloan =
         serviceTab === 'KILOAN' && validWeightKg > 0
@@ -653,7 +732,7 @@ export function CashierPosPage(): JSX.Element {
       const finalAdditionalFee = activeOrder.additional_fee ?? pricing.additionalFee;
       const finalSubtotalRaw = finalRawKiloan + finalAdditionalFee + pricing.combinedSatuanPrice;
       const finalChange =
-        !payOnPickup && paymentMethod === 'CASH'
+        paymentSchedule === 'FULL' && paymentMethod === 'CASH'
           ? Math.max(0, cashReceived - finalTotal)
           : 0;
 
@@ -681,15 +760,23 @@ export function CashierPosPage(): JSX.Element {
         subtotalRaw: finalSubtotalRaw,
         roundingDelta: finalTotal - finalSubtotalRaw,
         totalPrice: finalTotal,
-        paymentStatus: payOnPickup ? 'UNPAID' : 'PAID',
-        paymentMethod: payOnPickup ? null : paymentMethod,
-        cashReceived: !payOnPickup && paymentMethod === 'CASH' ? cashReceived : 0,
+        paymentStatus: recordedPaymentStatus,
+        paymentMethod: paymentSchedule === 'LATER' ? null : paymentMethod,
+        amountPaid: recordedAmountPaid,
+        amountDue: recordedAmountDue,
+        cashReceived:
+          paymentSchedule === 'FULL' && paymentMethod === 'CASH'
+            ? cashReceived
+            : recordedAmountPaid,
         changeAmount: finalChange,
         estimateDateLabel: finalEstimate.dateLabel,
         estimateTimeLabel: finalEstimate.timeLabel,
+        cashierName: activeOrder.cashier_name || user.name,
         notes: notes.trim(),
         createdAt: activeOrder.created_at,
       };
+
+      saveOrderCashier(activeOrder.id, receiptObj.cashierName || user.name);
 
       const satuanShortList = [
         ...selectedSatuan.map((s) => `${s.item.name} ×${s.quantity}`),
@@ -711,24 +798,26 @@ export function CashierPosPage(): JSX.Element {
         trackingCode: activeOrder.tracking_code ?? null,
         customerName: receiptObj.customerName,
         customerPhone: receiptObj.customerPhone,
-        orderSource: 'WALK_IN',
+        orderSource: autofillMeta ? 'WHATSAPP' : 'WALK_IN',
         serviceSummary,
         serviceTab,
         washModeLabel,
         packageLabel: `${packageLabel} (${activeTariffMap[speedPackage].durationLabel})`,
         weightKg: validWeightKg,
         pricePerKg: receiptObj.pricePerKg,
-        rawKiloanPrice: pricing.rawKiloanPrice,
+        rawKiloanPrice: finalRawKiloan,
         additionalFee: receiptObj.additionalFee,
         customSatuanPrice,
         customDryCleanPrice,
         selectedSatuan,
         selectedDryClean,
-        subtotalRaw: pricing.subtotalRaw,
+        subtotalRaw: finalSubtotalRaw,
         roundingDelta: receiptObj.roundingDelta,
         totalPrice: finalTotal,
         paymentStatus: receiptObj.paymentStatus,
         paymentMethod: receiptObj.paymentMethod,
+        amountPaid: recordedAmountPaid,
+        amountDue: recordedAmountDue,
         cashReceived: receiptObj.cashReceived,
         changeAmount: receiptObj.changeAmount,
         status: 'RECEIVED',
@@ -736,7 +825,7 @@ export function CashierPosPage(): JSX.Element {
         estimateDateLabel: finalEstimate.dateLabel,
         estimateTimeLabel: finalEstimate.timeLabel,
         estimateShortLabel: `${finalEstimate.dateLabel.split(', ')[1] || finalEstimate.dateLabel} · ${finalEstimate.timeLabel.replace('pukul ', '').replace(' WIB', '')}`,
-        cashierName: user.name,
+        cashierName: activeOrder.cashier_name || user.name,
         notes: notes.trim(),
       });
 
@@ -747,8 +836,14 @@ export function CashierPosPage(): JSX.Element {
       pushToast(
         'success',
         `Nota #${activeOrder.order_code} diterbitkan`,
-        payOnPickup
+        paymentSchedule === 'LATER'
           ? 'Pesanan tercatat sebagai Belum Lunas.'
+          : paymentSchedule === 'DP'
+          ? wasPaymentReplayed
+            ? `DP ${formatRupiah(recordedAmountPaid)} (${getPaymentMethodLabel(paymentMethod)}) terkonfirmasi, sisa ${formatRupiah(recordedAmountDue)}.`
+            : `DP ${formatRupiah(recordedAmountPaid)} (${getPaymentMethodLabel(paymentMethod)}) tercatat, sisa ${formatRupiah(recordedAmountDue)}.`
+          : wasPaymentReplayed
+          ? `Pembayaran ${getPaymentMethodLabel(paymentMethod)} sebesar ${formatRupiah(finalTotal)} terkonfirmasi (tanpa pencatatan ganda).`
           : `Pembayaran ${getPaymentMethodLabel(paymentMethod)} sebesar ${formatRupiah(finalTotal)} berhasil.`
       );
     } catch (err: unknown) {
@@ -839,17 +934,17 @@ export function CashierPosPage(): JSX.Element {
         {submitError && (
           <div
             role="alert"
-            className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            className="mb-5 flex flex-col justify-between gap-3 overflow-hidden rounded-xl border border-rose-200 bg-rose-50 px-4 py-3.5 sm:flex-row sm:items-center"
           >
-            <div className="flex items-start gap-3">
+            <div className="flex min-w-0 flex-1 items-start gap-3">
               <AlertCircle className="w-5 h-5 text-rose-700 shrink-0 mt-0.5" />
-              <div className="text-sm">
+              <div className="min-w-0 flex-1 text-sm">
                 <p className="font-semibold text-rose-900">
                   {pendingPaymentOrder
                     ? `Pesanan #${pendingPaymentOrder.order_code} tersimpan, pembayaran tertunda`
                     : 'Transaksi gagal dikirim ke server'}
                 </p>
-                <p className="text-xs text-rose-700 mt-0.5">{submitError}</p>
+                <p className="mt-0.5 break-words [overflow-wrap:anywhere] text-xs text-rose-700">{submitError}</p>
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -969,23 +1064,28 @@ export function CashierPosPage(): JSX.Element {
             roundingRule={tariffCatalog.rounding}
             estimateDateLabel={estimate.dateLabel}
             estimateTimeLabel={estimate.timeLabel}
+            paymentSchedule={paymentSchedule}
             paymentMethod={paymentMethod}
             cashInputText={cashInputText}
             cashReceived={cashReceived}
-            cashError={fieldErrors.cash_received}
-            payOnPickup={payOnPickup}
+            cashError={paymentSchedule === 'FULL' ? fieldErrors.cash_received : undefined}
+            dpAmount={dpAmount}
+            dpInputText={dpInputText}
+            dpError={paymentSchedule === 'DP' ? fieldErrors.cash_received : undefined}
             isSubmitting={isSubmitting}
             copiedReceipt={copiedReceipt}
+            onPaymentScheduleChange={(schedule) => {
+              clearFieldError('cash_received');
+              setPaymentSchedule(schedule);
+            }}
             onPaymentMethodChange={(method) => {
               clearFieldError('cash_received');
               setPaymentMethod(method);
             }}
             onCashInputChange={handleCashInputChange}
             onQuickCashSelect={handleQuickCashSelect}
-            onPayOnPickupChange={(checked) => {
-              clearFieldError('cash_received');
-              setPayOnPickup(checked);
-            }}
+            onDpInputChange={handleDpInputChange}
+            onQuickDpSelect={handleQuickDpSelect}
             onSubmit={handleSubmit}
             onCopyReceipt={handleCopyDraftReceipt}
           />
@@ -995,7 +1095,13 @@ export function CashierPosPage(): JSX.Element {
       <div className="no-print lg:hidden fixed bottom-[68px] inset-x-0 z-20 bg-white border-t border-slate-200 px-4 py-3 flex flex-col gap-2.5 shadow-[0_-4px_12px_rgba(15,23,42,0.06)]">
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 min-w-0">
           <span className="text-[13px] text-slate-600 leading-[19.5px] shrink-0">
-            Total · {payOnPickup ? 'Bayar nanti' : getPaymentMethodLabel(paymentMethod)}
+            {paymentSchedule === 'LATER'
+              ? 'Total · Bayar nanti'
+              : paymentSchedule === 'DP' && dpAmount > 0 && dpAmount < pricing.totalPrice
+              ? `DP ${formatRupiah(dpAmount)} · Sisa ${formatRupiah(pricing.totalPrice - dpAmount)}`
+              : paymentSchedule === 'DP'
+              ? `DP · ${getPaymentMethodLabel(paymentMethod)}`
+              : `Total · ${getPaymentMethodLabel(paymentMethod)}`}
           </span>
           <span
             className={

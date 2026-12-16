@@ -27,7 +27,10 @@ export interface ReceiptServiceInfo {
   additional?: ServiceInfo;
 }
 
-export type OrderWithTransactions = Order & { transactions: Transaction[] };
+export type OrderWithTransactions = Order & {
+  transactions: Transaction[];
+  creator?: { name: string } | null;
+};
 
 const humanizeCode = (code: string): string =>
   code
@@ -85,6 +88,7 @@ export const buildReceipt = (
     customer_phone_masked: maskPhone(order.customer_phone),
     order_source: order.order_source,
     order_status: order.order_status,
+    cashier_name: order.creator?.name ?? null,
     created_at: order.created_at,
     service: {
       clothing_type: order.clothing_type,
@@ -290,7 +294,10 @@ const loadOrderByWhere = async (
 ): Promise<{ order: OrderWithTransactions; info: ReceiptServiceInfo }> => {
   const order = await prisma.order.findUnique({
     where,
-    include: { transactions: { orderBy: { paid_at: 'asc' } } },
+    include: {
+      transactions: { orderBy: { paid_at: 'asc' } },
+      creator: { select: { name: true } },
+    },
   });
   if (!order) {
     throw new AppError(404, notFoundMessage);

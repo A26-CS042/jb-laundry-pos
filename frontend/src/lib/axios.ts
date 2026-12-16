@@ -12,6 +12,12 @@
 
 import axios, { AxiosError, AxiosInstance, AxiosResponse } from 'axios';
 
+declare module 'axios' {
+  export interface AxiosRequestConfig {
+    returnFullResponse?: boolean;
+  }
+}
+
 export const UNAUTHORIZED_EVENT = 'jb:auth:unauthorized';
 
 export interface ApiFieldError {
@@ -41,7 +47,7 @@ export const apiClient: AxiosInstance = axios.create({
 const AUTH_EXEMPT_401_PATHS = ['/auth/login', '/auth/logout', '/auth/me'];
 
 apiClient.interceptors.response.use(
-  (response: AxiosResponse) => response.data,
+  (response: AxiosResponse) => (response.config.returnFullResponse ? response : response.data),
   (error: AxiosError<{ message?: string; status?: string; errors?: ApiFieldError[] | null }>) => {
     const statusCode = error.response?.status || (error.code === 'ECONNABORTED' ? 503 : 503);
     const customError: ApiErrorShape = {

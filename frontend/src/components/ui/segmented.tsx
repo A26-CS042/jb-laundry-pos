@@ -1,5 +1,4 @@
-import React, { useRef } from 'react';
-import { motion } from 'motion/react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { cn } from '../../lib/utils';
 
 export interface SegmentedOption<T extends string> {
@@ -13,24 +12,87 @@ export interface SegmentedProps<T extends string> {
   onChange: (value: T) => void;
   options: readonly SegmentedOption<T>[];
   ariaLabel: string;
-  /** Wajib unik per kontrol di satu halaman; dua grup dengan id sama akan saling "menarik" indikatornya. */
-  layoutId: string;
+  /** Dipertahankan demi kompatibilitas pemanggil; indikator kini selalu meluncur horizontal di dalam kontainer. */
+  layoutId?: string;
   size?: 'sm' | 'md';
   className?: string;
 }
 
-const INDICATOR_SPRING = { type: 'spring', duration: 0.4, bounce: 0 } as const;
+interface IndicatorRect {
+  left: number;
+  width: number;
+  ready: boolean;
+  animated: boolean;
+}
 
 export function Segmented<T extends string>({
   value,
   onChange,
   options,
   ariaLabel,
-  layoutId,
   size = 'md',
   className,
 }: SegmentedProps<T>): JSX.Element {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const buttonsRef = useRef<Array<HTMLButtonElement | null>>([]);
+  const hasMeasuredRef = useRef<boolean>(false);
+  const prevValueRef = useRef<T>(value);
+
+  const [indicator, setIndicator] = useState<IndicatorRect>({
+    left: 0,
+    width: 0,
+    ready: false,
+    animated: false,
+  });
+
+  const activeIndex = options.findIndex((option) => option.value === value);
+
+  const measure = useCallback(
+    (animate: boolean) => {
+      const btn = activeIndex >= 0 ? buttonsRef.current[activeIndex] : null;
+      if (!btn) {
+        setIndicator((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+        return;
+      }
+      const nextLeft = btn.offsetLeft;
+      const nextWidth = btn.offsetWidth;
+      setIndicator((prev) => {
+        if (
+          prev.ready &&
+          prev.left === nextLeft &&
+          prev.width === nextWidth &&
+          prev.animated === animate
+        ) {
+          return prev;
+        }
+        return {
+          left: nextLeft,
+          width: nextWidth,
+          ready: true,
+          animated: animate,
+        };
+      });
+    },
+    [activeIndex]
+  );
+
+  useLayoutEffect(() => {
+    const valueChanged = prevValueRef.current !== value;
+    const shouldAnimate = hasMeasuredRef.current && valueChanged;
+    measure(shouldAnimate);
+    hasMeasuredRef.current = true;
+    prevValueRef.current = value;
+  }, [value, options.length, measure]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      measure(false);
+    });
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [measure]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number): void => {
     const last = options.length - 1;
@@ -47,10 +109,28 @@ export function Segmented<T extends string>({
 
   return (
     <div
+      ref={containerRef}
       role="radiogroup"
       aria-label={ariaLabel}
-      className={cn('inline-flex rounded-full bg-ink/[0.06] p-1', className)}
+      className={cn(
+        'relative inline-flex max-w-full overflow-x-auto rounded-full bg-ink/[0.06] p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
+        className
+      )}
     >
+      {indicator.ready && (
+        <span
+          aria-hidden="true"
+          className={cn(
+            'pointer-events-none absolute inset-y-1 left-0 rounded-full border border-transparent bg-white shadow-ring',
+            indicator.animated &&
+              'transition-[transform,width] duration-200 ease-out motion-reduce:transition-none'
+          )}
+          style={{
+            width: `${indicator.width}px`,
+            transform: `translate3d(${indicator.left}px, 0, 0)`,
+          }}
+        />
+      )}
       {options.map((option, index) => {
         const selected = option.value === value;
         return (
@@ -66,22 +146,16 @@ export function Segmented<T extends string>({
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => handleKeyDown(event, index)}
             className={cn(
-              'relative flex flex-1 items-center justify-center rounded-full font-semibold transition-colors duration-150 ease-out',
-              size === 'sm' ? 'h-8 px-3 text-[13px]' : 'h-10 px-4 text-ui',
+              'relative z-[1] flex flex-auto shrink-0 items-center justify-center rounded-full font-semibold transition-colors duration-150 ease-out',
+              size === 'sm'
+                ? 'h-9 px-2.5 text-[12px] sm:h-8 sm:px-3 sm:text-[13px]'
+                : 'h-10 px-3 text-[13px] sm:px-4 sm:text-ui',
               selected ? 'text-ink' : 'text-ink-3 hover:text-ink-2'
             )}
           >
-            {selected && (
-              <motion.span
-                layoutId={layoutId}
-                aria-hidden="true"
-                className="absolute inset-0 rounded-full border border-transparent bg-white shadow-ring"
-                transition={INDICATOR_SPRING}
-              />
-            )}
-            <span className="relative inline-flex items-center gap-2 whitespace-nowrap [&_svg]:size-4">
+            <span className="relative inline-flex items-center gap-1.5 whitespace-nowrap [&_svg]:size-4">
               {option.icon}
-              {option.label}
+              <span>{option.label}</span>
             </span>
           </button>
         );

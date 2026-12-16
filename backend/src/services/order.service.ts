@@ -61,8 +61,14 @@ export interface ListOrdersQuery {
   sort_order?: Prisma.SortOrder;
 }
 
-type OrderWithPayments = Order & { transactions: Transaction[] };
-type OrderWithAmounts = Order & { transactions: Array<Pick<Transaction, 'amount'>> };
+type OrderWithPayments = Order & {
+  transactions: Transaction[];
+  creator?: { name: string } | null;
+};
+type OrderWithAmounts = Order & {
+  transactions: Array<Pick<Transaction, 'amount'>>;
+  creator?: { name: string } | null;
+};
 
 export const sumPaid = (transactions: Array<Pick<Transaction, 'amount'>>): number =>
   transactions.reduce((total, t) => total + t.amount, 0);
@@ -73,10 +79,11 @@ const serializeOrderBase = (order: Order) => ({
 });
 
 export const serializeOrderSummary = (order: OrderWithAmounts) => {
-  const { transactions, ...rest } = order;
+  const { transactions, creator, ...rest } = order;
   const amountPaid = sumPaid(transactions);
   return {
     ...serializeOrderBase(rest),
+    cashier_name: creator?.name ?? null,
     amount_paid: amountPaid,
     amount_due: Math.max(order.total_price - amountPaid, 0),
   };
@@ -154,6 +161,7 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
           created_by: createdBy,
           created_at: now,
         },
+        include: { creator: { select: { name: true } } },
       });
       return serializeOrderSummary({ ...order, transactions: [] });
     } catch (err: unknown) {
@@ -232,7 +240,10 @@ export const listOrders = async ({
       orderBy: buildOrderBy(sort_by, sort_order),
       skip: (page - 1) * limit,
       take: limit,
-      include: { transactions: { select: { amount: true } } },
+      include: {
+        transactions: { select: { amount: true } },
+        creator: { select: { name: true } },
+      },
     }),
   ]);
 
@@ -250,7 +261,10 @@ export const listOrders = async ({
 export const getOrderById = async (id: string) => {
   const order = await prisma.order.findUnique({
     where: { id },
-    include: { transactions: { orderBy: { paid_at: 'asc' } } },
+    include: {
+      transactions: { orderBy: { paid_at: 'asc' } },
+      creator: { select: { name: true } },
+    },
   });
 
   if (!order) {

@@ -5,6 +5,7 @@ import { AppProvider, useApp } from './context/AppContext';
 import { Skeleton, SkeletonRegion } from './components/ui/skeleton';
 import { Wordmark } from './components/brand/Wordmark';
 import { FeedbackToast } from './components/pos/FeedbackToast';
+import { MobileReportSheet } from './components/pos/MobileReportSheet';
 import { AsistenChatWidget } from './components/chat/AsistenChatWidget';
 import { CustomerHomePage } from './pages/CustomerHomePage';
 import { LoginPage } from './pages/LoginPage';
@@ -16,6 +17,7 @@ import { OrdersPage } from './pages/OrdersPage';
 import { PublicReceiptPage } from './pages/PublicReceiptPage';
 import { CashRecapPage } from './pages/CashRecapPage';
 import { TariffSettingsPage } from './pages/TariffSettingsPage';
+import { PaymentLedgerPage } from './pages/PaymentLedgerPage';
 
 function GlobalToasts(): JSX.Element {
   const { toasts, dismissToast } = useApp();
@@ -146,6 +148,14 @@ export default function App(): JSX.Element {
                 </RequireAdmin>
               }
             />
+            <Route
+              path="/riwayat-pembayaran"
+              element={
+                <RequireAdmin>
+                  <PaymentLedgerPage />
+                </RequireAdmin>
+              }
+            />
 
             {/* Rute Khusus Pemilik (Owner Only) */}
             <Route
@@ -167,6 +177,7 @@ export default function App(): JSX.Element {
 
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          <MobileReportSheet />
           <AsistenChatWidget />
         </AppProvider>
       </BrowserRouter>

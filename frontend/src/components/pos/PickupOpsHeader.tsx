@@ -10,11 +10,11 @@ export interface PickupOpsTabsProps {
 
 const TABS = [
   { to: '/antrean-pickup', label: 'Antrean Pick-Up', countKey: 'pickupCount' },
-  { to: '/ai-intent', label: 'AI Intent & Chat WA', countKey: 'aiInboxCount' },
+  { to: '/ai-intent', label: 'Chat Pelanggan', countKey: 'aiInboxCount' },
 ] as const;
 
 /**
- * Tab sekunder antara Antrean Pick-Up dan AI Intent & Chat WA. Garis penanda berpindah
+ * Tab sekunder antara Antrean Pick-Up dan Chat Pelanggan. Garis penanda berpindah
  * antar-halaman lewat layoutId yang hanya dipakai pasangan tab ini.
  */
 export function PickupOpsTabs(props: PickupOpsTabsProps): JSX.Element {

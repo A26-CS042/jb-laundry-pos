@@ -52,10 +52,11 @@ Tarif diambil dari tabel `services`, aturan pembulatan dari tabel `settings` (`p
 | --- | --- |
 | `BIASA` | `round(weight_kg × tarif_laundry) + biaya flat layanan tambahan` |
 | `BIASA` + `laundry_type = KHUSUS` | `round(weight_kg × tarif_setrika)` (wajib `SETRIKA` / `SETRIKA_EXPRESS` / `SETRIKA_KILAT`) |
+| `BIASA` + `REGULER` + `LAINNYA` | `round(weight_kg × tarif_cuci_saja)` (mengikuti `ADDITIONAL_SERVICE:LAINNYA`, default Rp5.000/kg, SLA 48 jam) |
 | `SATUAN` | `satuan_price` (input manual kasir) |
 | `BIASA_SATUAN` | biaya kiloan `BIASA` + `satuan_price` |
 
-Biaya flat per nota hanya untuk layanan tambahan ber-`pricing_unit = PER_ORDER` (saat ini `TREATMENT` +Rp10.000). Varian setrika di luar `KHUSUS` hanya label dan tidak menambah biaya, sesuai rumus Project Hub. Untuk `SATUAN`, `additional_service` hanya label; nominal sudah termasuk di `satuan_price`.
+Biaya flat per nota hanya untuk layanan tambahan ber-`pricing_unit = PER_ORDER` (saat ini `TREATMENT` +Rp10.000). Varian setrika di luar `KHUSUS` hanya label dan tidak menambah biaya, sesuai rumus Project Hub. Untuk `SATUAN`, `additional_service` hanya label; nominal sudah termasuk di `satuan_price`. Pembulatan kiloan di backend dan pratinjau kasir menggunakan mode `NEAREST` (half-up: Rp24.500 → Rp25.000) atau `FLOOR` sesuai tabel `settings`.
 
 Frontend boleh menampilkan pratinjau harga memakai `GET /services`, tetapi nilai yang tersimpan selalu hasil hitungan backend.
 
@@ -68,7 +69,7 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 | Akses | Endpoint |
 | --- | --- |
 | Publik | `GET /health`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
-| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `GET /transactions`, `POST /transactions`, `POST /ai/parse-whatsapp`, `GET /customers`, `GET /customers/:phone/churn-risk` |
+| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `GET /transactions`, `POST /transactions`, `POST /ai/parse-whatsapp`, `POST /ai/draft-message`, `GET /customers`, `GET /customers/:phone/churn-risk` |
 | Pemilik (`OWNER`) | `GET /services?include_inactive=true`, `PATCH /services/:id`, `PATCH /settings`, `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
 
 Tanpa token `401`, peran tidak sesuai `403`. Autentikasi dicek sebelum validasi Joi, jadi request anonim tidak menerima detail validasi.
@@ -154,7 +155,7 @@ Memperbarui tarif, nama tampil, SLA, atau status aktif layanan berdasarkan UUID.
 | Field | Tipe | Aturan |
 | --- | --- | --- |
 | `name` | string | opsional, trim, 3–100 karakter |
-| `price` | integer | opsional; terkunci `0` untuk `LAUNDRY_TYPE:KHUSUS`, `ADDITIONAL_SERVICE:TIDAK_ADA`, `ADDITIONAL_SERVICE:LAINNYA`; `500..500000` untuk `PER_KG` berbayar; `0..1000000` untuk `PER_ORDER` (`TREATMENT`) |
+| `price` | integer | opsional; terkunci `0` untuk `LAUNDRY_TYPE:KHUSUS` dan `ADDITIONAL_SERVICE:TIDAK_ADA`; `500..500000` untuk `PER_KG` berbayar (termasuk `ADDITIONAL_SERVICE:LAINNYA` = Cuci Kering / Cuci Saja); `0..1000000` untuk `PER_ORDER` (`TREATMENT`) |
 | `default_duration_hours` | integer \| null | opsional; `1..720` jam atau `null` |
 | `is_active` | boolean | opsional; `LAUNDRY_TYPE:REGULER`, `LAUNDRY_TYPE:KHUSUS`, `ADDITIONAL_SERVICE:TIDAK_ADA`, dan `ADDITIONAL_SERVICE:LAINNYA` dilarang bernilai `false` |
 
@@ -743,6 +744,33 @@ Tanpa pelanggan yang cocok: `200`, `data: []`, `total_candidates: 0`. `STAFF` �
 
 Menerima `{ "raw_chat_text": "…" }`, memvalidasi dengan Joi (minimal 3 karakter), lalu meneruskan ke `POST /api/v1/parse-chat` FastAPI dan mencatat hasilnya ke `ai_parsing_logs`. Format entitas sudah selaras dengan model 3-dimensi DS (`clothing_type`, `laundry_type`, `additional_service`, `service_name`, `estimated_weight_kg`, `pickup_address`, `notes`, `needs_manual_review`) serta 5 intent (`PEMESANAN`, `TANYA_STATUS`, `TANYA_TARIF`, `KELUHAN`, `OUT_OF_DOMAIN`).
 
+### `POST /ai/draft-message` (`STAFF` & `OWNER`, `Cache-Control: no-store`)
+
+Generator draf pesan WhatsApp kontekstual (zero-emoji) dengan timeout khusus LLM `FASTAPI_LLM_TIMEOUT_MS` (default `6000` ms, di-clamp maksimal `7000` ms tanpa auto-retry). Mendukung 3 mode:
+
+1. **Berbasis `order_id` (`ORDER_CONFIRMATION` default | `READY_PICKUP` | `PAYMENT_REMINDER`):** auto-hydrate data order, `receipt_url`, dan `wa_number` dari PostgreSQL. Untuk `ORDER_CONFIRMATION`, memanggil FastAPI `/api/v1/draft-message`, menyisipkan `receipt_url`, dan fallback ke `buildWhatsAppText(receipt)` bila FastAPI offline/timeout (`source: "FALLBACK_RECEIPT"`). Untuk `READY_PICKUP` / `PAYMENT_REMINDER`, menyusun template lokal berbasis `amount_due` dan `receipt_url` (`source: "LOCAL_TEMPLATE"`).
+2. **Retensi Pelanggan (`context: "CHURN_WINBACK"`):** menerima `customer_phone` dan/atau `customer_name` (serta `recency_hari` opsional). Bila `customer_phone` dikirim, nama terbaru dan `recency_hari` di-hydrate dari order non-`CANCELLED` terakhir di database.
+3. **Mode Manual (`ORDER_CONFIRMATION` tanpa `order_id`):** menerima `customer_name`, `service_name`, `total_price`, `estimated_completion`, `payment_status` (`LUNAS` / `BELUM_LUNAS`), serta opsional `order_code` & `customer_phone`, dengan fallback template lokal terstruktur zero-emoji bila FastAPI offline.
+
+Respons `200`:
+
+```json
+{
+  "status": "success",
+  "data": {
+    "context": "ORDER_CONFIRMATION",
+    "order_id": "uuid",
+    "order_code": "JBL-20261215-001",
+    "draft_text": "…",
+    "wa_link": "https://wa.me/62812…",
+    "receipt_url": "https://…/nota/uuid",
+    "is_fallback": false,
+    "source": "FASTAPI_LLM"
+  },
+  "meta": { "is_fallback": false }
+}
+```
+
 ### `POST /ai/predict-churn`
 
 Menerima 11 fitur perilaku pelanggan DS (`frequency`, `total_belanja_rp`, `rata_belanja_rp`, `total_berat_kg`, `rata_berat_kg`, `rasio_express_kilat`, `rasio_satuan`, `freq_layanan_tambahan`, `rata_jeda_hari`, `recency_hari`, `tenure_hari`) dan meneruskannya ke `POST /api/v1/predict-churn` FastAPI. Bila FastAPI offline/timeout, memakai heuristik fallback deterministik berdasarkan `recency_hari` dan `frequency`. Untuk pelanggan yang sudah tercatat, frontend cukup memakai `GET /customers/:phone/churn-risk` atau `GET /customers/churn-risk`, yang menghitung 11 fitur ini otomatis dari riwayat order.
@@ -751,7 +779,7 @@ Menerima 11 fitur perilaku pelanggan DS (`frequency`, `total_belanja_rp`, `rata_
 
 Menerima `{ "session_id": "…", "messages": [{ "role": "user" | "assistant", "content": "…" }] }` (atau `{ "message": "…", "session_id": "…" }`), meneruskannya ke `POST /api/v1/chat` FastAPI (UDRIL + Adaptive FAISS RAG + Server-Driven UI blocks) dengan timeout khusus `FASTAPI_CHAT_TIMEOUT_MS` (default `9000` ms), mencatat log intent ke `ai_parsing_logs`, serta mengembalikan balasan beserta `blocks`, `quick_replies`, `server_action`, `server_action_result`, dan fallback lokal bila layanan AI offline.
 
-Pada fallback lokal: pertanyaan FAQ operasional (jam buka, lokasi/pick-up, metode pembayaran) dan sapaan dipetakan ke intent `INFO_FAQ`, sedangkan `TANYA_TARIF` memisahkan sub-tabel Kiloan, Setrika/Treatment, dan Satuan/Dry Clean.
+Pada fallback lokal: pertanyaan FAQ operasional (jam buka, lokasi/pick-up, metode pembayaran) dan sapaan dipetakan ke intent `INFO_FAQ`, sedangkan `TANYA_TARIF` memuat tarif aktif dari tabel `services` (`price > 0`, `meta.kb_source: "db_dynamic_fallback"`) dan jatuh ke tarif statis bila basis data gagal dibaca (`"local_static_fallback"`), memisahkan sub-tabel Kiloan, Setrika/Treatment, dan Satuan/Dry Clean.
 
 #### `server_action_result` untuk `LOOKUP_ORDER`
 
@@ -785,6 +813,6 @@ Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP)
 - `created_by` (order), `recorded_by` (transaksi), dan `requested_by` (log `POST /ai/parse-whatsapp`) diisi otomatis dari pengguna yang login. Log `POST /chat` publik tetap `null`.
 - `JWT_SECRET` wajib diisi (minimal 32 karakter). Atribut cookie sesi diatur lewat `AUTH_COOKIE_NAME`, `AUTH_COOKIE_SAMESITE`, `AUTH_COOKIE_SECURE`, dan `AUTH_COOKIE_DOMAIN` (lihat `backend/.env.example`).
 - Alamat tautan nota memakai `PUBLIC_WEB_URL` (default sama dengan `CLIENT_ORIGIN`); nama usaha di nota memakai `BUSINESS_NAME`.
-- Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`), kecuali `POST /chat` yang memakai `FASTAPI_CHAT_TIMEOUT_MS` (default 9000 ms).
+- Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`), kecuali `POST /ai/draft-message` memakai `FASTAPI_LLM_TIMEOUT_MS` (default 6000 ms, maks 7000 ms) dan `POST /chat` memakai `FASTAPI_CHAT_TIMEOUT_MS` (default 9000 ms).
 - Migrasi `20261209101655_order_lifecycle_sla_snapshot` menambah `estimate_source` dan `status_reason`, tiga indeks `orders`, serta menormalkan `customer_phone` lama ke format `08…` sekali jalan.
 - Migrasi `20261214140000_add_order_tracking_code` menambah kolom unik `orders.tracking_code` (`VARCHAR(16) NOT NULL`) dan melakukan backfill kode lacak acak 8 karakter (`JBLXXXXX`) sekali jalan untuk seluruh order lama. Jalankan `npx prisma migrate dev` (lokal) atau `npx prisma migrate deploy` setelah pull.

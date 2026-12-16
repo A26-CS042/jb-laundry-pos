@@ -88,10 +88,15 @@ describe('PATCH /services/:id', () => {
       assert.equal(r.status, 422, `${baseService.code} should reject deactivation`);
     }
 
-    for (const zeroService of [khusus, tidakAda, lainnya]) {
+    for (const zeroService of [khusus, tidakAda]) {
       const r = await api('PATCH', `/services/${zeroService.id}`, { price: 1000 });
       assert.equal(r.status, 422, `${zeroService.code} should lock price at 0`);
     }
+
+    assert.equal((await api('PATCH', `/services/${lainnya.id}`, { price: 499 })).status, 422);
+    const updatedLainnya = await api('PATCH', `/services/${lainnya.id}`, { price: 5500 });
+    assert.equal(updatedLainnya.status, 200);
+    assert.equal(updatedLainnya.json.data.price, 5500);
 
     assert.equal((await api('PATCH', `/services/${reguler.id}`, { price: 499 })).status, 422);
     assert.equal((await api('PATCH', `/services/${reguler.id}`, { price: 500_001 })).status, 422);

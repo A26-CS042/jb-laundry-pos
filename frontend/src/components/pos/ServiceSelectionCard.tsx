@@ -303,7 +303,7 @@ export function ServiceSelectionCard({
             </div>
           </div>
 
-          {washMode !== 'IRON_ONLY' && catalog.treatmentActive && (
+          {washMode === 'COMPLETE' && catalog.treatmentActive && (
             <label
               htmlFor="additional-treatment"
               className={cn(

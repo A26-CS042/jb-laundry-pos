@@ -40,15 +40,19 @@ test('validateServiceUpdate allows deactivating non-foundational tariffs', () =>
   );
 });
 
-test('validateServiceUpdate locks KHUSUS, TIDAK_ADA, and LAINNYA prices to zero', () => {
+test('validateServiceUpdate locks KHUSUS and TIDAK_ADA prices to zero while allowing LAINNYA PER_KG range', () => {
   for (const service of [
     { dimension: 'LAUNDRY_TYPE' as const, code: 'KHUSUS', pricing_unit: 'PER_KG' as const },
-    { dimension: 'ADDITIONAL_SERVICE' as const, code: 'TIDAK_ADA', pricing_unit: 'PER_KG' as const },
-    { dimension: 'ADDITIONAL_SERVICE' as const, code: 'LAINNYA', pricing_unit: 'PER_KG' as const },
+    { dimension: 'ADDITIONAL_SERVICE' as const, code: 'TIDAK_ADA', pricing_unit: 'PER_ORDER' as const },
   ]) {
     assertAppError422(() => validateServiceUpdate(service, { price: 5000 }), 'price');
     assert.doesNotThrow(() => validateServiceUpdate(service, { price: 0 }));
   }
+
+  const lainnya = { dimension: 'ADDITIONAL_SERVICE' as const, code: 'LAINNYA', pricing_unit: 'PER_KG' as const };
+  assertAppError422(() => validateServiceUpdate(lainnya, { price: 499 }), 'price');
+  assertAppError422(() => validateServiceUpdate(lainnya, { price: 500_001 }), 'price');
+  assert.doesNotThrow(() => validateServiceUpdate(lainnya, { price: 5000 }));
 });
 
 test('validateServiceUpdate enforces price bounds for PER_KG and PER_ORDER tariffs', () => {

@@ -104,7 +104,80 @@ export const websiteChatSchema = Joi.object({
     'object.missing': 'Sertakan messages[] atau message untuk dikirim ke asisten chat.',
   });
 
+export const draftMessageSchema = Joi.object({
+  context: Joi.string()
+    .valid('ORDER_CONFIRMATION', 'READY_PICKUP', 'PAYMENT_REMINDER', 'CHURN_WINBACK')
+    .default('ORDER_CONFIRMATION')
+    .messages({
+      'any.only': 'context harus ORDER_CONFIRMATION, READY_PICKUP, PAYMENT_REMINDER, atau CHURN_WINBACK.',
+    }),
+  order_id: Joi.string().uuid().messages({
+    'string.guid': 'order_id harus berupa UUID yang valid.',
+  }),
+  order_code: Joi.string().trim().max(30).allow(null, ''),
+  customer_name: Joi.string().trim().min(1).max(100).messages({
+    'string.empty': 'customer_name tidak boleh kosong.',
+  }),
+  customer_phone: Joi.string()
+    .trim()
+    .pattern(/^(?:\+62|62|0)[0-9]{8,15}$/)
+    .allow(null, '')
+    .messages({
+      'string.pattern.base': 'customer_phone harus nomor telepon Indonesia yang valid (08xx atau +628xx).',
+    }),
+  service_name: Joi.string().trim().min(1).max(120),
+  total_price: Joi.number().integer().min(0).messages({
+    'number.integer': 'total_price harus berupa bilangan bulat.',
+    'number.min': 'total_price tidak boleh negatif.',
+  }),
+  estimated_completion: Joi.string().trim().min(1).max(100),
+  payment_status: Joi.string().valid('LUNAS', 'BELUM_LUNAS').default('BELUM_LUNAS').messages({
+    'any.only': 'payment_status hanya boleh LUNAS atau BELUM_LUNAS.',
+  }),
+  recency_hari: Joi.number().integer().min(0).messages({
+    'number.integer': 'recency_hari harus berupa bilangan bulat.',
+    'number.min': 'recency_hari tidak boleh negatif.',
+  }),
+}).custom((value: Record<string, unknown>, helpers) => {
+  const context = (value.context as string | undefined) ?? 'ORDER_CONFIRMATION';
+  if (context === 'CHURN_WINBACK') {
+    const hasPhone = typeof value.customer_phone === 'string' && value.customer_phone.trim().length > 0;
+    const hasName = typeof value.customer_name === 'string' && value.customer_name.trim().length > 0;
+    if (!hasPhone && !hasName) {
+      return helpers.message({
+        custom: 'Mode CHURN_WINBACK wajib menyertakan customer_phone atau customer_name.',
+      });
+    }
+    return value;
+  }
+
+  if (value.order_id) {
+    return value;
+  }
+
+  if (context !== 'ORDER_CONFIRMATION') {
+    return helpers.message({
+      custom: `Konteks ${context} memerlukan order_id.`,
+    });
+  }
+
+  const missing: string[] = [];
+  if (typeof value.customer_name !== 'string' || !value.customer_name.trim()) missing.push('customer_name');
+  if (typeof value.service_name !== 'string' || !value.service_name.trim()) missing.push('service_name');
+  if (typeof value.total_price !== 'number') missing.push('total_price');
+  if (typeof value.estimated_completion !== 'string' || !value.estimated_completion.trim()) {
+    missing.push('estimated_completion');
+  }
+  if (missing.length > 0) {
+    return helpers.message({
+      custom: `Mode manual wajib menyertakan ${missing.join(', ')} atau isi order_id.`,
+    });
+  }
+  return value;
+});
+
 export default {
   predictChurnSchema,
   websiteChatSchema,
+  draftMessageSchema,
 };

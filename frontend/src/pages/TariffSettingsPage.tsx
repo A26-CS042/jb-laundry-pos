@@ -34,7 +34,6 @@ const NON_DEACTIVATABLE_KEYS = new Set<string>([
 const ZERO_PRICE_LOCKED_KEYS = new Set<string>([
   'LAUNDRY_TYPE:KHUSUS',
   'ADDITIONAL_SERVICE:TIDAK_ADA',
-  'ADDITIONAL_SERVICE:LAINNYA',
 ]);
 
 const ROUNDING_MODE_OPTIONS: ReadonlyArray<{ value: RoundingMode; label: string }> = [
@@ -547,7 +546,7 @@ export function TariffSettingsPage(): JSX.Element {
                 Pembulatan harga kasir
               </h2>
               <p className="mt-0.5 text-ui text-ink-3">
-                Berlaku otomatis untuk pembayaran tunai di Kasir dan Antrean Pick-Up.
+                Berlaku otomatis untuk rincian kiloan di Kasir dan Antrean Pick-Up.
               </p>
             </div>
 
@@ -588,9 +587,9 @@ export function TariffSettingsPage(): JSX.Element {
               <div className="mt-5 flex flex-col gap-4 border-t border-ink/[0.08] pt-4 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-ui tabular-nums text-ink-2">
                   Simulasi:{' '}
-                  <span className="font-semibold text-ink">Rp24.600</span> →{' '}
+                  <span className="font-semibold text-ink">Rp24.500</span> →{' '}
                   <span className="font-bold text-brand-700">
-                    {formatRupiah(roundPriceToRule(24600, roundingRulePreview))}
+                    {formatRupiah(roundPriceToRule(24500, roundingRulePreview))}
                   </span>
                   <span className="mx-2 text-ink-3">·</span>
                   <span className="font-semibold text-ink">Rp24.400</span> →{' '}

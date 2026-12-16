@@ -26,7 +26,6 @@ export const NON_DEACTIVATABLE_TARIFF_KEYS: ReadonlySet<string> = new Set([
 export const ZERO_PRICE_LOCKED_TARIFF_KEYS: ReadonlySet<string> = new Set([
   'LAUNDRY_TYPE:KHUSUS',
   'ADDITIONAL_SERVICE:TIDAK_ADA',
-  'ADDITIONAL_SERVICE:LAINNYA',
 ]);
 
 export interface UpdateServiceInput {

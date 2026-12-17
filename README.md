@@ -10,9 +10,20 @@
 
 ---
 
-## 1. Deskripsi Singkat
+## 1. Deskripsi Singkat & Tautan Produksi
 
-JB Laundry POS & Rekap Kas Otomatis adalah aplikasi web kasir digital dan pembukuan kas harian yang dikembangkan untuk UMKM JB Laundry. Aplikasi ini mempermudah pencatatan pesanan kiloan maupun satuan, pembuatan nota digital, penerimaan pembayaran multi-metode (Cash, QRIS, Transfer BCA), serta rekapitulasi kas harian otomatis tanpa pencatatan manual di buku kas. Seluruh kode backend dan frontend telah dimigrasikan penuh ke **TypeScript**.
+JB Laundry POS & Rekap Kas Otomatis adalah aplikasi web kasir digital dan pembukuan kas harian yang dikembangkan untuk UMKM **JB Laundry** (Duren Sawit, Jakarta Timur). Aplikasi ini mempermudah pencatatan pesanan kiloan maupun satuan fleksibel, penerimaan antrean pick-up & chat pelanggan 2-arah lintas perangkat, pembuatan nota digital berkode lacak 8 karakter (`JBLXXXXX`), penerimaan pembayaran multi-metode (`CASH`, `QRIS`, `BCA_TRANSFER`), serta rekapitulasi kas harian otomatis lengkap dengan proyeksi beban 7 hari dan deteksi risiko *churn* pelanggan. Seluruh kode backend dan frontend dibangun penuh menggunakan **TypeScript**.
+
+### Tautan Aplikasi Live & Repositori Terkait
+
+| Komponen | Tautan | Keterangan |
+| :--- | :--- | :--- |
+| **Aplikasi Web Live (Frontend POS)** | https://jblaundry.com | React + Vite + TypeScript di Vercel (responsif Desktop & Mobile) |
+| **Backend API Gateway** | https://backend.jblaundry.com | Express.js + Prisma + PostgreSQL Neon di Vercel (`GET /api/v1/health`) |
+| **AI & DS Service (FastAPI)** | https://ai-ds.jblaundry.com | FastAPI microservice di Render (`GET /health`, Swagger UI `/docs`) |
+| **Repositori AI Microservice** | https://github.com/A26-CS042/ai-service | Model Intent NLP, Customer Churn, Serving Forecasting & Hybrid RAG |
+| **Repositori Data Science** | https://github.com/A26-CS042/data-science | Data primer, notebook EDA/cleaning, kamus data, metrik & bobot model |
+| **Bobot Model ML (Google Drive)** | https://drive.google.com/drive/folders/1BSNUySDBWcM1BOaeoI5jhpW7mOwHipid | Berkas model `.joblib` (`reader` dibuka untuk `capstone@student.devacademy.id`) |
 
 ---
 
@@ -45,19 +56,25 @@ flowchart LR
 
 ## 4. Database Schema
 
-Skema basis data dikelola menggunakan Prisma ORM dan PostgreSQL yang terdiri dari 7 tabel:
+Skema basis data dikelola menggunakan Prisma ORM dan PostgreSQL yang terdiri dari 9 tabel:
 
 | Nama Tabel | Fungsi & Keterangan |
 | :--- | :--- |
 | `users` | Data akun pengguna sistem kasir (Owner & Staf Kasir). |
-| `services` | Katalog tarif per dimensi layanan (`laundry_type` & `additional_service`, model 3-dimensi DS). |
+| `services` | Katalog tarif per dimensi layanan (`LAUNDRY_TYPE` & `ADDITIONAL_SERVICE`, model 3-dimensi DS). |
 | `settings` | Pengaturan bisnis, termasuk aturan pembulatan harga kiloan. |
-| `orders` | Transaksi cucian kasir, estimasi selesai dari model DS, dan metadata chat WhatsApp. |
-| `transactions` | Pembukuan pembayaran kasir (`CASH`, `QRIS`, `BCA_TRANSFER`). |
-| `daily_cash_recap` | Rekapitulasi kas harian otomatis dan proyeksi beban order dari tim DS. |
-| `ai_parsing_logs` | Persistensi riwayat pemanggilan layanan Gen AI WhatsApp Parser. |
+| `orders` | Transaksi cucian kasir, kode lacak `tracking_code` 8 karakter, estimasi selesai (SLA/DS), dan metadata satuan/chat WA. |
+| `transactions` | Pembukuan pembayaran kasir (`CASH`, `QRIS`, `BCA_TRANSFER`) beserta dukungan `idempotency_key`. |
+| `ai_parsing_logs` | Persistensi riwayat pemanggilan layanan Gen AI (parser WA & draf pesan). |
+| `pickup_requests` | Antrean permintaan pick-up lintas perangkat dari halaman `/pickup` atau eskalasi chat. |
+| `chat_threads` | Sesi percakapan chat pelanggan 2-arah beserta status jeda/aktif AI (`ai_enabled`). |
+| `chat_messages` | Riwayat pesan pelanggan, asisten AI, dan balasan admin per sesi. |
 
-Dokumentasi lengkap mengenai relasi tabel dan kamus data teknis dapat dilihat pada file [backend/prisma/ERD.md](./backend/prisma/ERD.md).
+Dokumentasi teknis dan operasional lengkap:
+- Relasi tabel & kamus data database: [backend/prisma/ERD.md](./backend/prisma/ERD.md)
+- Kontrak API lengkap: [docs/api-contract.md](./docs/api-contract.md)
+- Panduan Pengguna Ringkas (User Manual): [docs/USER_MANUAL_JB_LAUNDRY.md](./docs/USER_MANUAL_JB_LAUNDRY.md) & [docs/User_Manual_JB_Laundry_A26_CS042.pdf](./docs/User_Manual_JB_Laundry_A26_CS042.pdf)
+- Protokol Uji Coba & Lembar Feedback UAT UMKM: [docs/UAT_CHECKLIST_DAN_LEMBAR_FEEDBACK_UMKM.md](./docs/UAT_CHECKLIST_DAN_LEMBAR_FEEDBACK_UMKM.md)
 
 ---
 
@@ -86,32 +103,41 @@ Frontend berjalan pada `http://localhost:5173` (`npm run typecheck` untuk memeri
 
 ---
 
-## 6. Endpoint Awal (`/api/v1`)
+## 6. Ringkasan Endpoint (`/api/v1`)
 
 | Metode | Endpoint | Keterangan |
 | :---: | :--- | :--- |
-| `GET` | `/api/v1/health` | Pemeriksaan status aktif server gateway backend |
+| `GET` | `/api/v1/health` | Pemeriksaan liveness cepat server gateway backend |
+| `GET` | `/api/v1/health/ready` | Probe readiness database PostgreSQL (dan opsi `?check_ai=true`) |
+| `POST` | `/api/v1/auth/login` | Autentikasi kasir/owner (`STAFF` & `OWNER`) via cookie `HttpOnly` / Bearer |
 | `POST` | `/api/v1/ai/parse-whatsapp` | Ekstraksi pesan chat WhatsApp via gateway AI |
+| `POST` | `/api/v1/ai/draft-message` | Generator draf pesan WA kontekstual via gateway AI/LLM |
 | `POST` | `/api/v1/ai/predict-churn` | Prediksi risiko churn pelanggan via gateway AI/DS |
-| `POST` | `/api/v1/chat` | Proxy chatbot pelanggan multi-turn & Adaptive FAISS RAG |
-| `GET` | `/api/v1/services` | Katalog tarif aktif & aturan pembulatan |
-| `POST` | `/api/v1/orders` | Membuat pesanan dengan kalkulasi tagihan otomatis |
-| `GET` | `/api/v1/orders` | Riwayat pesanan (paginasi & filter status) |
-| `GET` | `/api/v1/orders/:id` | Rincian pesanan beserta riwayat pembayaran |
-| `GET` | `/api/v1/orders/:id/receipt` | Nota digital publik (nomor HP disamarkan) |
+| `POST` | `/api/v1/chat` | Proxy chatbot pelanggan multi-turn, Adaptive FAISS RAG & persistensi thread |
+| `GET` / `PATCH` | `/api/v1/chat/sessions/:sessionId` | Polling & pembaruan status baca chat widget pelanggan |
+| `GET` / `POST` / `PATCH` | `/api/v1/chat-inbox` | Inbox chat 2-arah & kendali takeover AI untuk kasir/owner |
+| `POST` / `GET` / `PATCH` / `DELETE` | `/api/v1/pickups` | Antrean permintaan pick-up lintas perangkat |
+| `GET` / `PATCH` | `/api/v1/services` & `/api/v1/settings` | Katalog tarif 3-dimensi & aturan pembulatan harga |
+| `POST` / `GET` / `PATCH` | `/api/v1/orders` | Pembuatan pesanan, pelacakan kode `JBLXXXXX`, dan lifecycle status |
+| `GET` | `/api/v1/orders/track/:code` | Pelacakan publik status pesanan bebas PII (`JBLXXXXX` / UUID) |
+| `GET` | `/api/v1/orders/:id/receipt` | Nota digital publik (nomor HP disamarkan + rincian item satuan) |
 | `GET` | `/api/v1/orders/:id/whatsapp-link` | Tautan `wa.me` berisi ringkasan nota untuk kasir |
-| `GET` | `/api/v1/dashboard/summary` | Rekap kas masuk per metode bayar & ringkasan order |
-| `GET` | `/api/v1/dashboard/revenue-trend` | Tren kas masuk & order harian/mingguan/bulanan |
-| `GET` | `/api/v1/dashboard/service-distribution` | Distribusi layanan terlaris |
-| `GET` | `/api/v1/dashboard/load-projection` | Proyeksi beban harian (model DS atau baseline) |
+| `GET` | `/api/v1/dashboard/*` | Rekap kas masuk, tren omzet, distribusi layanan, dan proyeksi beban 7 hari |
 | `GET` | `/api/v1/reports/cash` | Data laporan rekap kas harian/mingguan siap cetak PDF |
-| `POST` | `/api/v1/transactions` | Mencatat pembayaran Cash / QRIS / Transfer BCA |
+| `GET` / `POST` | `/api/v1/transactions` | Pencatatan & ledger pembayaran Cash / QRIS / Transfer BCA |
+| `GET` | `/api/v1/customers` | Daftar pelanggan & agregasi 11 fitur RFM prediksi churn |
 
 Kontrak request/response lengkap: [docs/api-contract.md](./docs/api-contract.md).
 
 ---
 
-## 7. Tim Full-Stack Developer
+## 7. Tim Capstone A26-CS042
 
-* **Daffa Ramadhia Nova** (`FS009B6Y0396`) — AI Full-Stack Developer
-* **Oldy Hamonangan** (`FS009B6Y1413`) — AI Full-Stack Developer
+| ID Peserta | Nama Lengkap | Learning Path | Peran Utama |
+| :--- | :--- | :--- | :--- |
+| `FS009B6Y0396` | Daffa Ramadhia Nova | Full-Stack Developer | Project Leader, Backend Express.js, Prisma/PostgreSQL, Cloud Deployment, User Manual |
+| `FS009B6Y1413` | Oldy Hamonangan | Full-Stack Developer | Frontend React + TypeScript + Tailwind CSS, UI/UX Figma, Integrasi API, Ekspor PDF |
+| `DS009B6Y0942` | M. Khamim Ma'ruf | Data Science | Data Wrangling, Feature Engineering 11 Fitur RFM Churn, Model Demand Forecasting |
+| `DS009B6Y1302` | Nabil Muhammad Ramadhan | Data Science | EDA Pola Transaksi, Kamus Data 3-Dimensi, Spesifikasi Metrik Dasbor & Project Brief |
+| `AE009B6Y0429` | Devano Abinaya Fathan | Artificial Intelligence | Arsitektur FastAPI Microservice, Hybrid FAISS RAG, LLM Integration & Manajemen Linear |
+| `AE009B6Y1183` | Muhammad Ilham Fadly | Artificial Intelligence | Korpus Chat WA, Pelatihan Model Intent NLP & Customer Churn, Guardrail OOD |

@@ -249,6 +249,9 @@ const estimateLine = (receipt: Receipt): string =>
     ? `Estimasi selesai: ${formatDateTimeId(receipt.estimated_completion.at)}`
     : 'Estimasi selesai: akan dikonfirmasi kasir';
 
+const formatReceiptItemList = (items: ReceiptSatuanItem[]): string =>
+  items.map((item) => `${item.quantity}x ${cleanText(item.name)} (${formatRupiah(item.subtotal)})`).join(', ');
+
 /** Teks ringkas untuk wa.me; sengaja tanpa nomor HP, alamat, maupun catatan internal. */
 export const buildWhatsAppText = (receipt: Receipt): string => {
   const { service } = receipt;
@@ -272,6 +275,12 @@ export const buildWhatsAppText = (receipt: Receipt): string => {
     `Kode Lacak: ${receipt.tracking_code}`,
     serviceLine(receipt),
     ...(hasExtra ? [`Tambahan: ${service.additional_service_name}`] : []),
+    ...(receipt.pricing.satuan_items.length > 0
+      ? [`Rincian satuan: ${formatReceiptItemList(receipt.pricing.satuan_items)}`]
+      : []),
+    ...(receipt.pricing.dry_clean_items.length > 0
+      ? [`Rincian dry clean: ${formatReceiptItemList(receipt.pricing.dry_clean_items)}`]
+      : []),
     `Total: ${formatRupiah(receipt.pricing.total_price)}`,
     paymentLine(receipt),
     ...(status ? [status] : []),
@@ -318,6 +327,7 @@ export const buildPublicOrderTrack = (
   const amountPaid = order.transactions.reduce((total, t) => total + t.amount, 0);
   const methods = [...new Set(order.transactions.map((t) => t.payment_method))];
   const estimatedCompletion = estimateCompletion(order, info);
+  const { satuan_items, dry_clean_items } = extractReceiptItems(order.ai_extracted_metadata);
 
   const base = {
     matched_by: matchedBy,
@@ -342,6 +352,8 @@ export const buildPublicOrderTrack = (
       kiloan_subtotal: order.kiloan_subtotal,
       additional_fee: order.additional_fee,
       satuan_price: order.satuan_price,
+      satuan_items,
+      dry_clean_items,
       total_price: order.total_price,
     },
     payment: {

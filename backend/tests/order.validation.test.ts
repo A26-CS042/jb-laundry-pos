@@ -132,3 +132,109 @@ test('transaction rejects zero/negative amount and unknown payment method', () =
   assert.ok(createTransaction.validate({ ...trx, amount: -1000 }).error);
   assert.ok(createTransaction.validate({ ...trx, payment_method: 'GOPAY' }).error);
 });
+
+test('createOrder validates satuan_items/dry_clean_items, preserves unbounded pillowcase_count and AI keys', () => {
+  const validSatuanPayload = {
+    customer_name: 'Pelanggan Demo 1',
+    customer_phone: '081200000001',
+    clothing_type: 'SATUAN',
+    laundry_type: 'REGULER',
+    weight_kg: 0,
+    satuan_price: 73000,
+    ai_extracted_metadata: {
+      intent: 'PEMESANAN',
+      confidence: 0.91,
+      satuan_items: [
+        {
+          id: 'sprei',
+          name: 'Sprei Biasa (15 Sarung Bantal)',
+          quantity: 1,
+          unit_price: 25000,
+          subtotal: 25000,
+          sprei_type: 'BIASA',
+          pillowcase_count: 15,
+        },
+        {
+          id: 'bed-cover',
+          name: 'Bed Cover [K]',
+          quantity: 1,
+          unit_price: 28000,
+          subtotal: 28000,
+          size: 'K',
+        },
+      ],
+      dry_clean_items: [
+        {
+          id: 'dc-selimut',
+          name: 'Selimut [J]',
+          quantity: 1,
+          unit_price: 20000,
+          subtotal: 20000,
+          size: 'J',
+        },
+      ],
+    },
+  };
+
+  const { error, value } = createOrder.validate(validSatuanPayload, {
+    abortEarly: false,
+    stripUnknown: true,
+  });
+  assert.equal(error, undefined);
+  assert.equal(value.ai_extracted_metadata.intent, 'PEMESANAN');
+  assert.equal(value.ai_extracted_metadata.satuan_items[0].pillowcase_count, 15);
+  assert.equal(value.ai_extracted_metadata.dry_clean_items[0].size, 'J');
+
+  const invalidCases = [
+    {
+      ...validSatuanPayload,
+      ai_extracted_metadata: {
+        satuan_items: [
+          {
+            id: 'bed-cover',
+            name: 'Bed Cover [XL]',
+            quantity: 1,
+            unit_price: 28000,
+            subtotal: 28000,
+            size: 'XL',
+          },
+        ],
+      },
+    },
+    {
+      ...validSatuanPayload,
+      ai_extracted_metadata: {
+        satuan_items: [
+          {
+            id: 'sprei',
+            name: 'Sprei Biasa',
+            quantity: 1,
+            unit_price: 15000,
+            subtotal: 15000,
+            sprei_type: 'BIASA',
+            pillowcase_count: -1,
+          },
+        ],
+      },
+    },
+    {
+      ...validSatuanPayload,
+      ai_extracted_metadata: {
+        satuan_items: [
+          {
+            id: 'kemeja',
+            name: 'Kemeja / Koko',
+            quantity: 1,
+            unit_price: 0,
+            subtotal: 0,
+          },
+        ],
+      },
+    },
+  ];
+
+  for (const invalidPayload of invalidCases) {
+    const res = createOrder.validate(invalidPayload, { abortEarly: false, stripUnknown: true });
+    assert.ok(res.error, `expected validation error for ${JSON.stringify(invalidPayload)}`);
+  }
+});

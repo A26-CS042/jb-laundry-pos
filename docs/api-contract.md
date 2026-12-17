@@ -205,7 +205,7 @@ Memperbarui pengaturan pembulatan harga secara atomik via `prisma.$transaction`.
 | `weight_kg` | number | `BIASA`/`BIASA_SATUAN`: wajib `> 0`, maks 50, 2 desimal. `SATUAN`: `0` atau dikosongkan |
 | `satuan_price` | integer | `SATUAN`/`BIASA_SATUAN`: wajib `> 0`. `BIASA`: `0` atau dikosongkan |
 | `notes` | string \| null | opsional, maks 500 |
-| `raw_whatsapp_text`, `ai_intent_result`, `ai_extracted_metadata` | — | opsional, diisi bila order berasal dari parser WA |
+| `raw_whatsapp_text`, `ai_intent_result`, `ai_extracted_metadata` | — | opsional, diisi dari parser WA atau rincian item satuan (`satuan_items` & `dry_clean_items`: `id`, `name`, `quantity`, `unit_price`, `subtotal`, opsional `size` `K`/`B`/`J`, `sprei_type` `BIASA`/`RAMPLE`, dan `pillowcase_count >= 0` tanpa batas maksimum) |
 
 Contoh request (data dummy):
 
@@ -402,7 +402,7 @@ Pelacakan status cucian dan rincian layanan/tagihan untuk halaman utama pelangga
       "additional_service_name": "Treatment Noda / Khusus",
       "weight_kg": 3.5
     },
-    "pricing": { "price_per_kg": 7000, "kiloan_subtotal": 25000, "additional_fee": 10000, "satuan_price": 45000, "total_price": 80000 },
+    "pricing": { "price_per_kg": 7000, "kiloan_subtotal": 25000, "additional_fee": 10000, "satuan_price": 45000, "satuan_items": [], "dry_clean_items": [], "total_price": 80000 },
     "payment": { "status": "PAID", "amount_paid": 80000, "amount_due": 0, "methods": ["CASH", "QRIS"] }
   }
 }
@@ -433,7 +433,7 @@ Data nota digital untuk halaman `/nota/:orderId`. Dapat dibuka siapa pun yang me
       "additional_service_name": "Treatment Noda / Khusus",
       "weight_kg": 3.5
     },
-    "pricing": { "price_per_kg": 7000, "kiloan_subtotal": 25000, "additional_fee": 10000, "satuan_price": 0, "total_price": 35000 },
+    "pricing": { "price_per_kg": 7000, "kiloan_subtotal": 25000, "additional_fee": 10000, "satuan_price": 0, "satuan_items": [], "dry_clean_items": [], "total_price": 35000 },
     "payment": { "status": "UNPAID", "amount_paid": 0, "amount_due": 35000, "methods": [], "last_paid_at": null },
     "estimated_completion": { "at": "2026-11-30T03:00:00.000Z", "source": "SLA" },
     "receipt_url": "http://localhost:5173/nota/uuid"
@@ -462,7 +462,7 @@ Tautan `wa.me` siap buka untuk tombol "Kirim WhatsApp" di layar kasir. Memuat no
 }
 ```
 
-Nomor `08…`/`+62…`/`62…`/`0062…` dinormalisasi ke `62…`. Teks pesan tidak memuat nomor HP, alamat, maupun catatan internal, dan seluruhnya di-encode di parameter `text`. `422` bila nomor tidak bisa dipakai untuk wa.me.
+Nomor `08…`/`+62…`/`62…`/`0062…` dinormalisasi ke `62…`. Teks pesan tidak memuat nomor HP, alamat, maupun catatan internal, dan seluruhnya di-encode di parameter `text`. Bila order memiliki rincian `satuan_items` atau `dry_clean_items` di `ai_extracted_metadata`, baris `Rincian satuan:` / `Rincian dry clean:` ikut disisipkan sebelum `Total`. `422` bila nomor tidak bisa dipakai untuk wa.me.
 
 Teks menyesuaikan `order_status`. `RECEIVED` tanpa baris status (sama persis seperti contoh di atas). Status lain menambah baris setelah `Pembayaran`:
 

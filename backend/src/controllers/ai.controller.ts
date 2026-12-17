@@ -51,6 +51,7 @@ export const predictChurn = async (req: Request, res: Response): Promise<void> =
 export const websiteChat = async (req: Request, res: Response): Promise<void> => {
   const body = req.body as {
     session_id?: string | null;
+    customer_name?: string | null;
     messages?: WebsiteChatMessageInput[];
     message?: string;
   };
@@ -59,13 +60,16 @@ export const websiteChat = async (req: Request, res: Response): Promise<void> =>
 
   const chatData = await aiDsClient.sendWebsiteChat({
     sessionId: body.session_id || null,
+    customerName: body.customer_name || null,
     messages: normalizedMessages,
     requestedBy,
   });
 
   success(res, {
     statusCode: 200,
-    message: chatData.is_fallback
+    message: chatData.ai_paused
+      ? 'Pesan diteruskan ke admin karena Asisten AI sedang dijeda.'
+      : chatData.is_fallback
       ? 'Asisten chat menggunakan balasan fallback lokal.'
       : 'Balasan asisten chat berhasil dimuat.',
     data: chatData,

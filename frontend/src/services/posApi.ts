@@ -2,11 +2,15 @@ import apiClient from '../lib/axios';
 import {
   AdditionalService,
   AiDraftMessageData,
+  AiInboxMessage,
+  AiInboxStatus,
   AiIntentType,
   AiParsedDraft,
   BackendCustomerChurnItem,
   BackendOrderStatus,
   CashReportData,
+  ChatMetaIntent,
+  ChatRichBlock,
   ChurnRiskListMeta,
   ChurnRiskListResult,
   ClothingType,
@@ -22,8 +26,15 @@ import {
   GenerateAiDraftMessageRequest,
   KiloanWashMode,
   LaundryType,
+  LiveChatThreadMessage,
   OrdersListResult,
   PaymentMethod,
+  PickupAlertTag,
+  PickupBagType,
+  PickupChecklistEntry,
+  PickupLocationType,
+  PickupQueueItem,
+  PickupQueueStatus,
   PredictChurnRequest,
   PredictChurnResponse,
   RoundingMode,
@@ -44,6 +55,8 @@ import {
   isExplicitStatusCheckChat,
   shouldOverrideIntentToStatusCheck,
 } from '../utils/waStatusCheck';
+import { formatWibDateTimeLabel } from '../utils/format';
+import { resolveServerChatReply } from '../utils/chatbotEngine';
 
 interface ApiEnvelope<T, M = Record<string, unknown>> {
   status: string;
@@ -1325,11 +1338,13 @@ export type BackendChatUiBlock =
 
 export interface BackendChatUiResponse {
   session_id?: string | null;
+  ai_paused?: boolean;
   reply?: string;
   intent?: string;
   is_fallback?: boolean;
   ui_block?: BackendChatUiBlock | null;
   quick_replies?: Array<{ label: string; prompt?: string; action?: string }>;
+  thread?: BackendChatThread | null;
   server_action?: {
     type?: string;
     order_id?: string | null;
@@ -1362,7 +1377,8 @@ export interface ChatMessageTurnInput {
 export async function sendChatbotMessage(
   message: string,
   sessionId: string,
-  history?: ChatMessageTurnInput[]
+  history?: ChatMessageTurnInput[],
+  customerName?: string
 ): Promise<BackendChatUiResponse | null> {
   try {
     const cleanHistory = (history ?? [])
@@ -1373,12 +1389,346 @@ export async function sendChatbotMessage(
         ? [...cleanHistory, { role: 'user', content: message }]
         : [{ role: 'user', content: message }];
 
-    const res = (await apiClient.post(
-      '/chat',
-      { session_id: sessionId, messages },
-      { timeout: 12000 }
-    )) as unknown as ApiEnvelope<BackendChatUiResponse>;
+    const payload: Record<string, unknown> = { session_id: sessionId, messages };
+    if (customerName?.trim()) {
+      payload.customer_name = customerName.trim();
+    }
+
+    const res = (await apiClient.post('/chat', payload, {
+      timeout: 12000,
+    })) as unknown as ApiEnvelope<BackendChatUiResponse>;
     return res?.data || null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Antrean Pick-Up Lintas Device (/api/v1/pickups) — CS042-101
+// ---------------------------------------------------------------------------
+
+export interface CreatePickupRequestPayload {
+  customer_name: string;
+  customer_phone: string;
+  location_type: PickupLocationType;
+  pickup_location: string;
+  bag_type: PickupBagType;
+  bag_label: string;
+  checklist: PickupChecklistEntry[];
+  total_pieces: number;
+  detected_satuan: Array<{ itemId: string; name: string; price: number; quantity: number }>;
+  note: string;
+  ai_tags: PickupAlertTag[];
+  source?: 'PUBLIC_FORM' | 'WEB_CHAT';
+}
+
+export interface BackendPickupRequest {
+  id: string;
+  order_code: string;
+  customer_name: string;
+  customer_phone: string;
+  location_type: PickupLocationType;
+  pickup_location: string;
+  bag_type: PickupBagType;
+  bag_label: string;
+  checklist: PickupChecklistEntry[];
+  total_pieces: number;
+  detected_satuan: Array<{ itemId: string; name: string; price: number; quantity: number }>;
+  note: string;
+  ai_tags: PickupAlertTag[];
+  status: PickupQueueStatus;
+  source?: 'PUBLIC_FORM' | 'WEB_CHAT';
+  created_at: string;
+  updated_at?: string;
+}
+
+export function mapBackendPickupToQueueItem(raw: BackendPickupRequest): PickupQueueItem {
+  const { timeLabel, dateTimeLabel } = formatWibDateTimeLabel(raw.created_at);
+  return {
+    id: raw.id,
+    orderCode: raw.order_code,
+    receivedTime: timeLabel,
+    dateTimeLabel,
+    createdAt: raw.created_at,
+    source: raw.source,
+    customerName: raw.customer_name,
+    customerPhone: raw.customer_phone || '',
+    locationType: raw.location_type,
+    pickupLocation: raw.pickup_location,
+    bagType: raw.bag_type,
+    bagLabel: raw.bag_label,
+    checklist: Array.isArray(raw.checklist) ? raw.checklist : [],
+    totalPieces: Number(raw.total_pieces) || 0,
+    detectedSatuan: Array.isArray(raw.detected_satuan) ? raw.detected_satuan : [],
+    note: raw.note || '',
+    aiTags: Array.isArray(raw.ai_tags) ? raw.ai_tags : [],
+    status: raw.status,
+  };
+}
+
+export async function createPickupRequest(
+  payload: CreatePickupRequestPayload
+): Promise<PickupQueueItem> {
+  const res = (await apiClient.post('/pickups', payload, {
+    timeout: 10000,
+  })) as unknown as ApiEnvelope<BackendPickupRequest>;
+  if (!res?.data) {
+    throw {
+      message: 'Respons server saat membuat permintaan pick-up tidak lengkap.',
+      status: 'error',
+      errors: null,
+      statusCode: 500,
+    };
+  }
+  return mapBackendPickupToQueueItem(res.data);
+}
+
+export async function fetchPickupQueue(): Promise<PickupQueueItem[]> {
+  const res = (await apiClient.get('/pickups', {
+    timeout: 8000,
+  })) as unknown as ApiEnvelope<BackendPickupRequest[]>;
+  const items = Array.isArray(res?.data) ? res.data : [];
+  return items.map(mapBackendPickupToQueueItem);
+}
+
+export async function patchPickupStatus(
+  id: string,
+  status: PickupQueueStatus
+): Promise<PickupQueueItem> {
+  const res = (await apiClient.patch(
+    `/pickups/${encodeURIComponent(id)}/status`,
+    { status },
+    { timeout: 8000 }
+  )) as unknown as ApiEnvelope<BackendPickupRequest>;
+  return mapBackendPickupToQueueItem(res.data);
+}
+
+export async function deletePickupRequest(id: string): Promise<void> {
+  await apiClient.delete(`/pickups/${encodeURIComponent(id)}`, {
+    timeout: 8000,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Kotak Masuk Chat Pelanggan 2-Arah (/api/v1/chat-inbox & /chat/sessions)
+// ---------------------------------------------------------------------------
+
+export interface BackendChatMessageItem {
+  id: string;
+  thread_id: string;
+  sender: 'customer' | 'bot' | 'admin';
+  sender_name: string | null;
+  sender_role: UserRole | null;
+  text: string;
+  state: 'sent' | 'text' | 'guardrail' | 'error' | string;
+  rich_block: unknown;
+  source_meta: string | null;
+  created_at: string;
+}
+
+export interface BackendChatThread {
+  id: string;
+  session_id: string;
+  customer_name: string;
+  customer_phone: string;
+  last_message_text: string;
+  intent: AiIntentType;
+  confidence: number;
+  is_fallback: boolean;
+  status: AiInboxStatus;
+  route_label: string;
+  suggested_reply: string;
+  ai_enabled: boolean;
+  unread_by_admin: number;
+  unread_by_customer: number;
+  owner_notified: boolean;
+  last_message_at: string;
+  created_at: string;
+  updated_at: string;
+  messages: BackendChatMessageItem[];
+}
+
+function getNameInitials(name: string): string {
+  const parts = name.trim().split(/[\s._-]+/).filter(Boolean);
+  if (parts.length === 0) return 'JB';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+function hydrateStoredRichBlock(
+  msg: BackendChatMessageItem
+): { text: string; state: LiveChatThreadMessage['state']; richBlock?: ChatRichBlock; sourceMeta?: ChatMetaIntent } {
+  const fallbackState: LiveChatThreadMessage['state'] =
+    msg.state === 'sent' || msg.state === 'guardrail' || msg.state === 'error' ? msg.state : 'text';
+
+  const payload = msg.rich_block;
+  if (
+    payload &&
+    typeof payload === 'object' &&
+    '__backend_chat_payload' in payload &&
+    (payload as Record<string, unknown>).__backend_chat_payload === true
+  ) {
+    const p = payload as {
+      raw_user_text?: string;
+      reply?: string;
+      intent?: string;
+      is_fallback?: boolean;
+      ui_block?: BackendChatUiBlock | null;
+      server_action_result?: ChatServerActionResult | null;
+      meta?: BackendChatUiResponse['message'] extends { meta?: infer M } ? M : never;
+    };
+    const reconstructed = resolveServerChatReply(
+      {
+        reply: p.reply ?? msg.text,
+        intent: p.intent ?? msg.source_meta ?? undefined,
+        is_fallback: Boolean(p.is_fallback),
+        ui_block: p.ui_block ?? null,
+        server_action_result: p.server_action_result ?? null,
+        message: p.meta ? { text: p.reply ?? msg.text, meta: p.meta } : undefined,
+      },
+      p.raw_user_text || '',
+      new Date(msg.created_at)
+    );
+    return {
+      text: reconstructed.botMessage.text || msg.text,
+      state: reconstructed.botMessage.state ?? fallbackState,
+      richBlock: reconstructed.botMessage.richBlock,
+      sourceMeta: reconstructed.botMessage.sourceMeta,
+    };
+  }
+
+  return {
+    text: msg.text,
+    state: fallbackState,
+    richBlock:
+      payload && typeof payload === 'object' && 'kind' in payload
+        ? (payload as ChatRichBlock)
+        : undefined,
+    sourceMeta: (msg.source_meta as ChatMetaIntent | null) ?? undefined,
+  };
+}
+
+export function mapBackendThreadToInboxMessage(raw: BackendChatThread): AiInboxMessage {
+  const { timeLabel, dateTimeLabel } = formatWibDateTimeLabel(raw.last_message_at);
+  const messages: LiveChatThreadMessage[] = Array.isArray(raw.messages)
+    ? raw.messages.map((m) => {
+        const msgTime = formatWibDateTimeLabel(m.created_at);
+        const hydrated = hydrateStoredRichBlock(m);
+        return {
+          id: m.id,
+          sender: m.sender,
+          senderName: m.sender_name ?? undefined,
+          senderRole: m.sender_role ?? undefined,
+          text: hydrated.text,
+          timeLabel: msgTime.timeLabel,
+          dateTimeLabel: msgTime.dateTimeLabel,
+          createdAt: m.created_at,
+          state: hydrated.state,
+          richBlock: hydrated.richBlock,
+          sourceMeta: hydrated.sourceMeta,
+        };
+      })
+    : [];
+
+  return {
+    id: raw.id,
+    initials: getNameInitials(raw.customer_name || 'Pelanggan Web'),
+    customerName: raw.customer_name || 'Pelanggan Web',
+    customerPhone: raw.customer_phone || '',
+    timeLabel,
+    dateTimeLabel,
+    createdAt: raw.last_message_at,
+    rawText: raw.last_message_text || '',
+    intent: raw.intent,
+    confidence: Number(raw.confidence) || 0,
+    isFallback: Boolean(raw.is_fallback),
+    status: raw.status,
+    routeLabel: raw.route_label || 'Web Chat Pelanggan -> Kotak Masuk Admin',
+    suggestedReply: raw.suggested_reply || '',
+    source: 'WEB_CHAT',
+    sessionId: raw.session_id,
+    messages,
+    aiEnabled: raw.ai_enabled,
+    unreadByAdmin: Number(raw.unread_by_admin) || 0,
+    unreadByCustomer: Number(raw.unread_by_customer) || 0,
+    ownerNotified: Boolean(raw.owner_notified),
+  };
+}
+
+export async function fetchChatInbox(): Promise<AiInboxMessage[]> {
+  const res = (await apiClient.get('/chat-inbox', {
+    timeout: 8000,
+  })) as unknown as ApiEnvelope<BackendChatThread[]>;
+  const items = Array.isArray(res?.data) ? res.data : [];
+  return items.map(mapBackendThreadToInboxMessage);
+}
+
+export async function replyChatInbox(
+  sessionId: string,
+  text: string
+): Promise<AiInboxMessage> {
+  const res = (await apiClient.post(
+    `/chat-inbox/${encodeURIComponent(sessionId)}/reply`,
+    { text },
+    { timeout: 10000 }
+  )) as unknown as ApiEnvelope<BackendChatThread>;
+  return mapBackendThreadToInboxMessage(res.data);
+}
+
+export async function patchChatInbox(
+  sessionId: string,
+  payload: {
+    ai_enabled?: boolean;
+    status?: AiInboxStatus;
+    owner_notified?: boolean;
+    mark_read?: boolean;
+  }
+): Promise<AiInboxMessage> {
+  const res = (await apiClient.patch(
+    `/chat-inbox/${encodeURIComponent(sessionId)}`,
+    payload,
+    { timeout: 8000 }
+  )) as unknown as ApiEnvelope<BackendChatThread>;
+  return mapBackendThreadToInboxMessage(res.data);
+}
+
+export async function fetchCustomerChatSession(
+  sessionId: string
+): Promise<AiInboxMessage | null> {
+  try {
+    const res = (await apiClient.get(
+      `/chat/sessions/${encodeURIComponent(sessionId)}`,
+      { timeout: 8000 }
+    )) as unknown as ApiEnvelope<BackendChatThread | null>;
+    return res?.data ? mapBackendThreadToInboxMessage(res.data) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function markCustomerChatSessionRead(sessionId: string): Promise<void> {
+  try {
+    await apiClient.patch(
+      `/chat/sessions/${encodeURIComponent(sessionId)}/read`,
+      {},
+      { timeout: 5000 }
+    );
+  } catch {
+    // Abaikan kegagalan mark-read non-kritis pada polling background
+  }
+}
+
+export async function updateCustomerChatSessionName(
+  sessionId: string,
+  customerName: string
+): Promise<AiInboxMessage | null> {
+  try {
+    const res = (await apiClient.patch(
+      `/chat/sessions/${encodeURIComponent(sessionId)}/name`,
+      { customer_name: customerName },
+      { timeout: 6000 }
+    )) as unknown as ApiEnvelope<BackendChatThread | null>;
+    return res?.data ? mapBackendThreadToInboxMessage(res.data) : null;
   } catch {
     return null;
   }

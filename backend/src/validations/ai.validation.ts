@@ -78,7 +78,8 @@ const chatMessageItem = Joi.object({
 });
 
 export const websiteChatSchema = Joi.object({
-  session_id: Joi.string().trim().max(128).allow(null, ''),
+  session_id: Joi.string().trim().max(120).allow(null, ''),
+  customer_name: Joi.string().trim().max(100).allow(null, ''),
   messages: Joi.array()
     .items(chatMessageItem)
     .min(1)

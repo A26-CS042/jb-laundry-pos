@@ -19,6 +19,8 @@ import transactionRoutes from './transaction.routes';
 import dashboardRoutes from './dashboard.routes';
 import reportRoutes from './report.routes';
 import customerRoutes from './customer.routes';
+import pickupRoutes from './pickup.routes';
+import { chatInboxRouter, chatSessionPublicRouter } from './chatInbox.routes';
 
 export const router: Router = Router();
 
@@ -32,11 +34,15 @@ router.get('/health/ready', asyncHandler(healthController.getReadiness));
 // Health check dikecualikan dari rate limiter agar probe ketersediaan selalu merespons.
 router.use(apiRateLimiter);
 
-// Matriks akses: publik = /health, /services, /orders/:id/receipt, /chat, /auth/login, /auth/logout;
+// Matriks akses: publik = /health, /health/ready, /services, /orders/:id/receipt, /chat, /chat/sessions/:sessionId,
+// POST /pickups, /auth/login, /auth/logout;
 // rute lain dilindungi per router lewat requireCashier (STAFF & OWNER) atau requireOwner.
 router.use('/auth', authRoutes);
 router.use('/ai', aiRoutes);
 router.post('/chat', chatRateLimiter, validate(websiteChatSchema), asyncHandler(aiController.websiteChat));
+router.use('/chat/sessions', chatSessionPublicRouter);
+router.use('/chat-inbox', chatInboxRouter);
+router.use('/pickups', pickupRoutes);
 router.use('/services', serviceRoutes);
 router.use('/settings', settingRoutes);
 router.use('/orders', orderRoutes);

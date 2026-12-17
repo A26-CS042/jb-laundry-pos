@@ -68,8 +68,8 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 
 | Akses | Endpoint |
 | --- | --- |
-| Publik | `GET /health`, `GET /health/ready`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
-| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `GET /transactions`, `POST /transactions`, `POST /ai/parse-whatsapp`, `POST /ai/draft-message`, `GET /customers`, `GET /customers/:phone/churn-risk` |
+| Publik | `GET /health`, `GET /health/ready`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /pickups`, `POST /chat`, `GET /chat/sessions/:sessionId`, `PATCH /chat/sessions/:sessionId/read`, `PATCH /chat/sessions/:sessionId/name`, `POST /auth/login`, `POST /auth/logout` |
+| Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `GET /transactions`, `POST /transactions`, `GET /pickups`, `PATCH /pickups/:id/status`, `DELETE /pickups/:id`, `GET /chat-inbox`, `POST /chat-inbox/:sessionId/reply`, `PATCH /chat-inbox/:sessionId`, `POST /ai/parse-whatsapp`, `POST /ai/draft-message`, `GET /customers`, `GET /customers/:phone/churn-risk` |
 | Pemilik (`OWNER`) | `GET /services?include_inactive=true`, `PATCH /services/:id`, `PATCH /settings`, `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
 
 Tanpa token `401`, peran tidak sesuai `403`. Autentikasi dicek sebelum validasi Joi, jadi request anonim tidak menerima detail validasi.
@@ -815,6 +815,23 @@ Kode lacak acak 8 karakter mencegah enumerasi, namun pencarian publik lewat kode
 
 Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP) belum didukung karena `server_action` FastAPI belum membawa field verifikasi; menunggu kesepakatan kontrak dengan `ai-service`.
 
+### Antrean Pick-Up Lintas Device (`/pickups`)
+
+- `POST /api/v1/pickups` (publik; opsional token staf): menyimpan permintaan jemput ke tabel `pickup_requests` dengan kode berurutan harian `PKP-YYYYMMDD-001`. Request publik wajib menyertakan `customer_phone` format `08xx` / `+628xx`; staf login yang memindahkan thread chat dengan `source: "WEB_CHAT"` boleh mengosongkan `customer_phone` sampai kasir menimbang cucian.
+- `GET /api/v1/pickups` (`STAFF` & `OWNER`): memuat daftar antrean pick-up aktif (opsional filter `?status=MENUNGGU_JEMPUT|MENUNGGU_TIMBANG`).
+- `PATCH /api/v1/pickups/:id/status` (`STAFF` & `OWNER`): memperbarui status (`MENUNGGU_JEMPUT` atau `MENUNGGU_TIMBANG`).
+- `DELETE /api/v1/pickups/:id` (`STAFF` & `OWNER`): menghapus permintaan pick-up dari antrean setelah kasir menerbitkan nota order.
+
+### Kotak Masuk Chat 2-Arah (`/chat-inbox` & `/chat/sessions`)
+
+- `POST /api/v1/chat` juga menerima `customer_name` opsional. Bila `session_id` dikirim:
+  - Ketika `chat_threads.ai_enabled` bernilai `false` (admin sudah mengambil alih), gateway melewati pemanggilan FastAPI, menyimpan pesan pelanggan ke `chat_messages`, menaikkan `unread_by_admin`, dan mengembalikan `ai_paused: true` beserta `thread`.
+  - Ketika `ai_enabled` bernilai `true`, gateway menyimpan pesan pelanggan dan balasan asisten ke `chat_threads` & `chat_messages` lalu mengembalikan `thread`.
+- `GET /api/v1/chat-inbox` (`STAFF` & `OWNER`): memuat seluruh thread percakapan web beserta riwayat pesan (`messages[]`) urut dari pesan terbaru.
+- `POST /api/v1/chat-inbox/:sessionId/reply` (`STAFF` & `OWNER`): mengirim balasan admin `{ "text": "…" }`, otomatis menonaktifkan AI (`ai_enabled: false`), mereset `unread_by_admin`, dan menaikkan `unread_by_customer`.
+- `PATCH /api/v1/chat-inbox/:sessionId` (`STAFF` & `OWNER`): memperbarui `{ ai_enabled, status, owner_notified, mark_read }`.
+- `GET /api/v1/chat/sessions/:sessionId`, `PATCH /api/v1/chat/sessions/:sessionId/read`, `PATCH /api/v1/chat/sessions/:sessionId/name` (publik): sinkronisasi polling thread 2-arah pada widget pelanggan di `/` (`sessionId` wajib minimal 12 karakter alfanumerik/`._-` anti-enumerasi).
+
 ## 5. Catatan
 
 - `created_by` (order), `recorded_by` (transaksi), dan `requested_by` (log `POST /ai/parse-whatsapp`) diisi otomatis dari pengguna yang login. Log `POST /chat` publik tetap `null`.
@@ -823,3 +840,4 @@ Pencarian dengan nama plus verifikasi sekunder (misal 4 digit terakhir nomor HP)
 - Timeout Express → FastAPI default 2000 ms (`FASTAPI_TIMEOUT_MS`), kecuali `POST /ai/draft-message` memakai `FASTAPI_LLM_TIMEOUT_MS` (default 6000 ms, maks 7000 ms) dan `POST /chat` memakai `FASTAPI_CHAT_TIMEOUT_MS` (default 9000 ms).
 - Migrasi `20261209101655_order_lifecycle_sla_snapshot` menambah `estimate_source` dan `status_reason`, tiga indeks `orders`, serta menormalkan `customer_phone` lama ke format `08…` sekali jalan.
 - Migrasi `20261214140000_add_order_tracking_code` menambah kolom unik `orders.tracking_code` (`VARCHAR(16) NOT NULL`) dan melakukan backfill kode lacak acak 8 karakter (`JBLXXXXX`) sekali jalan untuk seluruh order lama. Jalankan `npx prisma migrate dev` (lokal) atau `npx prisma migrate deploy` setelah pull.
+- Migrasi `20261217120000_add_pickup_requests_and_chat_inbox` menambah tabel `pickup_requests`, `chat_threads`, dan `chat_messages` untuk sinkronisasi antrean pick-up dan chat pelanggan 2-arah lintas device.

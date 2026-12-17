@@ -16,8 +16,8 @@ import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
-import { AiInboxMessage, AiInboxStatus, AiIntentType, PickupQueueItem } from '../types/pos';
-import { formatIndonesianDateInfo, generateDraftOrderCode } from '../utils/format';
+import { AiInboxMessage, AiInboxStatus, AiIntentType } from '../types/pos';
+import { formatIndonesianDateInfo } from '../utils/format';
 import { parsePickupNoteLocally } from '../utils/pickupAi';
 import { OUTLET_OWNER_NAME } from '../config/outlet';
 
@@ -71,8 +71,8 @@ export function AiIntentChatPage(): JSX.Element {
   const navigate = useNavigate();
   const {
     user,
-    pickupQueue,
     aiInbox,
+    refreshAiInbox,
     updateAiInboxStatus,
     markOwnerNotified,
     sendAdminReplyToChat,
@@ -90,11 +90,17 @@ export function AiIntentChatPage(): JSX.Element {
   const [filter, setFilter] = useState<IntentFilter>('ALL');
   const [selectedId, setSelectedId] = useState<string>(() => webChatInbox[0]?.id ?? '');
   const [customReplies, setCustomReplies] = useState<Record<string, string>>({});
+  const [isSendingReply, setIsSendingReply] = useState<boolean>(false);
+  const [isMovingToPickup, setIsMovingToPickup] = useState<boolean>(false);
   const [qrOpen, setQrOpen] = useState<boolean>(false);
   const timelineContainerRef = useRef<HTMLDivElement | null>(null);
 
   const now = useMemo(() => new Date(), []);
   const dateInfo = useMemo(() => formatIndonesianDateInfo(now), [now]);
+
+  useEffect(() => {
+    void refreshAiInbox();
+  }, [refreshAiInbox]);
 
   const filterCounts = useMemo(() => {
     let pemesanan = 0;
@@ -144,7 +150,7 @@ export function AiIntentChatPage(): JSX.Element {
   // Tandai sudah dibaca oleh admin saat percakapan dipilih
   useEffect(() => {
     if (selectedMsg && (selectedMsg.unreadByAdmin ?? 0) > 0) {
-      markAdminInboxRead(selectedMsg.id);
+      void markAdminInboxRead(selectedMsg.id);
     }
   }, [selectedMsg, markAdminInboxRead]);
 
@@ -161,39 +167,42 @@ export function AiIntentChatPage(): JSX.Element {
     }
   }, [selectedMsg?.id, selectedMsg?.messages?.length]);
 
-  const handleMoveToPickupQueue = (msg: AiInboxMessage): void => {
-    const orderCode = generateDraftOrderCode(pickupQueue.length + 17, now);
+  const handleMoveToPickupQueue = async (msg: AiInboxMessage): Promise<void> => {
+    if (isMovingToPickup) return;
     const locationType = /pos|wisma/i.test(msg.rawText) ? 'POS_WISMA_SANI' : 'RUMAH';
     const { detectedSatuan, aiTags } = parsePickupNoteLocally(msg.rawText, locationType);
 
-    const queueItem: PickupQueueItem = {
-      id: `pickup-${Date.now()}`,
-      orderCode,
-      receivedTime: msg.timeLabel,
-      customerName: msg.customerName,
-      customerPhone: msg.customerPhone,
-      locationType,
-      pickupLocation:
-        msg.extractedDraft?.pickupAddress ||
-        (locationType === 'POS_WISMA_SANI' ? 'Pos Wisma Sani' : 'Alamat dari Chat Pelanggan'),
-      bagType: 'LAINNYA',
-      bagLabel: 'Dari Chat Pelanggan',
-      checklist: [],
-      totalPieces: 0,
-      detectedSatuan,
-      note: msg.extractedDraft?.notes || msg.rawText,
-      aiTags,
-      status: 'MENUNGGU_JEMPUT',
-    };
+    setIsMovingToPickup(true);
+    try {
+      const created = await addPickupQueueItem({
+        customer_name: msg.customerName,
+        customer_phone: msg.customerPhone || '',
+        location_type: locationType,
+        pickup_location:
+          msg.extractedDraft?.pickupAddress ||
+          (locationType === 'POS_WISMA_SANI' ? 'Pos Wisma Sani' : 'Alamat dari Chat Pelanggan'),
+        bag_type: 'LAINNYA',
+        bag_label: 'Dari Chat Pelanggan',
+        checklist: [],
+        total_pieces: 0,
+        detected_satuan: detectedSatuan,
+        note: msg.extractedDraft?.notes || msg.rawText,
+        ai_tags: aiTags,
+        source: 'WEB_CHAT',
+      });
 
-    addPickupQueueItem(queueItem);
-    updateAiInboxStatus(msg.id, 'MASUK_ANTREAN');
-    pushToast(
-      'success',
-      `Masuk ke Antrean Pick-Up (#${orderCode})`,
-      `${msg.customerName} masuk antrean menunggu jemput.`
-    );
-    navigate('/antrean-pickup');
+      await updateAiInboxStatus(msg.id, 'MASUK_ANTREAN');
+      pushToast(
+        'success',
+        `Masuk ke Antrean Pick-Up (#${created.orderCode})`,
+        `${msg.customerName} masuk antrean menunggu jemput.`
+      );
+      navigate('/antrean-pickup');
+    } catch {
+      pushToast('error', 'Gagal memindahkan ke antrean', 'Periksa koneksi internet lalu coba lagi.');
+    } finally {
+      setIsMovingToPickup(false);
+    }
   };
 
   const handleCopyReply = async (): Promise<void> => {
@@ -206,34 +215,44 @@ export function AiIntentChatPage(): JSX.Element {
     }
   };
 
-  const handleToggleAi = (): void => {
+  const handleToggleAi = async (): Promise<void> => {
     if (!selectedMsg) return;
     const nextEnabled = !isSelectedAiEnabled;
-    toggleChatAi(selectedMsg.id, nextEnabled);
-    pushToast(
-      'info',
-      nextEnabled ? 'Asisten AI diaktifkan' : 'Asisten AI dimatikan',
-      nextEnabled
-        ? `Pesan berikutnya dari ${selectedMsg.customerName} akan dijawab AI terlebih dahulu.`
-        : `Chat ${selectedMsg.customerName} kini ditangani manual tanpa balasan otomatis AI.`
-    );
+    try {
+      await toggleChatAi(selectedMsg.id, nextEnabled);
+      pushToast(
+        'info',
+        nextEnabled ? 'Asisten AI diaktifkan' : 'Asisten AI dimatikan',
+        nextEnabled
+          ? `Pesan berikutnya dari ${selectedMsg.customerName} akan dijawab AI terlebih dahulu.`
+          : `Chat ${selectedMsg.customerName} kini ditangani manual tanpa balasan otomatis AI.`
+      );
+    } catch {
+      // Toast error sudah ditangani AppContext
+    }
   };
 
-  const handleSendAdminLiveReply = (): void => {
-    if (!selectedMsg) return;
+  const handleSendAdminLiveReply = async (): Promise<void> => {
+    if (!selectedMsg || isSendingReply) return;
     const trimmed = activeReply.trim();
     if (!trimmed) {
       pushToast('error', 'Balasan kosong', 'Tulis balasan untuk pelanggan terlebih dahulu.');
       return;
     }
 
-    sendAdminReplyToChat(selectedMsg.id, trimmed);
-    setCustomReplies((prev) => ({ ...prev, [selectedMsg.id]: '' }));
-    pushToast(
-      'success',
-      `Balasan terkirim ke ${selectedMsg.customerName}`,
-      'Pesan tampil di chat pelanggan dan Asisten AI otomatis dimatikan.'
-    );
+    setIsSendingReply(true);
+    try {
+      const ok = await sendAdminReplyToChat(selectedMsg.id, trimmed);
+      if (!ok) return;
+      setCustomReplies((prev) => ({ ...prev, [selectedMsg.id]: '' }));
+      pushToast(
+        'success',
+        `Balasan terkirim ke ${selectedMsg.customerName}`,
+        'Pesan tampil di chat pelanggan dan Asisten AI otomatis dimatikan.'
+      );
+    } finally {
+      setIsSendingReply(false);
+    }
   };
 
   return (
@@ -347,7 +366,7 @@ export function AiIntentChatPage(): JSX.Element {
                         )}
                       </div>
                       <p className="text-xs text-slate-500 tabular-nums truncate">
-                        {msg.timeLabel}
+                        {msg.dateTimeLabel || msg.timeLabel}
                       </p>
                     </div>
                   </div>
@@ -495,7 +514,7 @@ export function AiIntentChatPage(): JSX.Element {
                               : isBotMsg
                               ? 'Asisten AI'
                               : entry.senderName || selectedMsg.customerName}{' '}
-                            · {entry.timeLabel}
+                            · {entry.dateTimeLabel || entry.timeLabel}
                           </span>
                           <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                             {entry.text}
@@ -540,7 +559,7 @@ export function AiIntentChatPage(): JSX.Element {
                   onKeyDown={(e) => {
                     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                       e.preventDefault();
-                      handleSendAdminLiveReply();
+                      void handleSendAdminLiveReply();
                     }
                   }}
                   onChange={(e) =>
@@ -558,11 +577,12 @@ export function AiIntentChatPage(): JSX.Element {
                 <Button
                   variant="primary"
                   size="lg"
-                  onClick={handleSendAdminLiveReply}
+                  disabled={isSendingReply}
+                  onClick={() => void handleSendAdminLiveReply()}
                   className="w-full"
                 >
                   <Send className="w-4 h-4" />
-                  <span>Kirim Balasan ke Pelanggan</span>
+                  <span>{isSendingReply ? 'Mengirim balasan...' : 'Kirim Balasan ke Pelanggan'}</span>
                 </Button>
 
                 {selectedMsg.intent === 'PEMESANAN' && selectedMsg.extractedDraft && (
@@ -588,11 +608,12 @@ export function AiIntentChatPage(): JSX.Element {
                     <Button
                       variant="secondary"
                       size="lg"
-                      onClick={() => handleMoveToPickupQueue(selectedMsg)}
+                      disabled={isMovingToPickup}
+                      onClick={() => void handleMoveToPickupQueue(selectedMsg)}
                       className="w-full"
                     >
                       <ArrowRight className="w-4 h-4" />
-                      <span>Masukkan ke Antrean Pick-Up</span>
+                      <span>{isMovingToPickup ? 'Memasukkan ke antrean...' : 'Masukkan ke Antrean Pick-Up'}</span>
                     </Button>
                   )}
 
@@ -613,12 +634,13 @@ export function AiIntentChatPage(): JSX.Element {
                     size="md"
                     disabled={Boolean(selectedMsg.ownerNotified)}
                     onClick={() => {
-                      markOwnerNotified(selectedMsg.id);
-                      pushToast(
-                        'info',
-                        'Laporan ke Owner tercatat',
-                        `${OUTLET_OWNER_NAME} ditandai sudah dihubungi untuk menangani keluhan ini.`
-                      );
+                      void markOwnerNotified(selectedMsg.id).then(() => {
+                        pushToast(
+                          'info',
+                          'Laporan ke Owner tercatat',
+                          `${OUTLET_OWNER_NAME} ditandai sudah dihubungi untuk menangani keluhan ini.`
+                        );
+                      });
                     }}
                     className="w-full"
                   >

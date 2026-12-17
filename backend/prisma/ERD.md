@@ -14,6 +14,61 @@ erDiagram
     users |o--o{ ai_parsing_logs : "meminta (requested_by)"
     orders ||--o{ transactions : "memiliki (order_id)"
     orders |o--o{ ai_parsing_logs : "dihasilkan_dari (order_id)"
+    chat_threads ||--o{ chat_messages : "memuat (thread_id)"
+
+    pickup_requests {
+        String id PK "UUID"
+        String order_code UK "Kode antrean sementara (PKP-YYYYMMDD-XXX)"
+        String customer_name "Nama pelanggan"
+        String customer_phone "Nomor WhatsApp pelanggan"
+        PickupLocationType location_type "POS_WISMA_SANI | OUTLET | RUMAH"
+        String pickup_location "Alamat atau titik jemput"
+        PickupBagType bag_type "TOTEBAG_JB | KANTONG_PLASTIK | TAS_KAIN_SENDIRI | LAINNYA"
+        String bag_label "Label wadah cucian"
+        Json checklist "Daftar item dan jumlah potong"
+        Int total_pieces "Total potong cucian"
+        Json detected_satuan "Item satuan terdeteksi"
+        String note "Catatan pelanggan"
+        Json ai_tags "Tag catatan otomatis"
+        PickupRequestStatus status "MENUNGGU_JEMPUT | MENUNGGU_TIMBANG"
+        PickupRequestSource source "PUBLIC_FORM | WEB_CHAT"
+        DateTime created_at "Waktu masuk"
+        DateTime updated_at "Waktu diperbarui"
+    }
+
+    chat_threads {
+        String id PK "UUID"
+        String session_id UK "ID sesi percakapan web"
+        String customer_name "Nama pelanggan"
+        String customer_phone "Nomor WA opsional"
+        String last_message_text "Cuplikan pesan terakhir"
+        String intent "Intent terakhir"
+        Float confidence "Skor kepercayaan AI"
+        Boolean is_fallback "Status fallback AI"
+        String status "Status penanganan thread"
+        String route_label "Rute eskalasi / kotak masuk"
+        String suggested_reply "Draf balasan asisten"
+        Boolean ai_enabled "Status asisten AI aktif/nonaktif"
+        Int unread_by_admin "Pesan belum dibaca admin"
+        Int unread_by_customer "Balasan admin belum dibaca pelanggan"
+        Boolean owner_notified "Penanda laporan ke owner"
+        DateTime last_message_at "Waktu pesan terakhir"
+        DateTime created_at "Waktu dibuat"
+        DateTime updated_at "Waktu diperbarui"
+    }
+
+    chat_messages {
+        String id PK "UUID"
+        String thread_id FK "Referensi ke chat_threads.id"
+        ChatSenderType sender "customer | bot | admin"
+        String sender_name "Nama pengirim"
+        UserRole sender_role "OWNER | STAFF (opsional)"
+        String text "Isi pesan"
+        String state "sent | text | guardrail | error"
+        Json rich_block "Payload blok UI terstruktur"
+        String source_meta "Metadata intent respons"
+        DateTime created_at "Waktu pesan dikirim"
+    }
 
     users {
         String id PK "UUID"
@@ -241,3 +296,4 @@ Riwayat inferensi model Gen AI (Parser WhatsApp), memenuhi kriteria *"Riwayat ha
 2. **`orders/transactions -> users`:** `SET NULL`. Menghapus akun staf tidak menghapus riwayat pesanan atau kas.
 3. **`transactions -> orders`:** `CASCADE`. Menghapus pesanan ikut menghapus riwayat pembayarannya.
 4. **`ai_parsing_logs -> orders`:** `SET NULL`. Log tetap tersimpan untuk audit/evaluasi model meskipun order dihapus.
+5. **`chat_messages -> chat_threads`:** `CASCADE`. Menghapus thread percakapan ikut menghapus seluruh riwayat pesan di dalamnya.

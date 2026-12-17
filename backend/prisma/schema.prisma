@@ -240,3 +240,106 @@ model AiParsingLog {
   @@index([created_at])
   @@map("ai_parsing_logs")
 }
+
+// -------------------------------------------------------------
+// PICK-UP QUEUE & CUSTOMER CHAT INBOX (CS042-101)
+// -------------------------------------------------------------
+
+enum PickupLocationType {
+  POS_WISMA_SANI
+  OUTLET
+  RUMAH
+}
+
+enum PickupBagType {
+  TOTEBAG_JB
+  KANTONG_PLASTIK
+  TAS_KAIN_SENDIRI
+  LAINNYA
+}
+
+enum PickupRequestStatus {
+  MENUNGGU_JEMPUT
+  MENUNGGU_TIMBANG
+}
+
+enum PickupRequestSource {
+  PUBLIC_FORM
+  WEB_CHAT
+}
+
+enum ChatSenderType {
+  customer
+  bot
+  admin
+}
+
+/// Permintaan Pick-Up dari Form Publik (/pickup) maupun eskalasi Chat Pelanggan
+model PickupRequest {
+  id              String              @id @default(uuid())
+  order_code      String              @unique @db.VarChar(30) // Contoh: PKP-20261217-001
+  customer_name   String              @db.VarChar(100)
+  customer_phone  String              @default("") @db.VarChar(25)
+  location_type   PickupLocationType  @default(POS_WISMA_SANI)
+  pickup_location String              @db.Text
+  bag_type        PickupBagType       @default(TOTEBAG_JB)
+  bag_label       String              @db.VarChar(100)
+  checklist       Json                @default("[]")
+  total_pieces    Int                 @default(0)
+  detected_satuan Json                @default("[]")
+  note            String              @default("") @db.Text
+  ai_tags         Json                @default("[]")
+  status          PickupRequestStatus @default(MENUNGGU_JEMPUT)
+  source          PickupRequestSource @default(PUBLIC_FORM)
+  created_at      DateTime            @default(now())
+  updated_at      DateTime            @updatedAt
+
+  @@index([status, created_at])
+  @@index([created_at])
+  @@map("pickup_requests")
+}
+
+/// Thread Percakapan 2-Arah Pelanggan Web <-> Admin Kasir/Owner
+model ChatThread {
+  id                 String        @id @default(uuid())
+  session_id         String        @unique @db.VarChar(120)
+  customer_name      String        @default("Pelanggan Web") @db.VarChar(100)
+  customer_phone     String        @default("") @db.VarChar(25)
+  last_message_text  String        @default("") @db.Text
+  intent             String        @default("TANYA_STATUS") @db.VarChar(50)
+  confidence         Float         @default(0)
+  is_fallback        Boolean       @default(false)
+  status             String        @default("MENUNGGU_ADMIN") @db.VarChar(30)
+  route_label        String        @default("Web Chat Pelanggan -> Kotak Masuk Admin") @db.VarChar(200)
+  suggested_reply    String        @default("") @db.Text
+  ai_enabled         Boolean       @default(true)
+  unread_by_admin    Int           @default(0)
+  unread_by_customer Int           @default(0)
+  owner_notified     Boolean       @default(false)
+  last_message_at    DateTime      @default(now())
+  created_at         DateTime      @default(now())
+  updated_at         DateTime      @updatedAt
+
+  messages ChatMessage[]
+
+  @@index([last_message_at])
+  @@map("chat_threads")
+}
+
+/// Pesan Individual di Dalam Thread Chat Pelanggan
+model ChatMessage {
+  id          String         @id @default(uuid())
+  thread_id   String
+  thread      ChatThread     @relation(fields: [thread_id], references: [id], onDelete: Cascade)
+  sender      ChatSenderType
+  sender_name String?        @db.VarChar(100)
+  sender_role UserRole?
+  text        String         @db.Text
+  state       String         @default("text") @db.VarChar(20)
+  rich_block  Json?
+  source_meta String?        @db.VarChar(50)
+  created_at  DateTime       @default(now())
+
+  @@index([thread_id, created_at])
+  @@map("chat_messages")
+}

@@ -18,6 +18,7 @@ import {
   normalizeOrderCode,
   normalizeTrackingCode,
   orderCodePrefix,
+  orderCodeUpperBound,
 } from '../utils/orderCode';
 import { normalizePhoneLocal } from '../utils/phone';
 import { calculateOrderPrice, resolveSlaHours } from './pricing.service';
@@ -127,20 +128,24 @@ export const createOrder = async (input: CreateOrderInput, createdBy: string | n
     input.additional_service
   );
   const prefix = orderCodePrefix(now);
+  const upperBound = orderCodeUpperBound(prefix);
 
-  // Kode order berurutan per hari; bila dua kasir menyimpan bersamaan, salah satu
-  // terkena unique constraint lalu mengambil nomor berikutnya.
+  // Kode order berurutan per hari; LENGTH(order_code) DESC mencegah '999' > '1000' secara leksikografis.
+  // Bila dua kasir menyimpan bersamaan, salah satu terkena unique constraint lalu mengambil nomor berikutnya.
   for (let attempt = 1; attempt <= MAX_ORDER_CODE_ATTEMPTS; attempt += 1) {
-    const last = await prisma.order.findFirst({
-      where: { order_code: { startsWith: prefix } },
-      orderBy: { order_code: 'desc' },
-      select: { order_code: true },
-    });
+    const lastRows = await prisma.$queryRaw<Array<{ order_code: string }>>(Prisma.sql`
+      SELECT order_code
+      FROM orders
+      WHERE order_code >= ${prefix}
+        AND order_code < ${upperBound}
+      ORDER BY LENGTH(order_code) DESC, order_code DESC
+      LIMIT 1
+    `);
 
     try {
       const order = await prisma.order.create({
         data: {
-          order_code: nextOrderCode(prefix, last?.order_code ?? null),
+          order_code: nextOrderCode(prefix, lastRows[0]?.order_code ?? null),
           tracking_code: generateTrackingCode(),
           customer_name: input.customer_name,
           customer_phone: normalizePhoneLocal(input.customer_phone),

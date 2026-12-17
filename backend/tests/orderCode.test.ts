@@ -9,6 +9,7 @@ import {
   normalizeOrderCode,
   normalizeTrackingCode,
   orderCodePrefix,
+  orderCodeUpperBound,
   TRACKING_CODE_ALPHABET,
 } from '../src/utils/orderCode';
 
@@ -19,9 +20,13 @@ test('uses the Jakarta date, not the UTC date', () => {
   assert.equal(orderCodePrefix(lateNightUtc, 'Asia/Jakarta'), 'JBL-20261127-');
 });
 
-test('increments the daily sequence', () => {
+test('increments the daily sequence past 999 without lexicographic rollover issues', () => {
   assert.equal(nextOrderCode('JBL-20261127-', null), 'JBL-20261127-001');
   assert.equal(nextOrderCode('JBL-20261127-', 'JBL-20261127-007'), 'JBL-20261127-008');
+  assert.equal(nextOrderCode('JBL-20261127-', 'JBL-20261127-999'), 'JBL-20261127-1000');
+  assert.equal(nextOrderCode('JBL-20261127-', 'JBL-20261127-1000'), 'JBL-20261127-1001');
+  assert.equal(orderCodeUpperBound('JBL-20261127-'), 'JBL-20261127.');
+  assert.ok('JBL-20261127-1000' >= 'JBL-20261127-' && 'JBL-20261127-1000' < orderCodeUpperBound('JBL-20261127-'));
 });
 
 test('normalizes a full order code typed with #, lowercase, multiple spaces, or spaced hyphens', () => {

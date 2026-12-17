@@ -6,6 +6,9 @@
 import http from 'http';
 import app from './app';
 import { PORT, NODE_ENV } from './config/env';
+import prisma from './config/prisma';
+
+const SHUTDOWN_FORCE_TIMEOUT_MS = 10_000;
 
 const server: http.Server = app.listen(PORT, () => {
   console.log('=======================================================');
@@ -16,11 +19,33 @@ const server: http.Server = app.listen(PORT, () => {
   console.log('=======================================================');
 });
 
+let isShuttingDown = false;
+
 const handleShutdown = (signal: string): void => {
+  if (isShuttingDown) {
+    return;
+  }
+  isShuttingDown = true;
+
   console.log(`\n[INFO] [Server] Menerima sinyal ${signal}. Menutup server dengan aman...`);
+  const forceTimer = setTimeout(() => {
+    console.error('[ERROR] [Server] Batas waktu shutdown terlampaui. Memaksa proses berhenti.');
+    process.exit(1);
+  }, SHUTDOWN_FORCE_TIMEOUT_MS);
+  forceTimer.unref();
+
   server.close(() => {
-    console.log('[INFO] [Server] Koneksi HTTP berhasil ditutup.');
-    process.exit(0);
+    void prisma
+      .$disconnect()
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[WARN] [Server] Gagal memutus koneksi Prisma saat shutdown: ${msg}`);
+      })
+      .finally(() => {
+        clearTimeout(forceTimer);
+        console.log('[INFO] [Server] Koneksi HTTP dan database berhasil ditutup.');
+        process.exit(0);
+      });
   });
 };
 

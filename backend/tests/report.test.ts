@@ -126,3 +126,23 @@ test('an empty period returns zeros and a nihil message instead of failing', () 
   assert.equal(report.daily.length, 1);
   assert.deepEqual(report.transactions, []);
 });
+
+test('single-pass accumulator sums multiple lines in the same day and method accurately', () => {
+  const report = buildCashReport({
+    range: { from: '2026-10-06', to: '2026-10-06' },
+    lines: [
+      line('2026-10-06T01:00:00Z', 'CASH', 15000),
+      line('2026-10-06T02:00:00Z', 'CASH', 25000),
+      line('2026-10-06T03:00:00Z', 'QRIS', 18000),
+    ],
+    operational,
+    serviceNames: names,
+    now: NOW,
+    timeZone: TZ,
+  });
+  assert.equal(report.summary.cash_in_total, 58000);
+  assert.equal(report.by_method.find((m) => m.method === 'CASH')?.amount, 40000);
+  assert.equal(report.by_method.find((m) => m.method === 'CASH')?.transactions, 2);
+  assert.equal(report.daily[0].total, 58000);
+  assert.equal(report.daily[0].transactions, 3);
+});

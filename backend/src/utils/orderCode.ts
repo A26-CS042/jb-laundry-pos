@@ -32,6 +32,15 @@ export const businessDateKey = (date: Date, timeZone: string = BUSINESS_TIMEZONE
 export const orderCodePrefix = (date: Date, timeZone?: string): string =>
   `${ORDER_CODE_PREFIX}-${businessDateKey(date, timeZone)}-`;
 
+/**
+ * Menghasilkan batas atas eksklusif sargable untuk query range B-Tree (`prefix <= code < upperBound`),
+ * mengganti tanda hubung akhir `'-'` (ASCII 45) menjadi `'.'` (ASCII 46).
+ */
+export const orderCodeUpperBound = (prefix: string): string => {
+  const lastCode = prefix.charCodeAt(prefix.length - 1);
+  return `${prefix.slice(0, -1)}${String.fromCharCode(lastCode + 1)}`;
+};
+
 /** Menghasilkan kode berikutnya dari kode terakhir hari yang sama, contoh JBL-20261127-007 -> JBL-20261127-008. */
 export const nextOrderCode = (prefix: string, lastCode: string | null): string => {
   const lastSeq = lastCode ? parseInt(lastCode.slice(prefix.length), 10) : 0;

@@ -68,7 +68,7 @@ Login menghasilkan JWT (HS256) yang dipasang sebagai cookie `HttpOnly` (nama def
 
 | Akses | Endpoint |
 | --- | --- |
-| Publik | `GET /health`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
+| Publik | `GET /health`, `GET /health/ready`, `GET /services`, `GET /orders/track/:code`, `GET /orders/:id/receipt`, `POST /chat`, `POST /auth/login`, `POST /auth/logout` |
 | Kasir (`STAFF` & `OWNER`) | `GET /auth/me`, `GET /settings`, `POST /orders`, `GET /orders`, `GET /orders/:id`, `PATCH /orders/:id/status`, `GET /orders/:id/whatsapp-link`, `GET /transactions`, `POST /transactions`, `POST /ai/parse-whatsapp`, `POST /ai/draft-message`, `GET /customers`, `GET /customers/:phone/churn-risk` |
 | Pemilik (`OWNER`) | `GET /services?include_inactive=true`, `PATCH /services/:id`, `PATCH /settings`, `GET /dashboard/*`, `GET /reports/cash`, `POST /ai/predict-churn`, `GET /customers/churn-risk` |
 
@@ -110,6 +110,13 @@ Menghapus cookie sesi dengan atribut yang sama seperti saat login. Jika cookie s
 #### `GET /auth/me`
 
 Profil pengguna yang sedang login, `{ "id", "name", "email", "role" }`, untuk memulihkan sesi setelah halaman dimuat ulang. `401` bila sesi tidak valid.
+
+### `GET /health` & `GET /health/ready` (publik, bebas rate limiter)
+
+- `GET /api/v1/health`: probe liveness cepat tanpa menyentuh database.
+- `GET /api/v1/health/ready`: probe readiness ke PostgreSQL (`SELECT 1`, timeout 3000 ms) yang mengembalikan HTTP `200` (`status: "ready"`) atau `503` (`status: "unavailable"`) tanpa membocorkan detail koneksi/SQL. Mendukung query opsional `?check_ai=true` untuk memeriksa kesiapan microservice FastAPI (`/health`, timeout 1500 ms); bila DB sehat namun AI mati, mengembalikan `200` dengan `status: "degraded"`.
+
+Header `X-Request-Id` diterima bila sesuai pola `^[a-zA-Z0-9._-]{8,64}$` (atau dibuat otomatis memakai UUID v4), dipantulkan pada response header `X-Request-Id`, dicatat di log request, dan diteruskan ke FastAPI via `AsyncLocalStorage`.
 
 ### `GET /services`
 

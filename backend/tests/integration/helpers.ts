@@ -195,19 +195,20 @@ export const createFastApiStub = () => {
   let mode: StubMode = 'ok';
   let chatReply: unknown = CHAT_OK;
   let server: http.Server | null = null;
-  const calls: Array<{ path: string; body: unknown }> = [];
+  const calls: Array<{ path: string; body: unknown; headers: Record<string, string | string[] | undefined> }> = [];
 
   const handler: http.RequestListener = (req, res) => {
     let raw = '';
     req.on('data', (chunk) => (raw += chunk));
     req.on('end', () => {
-      calls.push({ path: req.url ?? '', body: raw ? JSON.parse(raw) : null });
+      calls.push({ path: req.url ?? '', body: raw ? JSON.parse(raw) : null, headers: req.headers });
       const reply = (status: number, payload: unknown): void => {
         if (res.writableEnded || res.destroyed) return;
         res.writeHead(status, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(payload));
       };
       const ok = (): void => {
+        if (req.url === '/health') return reply(200, { status: 'healthy' });
         if (req.url === '/api/v1/parse-chat') return reply(200, PARSE_CHAT_OK);
         if (req.url === '/api/v1/predict-demand') return reply(200, DEMAND_OK);
         if (req.url === '/api/v1/predict-churn') return reply(200, CHURN_OK);

@@ -3,13 +3,13 @@
  * Menangani routing dengan konvensi URL baku /api/v1/<resource>
  */
 
-import { Router, Request, Response } from 'express';
+import { Router } from 'express';
 import validate from '../../middlewares/validate.middleware';
 import { apiRateLimiter, chatRateLimiter } from '../../middlewares/rateLimit.middleware';
 import { websiteChatSchema } from '../../validations/ai.validation';
 import * as aiController from '../../controllers/ai.controller';
+import * as healthController from '../../controllers/health.controller';
 import asyncHandler from '../../utils/asyncHandler';
-import { success } from '../../utils/response';
 import authRoutes from './auth.routes';
 import aiRoutes from './ai.routes';
 import serviceRoutes from './service.routes';
@@ -23,23 +23,11 @@ import customerRoutes from './customer.routes';
 export const router: Router = Router();
 
 /**
- * GET /api/v1/health
- * Health check endpoint untuk memverifikasi kesiapan gateway backend
+ * GET /api/v1/health & GET /api/v1/health/ready
+ * Endpoint liveness & readiness probe (dikecualikan dari rate limiter).
  */
-router.get('/health', (_req: Request, res: Response): Response => {
-  return success(res, {
-    statusCode: 200,
-    message: 'Backend Express API Gateway JB Laundry siap melayani.',
-    data: {
-      service: 'JB Laundry Backend Gateway',
-      environment: process.env.NODE_ENV || 'development',
-      version: '1.0.0',
-      uptime_seconds: Math.floor(process.uptime()),
-      timestamp: new Date().toISOString(),
-      gateway_pattern: 'Strict Server-to-Server Gateway (Frontend -> Express -> FastAPI)',
-    },
-  });
-});
+router.get('/health', healthController.getLiveness);
+router.get('/health/ready', asyncHandler(healthController.getReadiness));
 
 // Health check dikecualikan dari rate limiter agar probe ketersediaan selalu merespons.
 router.use(apiRateLimiter);

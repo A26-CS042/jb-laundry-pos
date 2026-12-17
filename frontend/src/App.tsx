@@ -28,7 +28,9 @@ function AuthCheckingScreen(): JSX.Element {
   return (
     <SkeletonRegion label="Memeriksa sesi login" className="min-h-dvh bg-canvas">
       <div className="mx-auto flex max-w-page flex-col gap-8 px-4 py-6 sm:px-6">
-        <Wordmark />
+        <div className="flex items-center">
+          <Wordmark className="h-[30px] sm:h-[35px]" />
+        </div>
         <div className="flex flex-col gap-3">
           <Skeleton className="h-7 w-56" />
           <Skeleton className="h-4 w-80 max-w-full" />

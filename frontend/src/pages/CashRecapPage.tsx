@@ -131,6 +131,138 @@ const ID_SHORT_MONTHS = [
 ] as const;
 
 const DAILY_PAGE_SIZE = 7;
+const RECAP_CACHE_TTL_MS = 5 * 60 * 1000;
+
+type SummaryPayload = NonNullable<Awaited<ReturnType<typeof fetchDashboardSummary>>>;
+type TrendPayload = NonNullable<Awaited<ReturnType<typeof fetchDashboardRevenueTrend>>>;
+type ServiceDistPayload = NonNullable<Awaited<ReturnType<typeof fetchDashboardServiceDistribution>>>;
+type LoadProjPayload = NonNullable<Awaited<ReturnType<typeof fetchDashboardLoadProjection>>>;
+
+interface RangeCoreCacheEntry {
+  summary: SummaryPayload;
+  dailyTrend: TrendPayload | null;
+  dist: ServiceDistPayload | null;
+  fetchedAt: number;
+  syncedLabel: string;
+}
+
+const rangeCoreCache = new Map<string, RangeCoreCacheEntry>();
+const weeklyTrendCache = new Map<string, { trend: TrendPayload; fetchedAt: number }>();
+let loadProjectionCache: { proj: LoadProjPayload; fetchedAt: number } | null = null;
+const churnRiskCache = new Map<
+  number,
+  { items: ChurnRiskCustomer[]; meta: ChurnRiskListMeta; fetchedAt: number }
+>();
+
+function getFreshChurnCache(minRecency: number) {
+  const cached = churnRiskCache.get(minRecency);
+  if (cached && Date.now() - cached.fetchedAt < RECAP_CACHE_TTL_MS) {
+    return cached;
+  }
+  return null;
+}
+
+function mapTrendSeriesFromPayload(trend: TrendPayload | null) {
+  return (
+    trend?.series.map((s) => ({
+      label: formatShortIsoDate(s.period_start),
+      dateIso: s.period_start,
+      current: s.cash_in_total,
+      previous: s.billed ?? s.cash_in_total,
+      billed: s.billed ?? 0,
+      orders: s.orders ?? 0,
+      weightKg: s.weight_kg ?? 0,
+      cash: s.cash,
+      qris: s.qris,
+      bcaTransfer: s.bca_transfer,
+      transactions: s.transactions,
+    })) ?? []
+  );
+}
+
+function getPeakDayLabel(series: ReturnType<typeof mapTrendSeriesFromPayload>): string {
+  const peakPoint = series.reduce<(typeof series)[number] | null>(
+    (best, point) => (!best || point.current > best.current ? point : best),
+    null
+  );
+  return peakPoint && peakPoint.current > 0
+    ? `Puncak Kas Masuk: ${peakPoint.label} · ${formatRupiah(peakPoint.current)}`
+    : 'Belum ada kas masuk pada periode ini';
+}
+
+function mapDailyRowsFromTrend(series: ReturnType<typeof mapTrendSeriesFromPayload>) {
+  return series
+    .slice()
+    .reverse()
+    .map((row) => ({
+      dateLabel: row.label,
+      ordersCount: row.transactions,
+      cash: row.cash,
+      qris: row.qris,
+      bcaTransfer: row.bcaTransfer,
+      total: row.current,
+    }));
+}
+
+function mapServiceDistributionFromPayload(
+  dist: ServiceDistPayload | null,
+  periodLabel: string
+) {
+  const totalDistOrders =
+    dist?.by_laundry_type.reduce((acc, row) => acc + row.orders, 0) || 0;
+  const mappedDist =
+    dist?.by_laundry_type.map((row) => ({
+      code: row.code,
+      name: row.name,
+      orders: row.orders,
+      weightKg: row.weight_kg ?? 0,
+      billed: row.billed ?? 0,
+      percentage:
+        totalDistOrders > 0 ? Math.round((row.orders / totalDistOrders) * 100) : 0,
+    })) ?? [];
+  const serviceInsight =
+    mappedDist.length > 0
+      ? `${mappedDist[0].name} memimpin dengan ${mappedDist[0].orders} order (${mappedDist[0].percentage}%).`
+      : `Belum ada order aktif pada rentang ${periodLabel}.`;
+  return { mappedDist, serviceInsight };
+}
+
+function mapLoadProjectionFromPayload(proj: LoadProjPayload | null) {
+  let mappedLoad: DashboardData['loadProjection'] = [];
+  if (proj?.forecasts && proj.forecasts.length > 0) {
+    const maxW = Math.max(...proj.forecasts.map((f) => f.Total_Berat_kg), 1);
+    mappedLoad = proj.forecasts.slice(0, 7).map((f) => ({
+      dayLabel: `${f.Hari.slice(0, 3)} ${formatShortIsoDate(f.Tanggal)}`,
+      dateIso: f.Tanggal,
+      predictedOrders: Math.round(f.Total_Transaksi),
+      predictedWeightKg: Number(f.Total_Berat_kg.toFixed(1)),
+      predictedRevenueRp: f.Total_Omzet_Rp ? Math.round(f.Total_Omzet_Rp) : null,
+      isPeak: f.Total_Berat_kg >= maxW * 0.88 && f.Total_Berat_kg > 0,
+    }));
+  } else if (proj && proj.predicted_orders !== null && proj.predicted_weight_kg !== null) {
+    mappedLoad = [
+      {
+        dayLabel: formatShortIsoDate(proj.date),
+        dateIso: proj.date,
+        predictedOrders: Math.round(proj.predicted_orders),
+        predictedWeightKg: Number(proj.predicted_weight_kg.toFixed(1)),
+        predictedRevenueRp: proj.predicted_revenue_rp ?? null,
+        isPeak: true,
+      },
+    ];
+  }
+  return {
+    mappedLoad,
+    loadSource: (proj?.source === 'MODEL' ? 'MODEL' : 'BASELINE') as 'MODEL' | 'BASELINE',
+    loadInsightTitle:
+      proj?.source === 'MODEL'
+        ? 'Prediksi beban harian dari Model ML aktif'
+        : 'Proyeksi memakai baseline riwayat lokal',
+    loadInsightDesc:
+      proj?.warning ||
+      'Prediksi permintaan 7 hari ke depan dari FastAPI AI/DS Service melalui Express Gateway.',
+  };
+}
 
 function isoDateOffset(daysOffset: number): string {
   return shiftIsoDate(getWibTodayIso(), daysOffset);
@@ -304,7 +436,10 @@ export function CashRecapPage(): JSX.Element {
   const [hoveredServiceCode, setHoveredServiceCode] = useState<string | null>(null);
 
   const [data, setData] = useState<DashboardData>(() => createEmptyDashboardData('30 Hari Terakhir'));
-  const [isLoadingDashboard, setIsLoadingDashboard] = useState<boolean>(true);
+  const [isLoadingSummary, setIsLoadingSummary] = useState<boolean>(true);
+  const [isLoadingTrend, setIsLoadingTrend] = useState<boolean>(true);
+  const [isLoadingServiceDist, setIsLoadingServiceDist] = useState<boolean>(true);
+  const [isLoadingLoadProjection, setIsLoadingLoadProjection] = useState<boolean>(true);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [cashReport, setCashReport] = useState<CashReportData | null>(null);
@@ -312,12 +447,22 @@ export function CashRecapPage(): JSX.Element {
   const [isPreparingPrint, setIsPreparingPrint] = useState<boolean>(false);
   const [pendingPrint, setPendingPrint] = useState<boolean>(false);
   const [lastSyncedLabel, setLastSyncedLabel] = useState<string | null>(null);
+  const lastHandledNonceRef = useRef<number>(0);
+  const dailyTrendRef = useRef<{ key: string; trend: TrendPayload | null }>({ key: '', trend: null });
+  const granularityRef = useRef<'day' | 'week'>(granularity);
+  granularityRef.current = granularity;
+  const isLoadingDashboard = isLoadingSummary || isLoadingTrend || isLoadingServiceDist;
 
   // Live Churn Prediction state (GET /api/v1/customers/churn-risk - CS042-123)
-  const [churnRisks, setChurnRisks] = useState<ChurnRiskCustomer[]>([]);
-  const [churnMeta, setChurnMeta] = useState<ChurnRiskListMeta | null>(null);
+  const initialChurnCache = getFreshChurnCache(0);
+  const [allChurnRisks, setAllChurnRisks] = useState<ChurnRiskCustomer[]>(
+    () => initialChurnCache?.items ?? []
+  );
+  const [churnMeta, setChurnMeta] = useState<ChurnRiskListMeta | null>(
+    () => initialChurnCache?.meta ?? null
+  );
   const [churnError, setChurnError] = useState<string | null>(null);
-  const [isScoringChurn, setIsScoringChurn] = useState<boolean>(true);
+  const [isScoringChurn, setIsScoringChurn] = useState<boolean>(() => !initialChurnCache);
   const [churnRiskFilter, setChurnRiskFilter] = useState<'ALL' | ChurnRiskLevel>('ALL');
   const [churnMinRecency, setChurnMinRecency] = useState<number>(0);
   const [draftingChurnId, setDraftingChurnId] = useState<string | null>(null);
@@ -390,182 +535,188 @@ export function CashRecapPage(): JSX.Element {
     () => orders.filter((o) => o.paymentStatus === 'UNPAID' && o.status !== 'CANCELLED'),
     [orders]
   );
+  const unpaidCountRef = useRef<number>(unpaidOrders.length);
+  unpaidCountRef.current = unpaidOrders.length;
 
-  // Sinkronisasi dasbor + laporan kas live dari Backend Express Gateway (khusus OWNER)
+  // Sinkronisasi dasbor ringkas & grafik harian per rentang tanggal (tanpa menunggu AI/laporan PDF)
   useEffect(() => {
     let active = true;
-    setIsLoadingDashboard(true);
+    const rangeKey = `${activeRange.from}|${activeRange.to}`;
+
+    if (reloadNonce > lastHandledNonceRef.current) {
+      rangeCoreCache.clear();
+      weeklyTrendCache.clear();
+      loadProjectionCache = null;
+      churnRiskCache.clear();
+      lastHandledNonceRef.current = reloadNonce;
+    }
+
+    setCashReport(null);
+    setReportSource('fallback');
     setDashboardError(null);
     setHoveredTrendIdx(null);
     setHoveredLoadIdx(null);
 
-    Promise.all([
-      fetchDashboardSummary(activeRange.from, activeRange.to),
-      fetchDashboardRevenueTrend(activeRange.from, activeRange.to, granularity),
-      fetchDashboardServiceDistribution(activeRange.from, activeRange.to),
-      fetchDashboardLoadProjection(),
-      fetchCashReport(activeRange.from, activeRange.to).catch(() => null),
-    ])
-      .then(([summary, trend, dist, proj, report]) => {
-        if (!active) return;
+    const cached = rangeCoreCache.get(rangeKey);
+    if (cached && Date.now() - cached.fetchedAt < RECAP_CACHE_TTL_MS) {
+      const mappedDailyTrend = mapTrendSeriesFromPayload(cached.dailyTrend);
+      const { mappedDist, serviceInsight } = mapServiceDistributionFromPayload(
+        cached.dist,
+        activeRange.periodLabel
+      );
+      dailyTrendRef.current = { key: rangeKey, trend: cached.dailyTrend };
 
-        if (report) {
-          setCashReport(report);
-          setReportSource('backend');
-        } else {
-          setCashReport(null);
-          setReportSource('fallback');
-        }
+      const cashTx = cached.summary.cash_in.transactions;
+      const avgPerTx = cashTx > 0 ? Math.round(cached.summary.cash_in.total / cashTx) : 0;
 
-        // Petakan proyeksi 7 hari dari forecasts[] FastAPI/Express bila tersedia
-        let mappedLoad: DashboardData['loadProjection'] = [];
-        if (proj?.forecasts && proj.forecasts.length > 0) {
-          const maxW = Math.max(...proj.forecasts.map((f) => f.Total_Berat_kg), 1);
-          mappedLoad = proj.forecasts.slice(0, 7).map((f) => ({
-            dayLabel: `${f.Hari.slice(0, 3)} ${formatShortIsoDate(f.Tanggal)}`,
-            dateIso: f.Tanggal,
-            predictedOrders: Math.round(f.Total_Transaksi),
-            predictedWeightKg: Number(f.Total_Berat_kg.toFixed(1)),
-            predictedRevenueRp: f.Total_Omzet_Rp ? Math.round(f.Total_Omzet_Rp) : null,
-            isPeak: f.Total_Berat_kg >= maxW * 0.88 && f.Total_Berat_kg > 0,
-          }));
-        } else if (proj && proj.predicted_orders !== null && proj.predicted_weight_kg !== null) {
-          mappedLoad = [
-            {
-              dayLabel: formatShortIsoDate(proj.date),
-              dateIso: proj.date,
-              predictedOrders: Math.round(proj.predicted_orders),
-              predictedWeightKg: Number(proj.predicted_weight_kg.toFixed(1)),
-              predictedRevenueRp: proj.predicted_revenue_rp ?? null,
-              isPeak: true,
-            },
-          ];
-        }
+      setIsLoadingSummary(false);
+      setIsLoadingTrend(false);
+      setIsLoadingServiceDist(false);
+      setLastSyncedLabel(cached.syncedLabel);
+      setData((prev) => ({
+        ...prev,
+        periodLabel: activeRange.periodLabel,
+        totalCashIn: cached.summary.cash_in.total,
+        totalBilled: cached.summary.orders.total_billed,
+        totalOrdersCount: cached.summary.orders.count,
+        totalWeightKg: cached.summary.orders.total_weight_kg,
+        cashInDeltaLabel:
+          cashTx > 0
+            ? `${cashTx} pembayaran tercatat (basis kas / paid_at)`
+            : `Nihil transaksi: tidak ada kas masuk pada periode ${activeRange.periodLabel}.`,
+        transactionCount: cashTx,
+        avgOrdersPerDay: Math.round(cached.summary.orders.count / Math.max(1, activeRange.days)),
+        avgPerOrder: avgPerTx,
+        avgPerOrderNote: `${formatWeightId(cached.summary.orders.total_weight_kg)} kg total berat order aktif`,
+        unpaidTotal: cached.summary.orders.outstanding,
+        unpaidCount: unpaidCountRef.current,
+        methodBreakdown: cached.summary.cash_in.by_method,
+        ...(granularityRef.current === 'day'
+          ? {
+              trendSeries: mappedDailyTrend,
+              peakDayLabel: getPeakDayLabel(mappedDailyTrend),
+            }
+          : {}),
+        serviceDistribution: mappedDist,
+        serviceInsight,
+        dailyRows: mapDailyRowsFromTrend(mappedDailyTrend),
+        isFromBackend: true,
+      }));
+      setTablePage(1);
+      return () => {
+        active = false;
+      };
+    }
 
-        // Bila backend tidak terjangkau, tampilkan state kosong + banner error (tanpa angka dummy palsu)
-        if (!summary) {
+    setIsLoadingSummary(true);
+    setIsLoadingTrend(true);
+    setIsLoadingServiceDist(true);
+
+    const summaryPromise = fetchDashboardSummary(activeRange.from, activeRange.to).then((summary) => {
+      if (!active) return null;
+      setIsLoadingSummary(false);
+
+      if (!summary) {
+        setData((prev) => {
           const empty = createEmptyDashboardData(activeRange.periodLabel);
-          setData({
+          return {
             ...empty,
-            loadProjection: mappedLoad,
-            loadSource: proj?.source === 'MODEL' ? 'MODEL' : 'BASELINE',
-            loadInsightDesc: proj?.warning || empty.loadInsightDesc,
-          });
-          setDashboardError(
-            'Gagal memuat data dasbor dari server backend. Pastikan server aktif dan sesi login valid.'
-          );
-          setLastSyncedLabel(null);
-          return;
-        }
-
-        setDashboardError(null);
-        setLastSyncedLabel(formatClockWib(new Date()));
-
-        const mappedTrend =
-          trend?.series.map((s) => ({
-            label: formatShortIsoDate(s.period_start),
-            dateIso: s.period_start,
-            current: s.cash_in_total,
-            previous: s.billed ?? s.cash_in_total,
-            billed: s.billed ?? 0,
-            orders: s.orders ?? 0,
-            weightKg: s.weight_kg ?? 0,
-            cash: s.cash,
-            qris: s.qris,
-            bcaTransfer: s.bca_transfer,
-            transactions: s.transactions,
-          })) ?? [];
-
-        const peakPoint = mappedTrend.reduce<(typeof mappedTrend)[number] | null>(
-          (best, point) => (!best || point.current > best.current ? point : best),
-          null
-        );
-
-        const totalDistOrders =
-          dist?.by_laundry_type.reduce((acc, row) => acc + row.orders, 0) || 0;
-        const mappedDist =
-          dist?.by_laundry_type.map((row) => ({
-            code: row.code,
-            name: row.name,
-            orders: row.orders,
-            weightKg: row.weight_kg ?? 0,
-            billed: row.billed ?? 0,
-            percentage:
-              totalDistOrders > 0 ? Math.round((row.orders / totalDistOrders) * 100) : 0,
-          })) ?? [];
-
-        const mappedDailyRows = report
-          ? [...report.daily]
-              .reverse()
-              .map((row) => ({
-                dateLabel: row.label,
-                ordersCount: row.transactions,
-                cash: row.cash,
-                qris: row.qris,
-                bcaTransfer: row.bca_transfer,
-                total: row.total,
-              }))
-          : mappedTrend
-              .slice()
-              .reverse()
-              .map((row) => ({
-                dateLabel: row.label,
-                ordersCount: row.transactions,
-                cash: row.cash,
-                qris: row.qris,
-                bcaTransfer: row.bcaTransfer,
-                total: row.current,
-              }));
-
-        const cashTx = summary.cash_in.transactions;
-        const avgPerTx = cashTx > 0 ? Math.round(summary.cash_in.total / cashTx) : 0;
-
-        setData({
-          periodLabel: activeRange.periodLabel,
-          previousPeriodLabel: 'Tagihan Order (Omzet)',
-          totalCashIn: summary.cash_in.total,
-          totalBilled: summary.orders.total_billed,
-          totalOrdersCount: summary.orders.count,
-          totalWeightKg: summary.orders.total_weight_kg,
-          cashInDeltaLabel:
-            cashTx > 0
-              ? `${cashTx} pembayaran tercatat (basis kas / paid_at)`
-              : `Nihil transaksi: tidak ada kas masuk pada periode ${activeRange.periodLabel}.`,
-          transactionCount: cashTx,
-          avgOrdersPerDay: Math.round(summary.orders.count / Math.max(1, activeRange.days)),
-          avgPerOrder: avgPerTx,
-          avgPerOrderNote: `${formatWeightId(summary.orders.total_weight_kg)} kg total berat order aktif`,
-          unpaidTotal: summary.orders.outstanding,
-          unpaidCount: unpaidOrders.length,
-          methodBreakdown: summary.cash_in.by_method,
-          trendSeries: mappedTrend,
-          peakDayLabel:
-            peakPoint && peakPoint.current > 0
-              ? `Puncak Kas Masuk: ${peakPoint.label} · ${formatRupiah(peakPoint.current)}`
-              : 'Belum ada kas masuk pada periode ini',
-          serviceDistribution: mappedDist,
-          serviceInsight:
-            mappedDist.length > 0
-              ? `${mappedDist[0].name} memimpin dengan ${mappedDist[0].orders} order (${mappedDist[0].percentage}%).`
-              : 'Belum ada order aktif pada rentang tanggal yang dipilih.',
-          loadProjection: mappedLoad,
-          loadSource: proj?.source === 'MODEL' ? 'MODEL' : 'BASELINE',
-          loadInsightTitle:
-            proj?.source === 'MODEL'
-              ? 'Prediksi beban harian dari Model ML aktif'
-              : 'Proyeksi memakai baseline riwayat lokal',
-          loadInsightDesc:
-            proj?.warning ||
-            'Prediksi permintaan 7 hari ke depan dari FastAPI AI/DS Service melalui Express Gateway.',
-          churnRisks: [],
-          dailyRows: mappedDailyRows,
-          isFromBackend: true,
+            loadProjection: prev.loadProjection,
+            loadSource: prev.loadSource,
+            loadInsightTitle: prev.loadInsightTitle,
+            loadInsightDesc: prev.loadInsightDesc,
+          };
         });
+        setDashboardError(
+          'Gagal memuat data dasbor dari server backend. Pastikan server aktif dan sesi login valid.'
+        );
+        setLastSyncedLabel(null);
+        return null;
+      }
+
+      const cashTx = summary.cash_in.transactions;
+      const avgPerTx = cashTx > 0 ? Math.round(summary.cash_in.total / cashTx) : 0;
+      const syncedClock = formatClockWib(new Date());
+
+      setDashboardError(null);
+      setLastSyncedLabel(syncedClock);
+      setData((prev) => ({
+        ...prev,
+        periodLabel: activeRange.periodLabel,
+        previousPeriodLabel: 'Tagihan Order (Omzet)',
+        totalCashIn: summary.cash_in.total,
+        totalBilled: summary.orders.total_billed,
+        totalOrdersCount: summary.orders.count,
+        totalWeightKg: summary.orders.total_weight_kg,
+        cashInDeltaLabel:
+          cashTx > 0
+            ? `${cashTx} pembayaran tercatat (basis kas / paid_at)`
+            : `Nihil transaksi: tidak ada kas masuk pada periode ${activeRange.periodLabel}.`,
+        transactionCount: cashTx,
+        avgOrdersPerDay: Math.round(summary.orders.count / Math.max(1, activeRange.days)),
+        avgPerOrder: avgPerTx,
+        avgPerOrderNote: `${formatWeightId(summary.orders.total_weight_kg)} kg total berat order aktif`,
+        unpaidTotal: summary.orders.outstanding,
+        unpaidCount: unpaidCountRef.current,
+        methodBreakdown: summary.cash_in.by_method,
+        isFromBackend: true,
+      }));
+      return { summary, syncedClock };
+    });
+
+    const dailyTrendPromise = fetchDashboardRevenueTrend(activeRange.from, activeRange.to, 'day').then(
+      (dailyTrend) => {
+        if (!active) return null;
+        setIsLoadingTrend(false);
+        dailyTrendRef.current = { key: rangeKey, trend: dailyTrend };
+
+        const mappedDailyTrend = mapTrendSeriesFromPayload(dailyTrend);
+        const mappedDailyRows = mapDailyRowsFromTrend(mappedDailyTrend);
+
+        setData((prev) => ({
+          ...prev,
+          dailyRows: mappedDailyRows,
+          ...(granularityRef.current === 'day'
+            ? {
+                trendSeries: mappedDailyTrend,
+                peakDayLabel: getPeakDayLabel(mappedDailyTrend),
+              }
+            : {}),
+        }));
         setTablePage(1);
-      })
-      .finally(() => {
-        if (active) setIsLoadingDashboard(false);
-      });
+        return dailyTrend;
+      }
+    );
+
+    const distPromise = fetchDashboardServiceDistribution(activeRange.from, activeRange.to).then(
+      (dist) => {
+        if (!active) return null;
+        setIsLoadingServiceDist(false);
+        const { mappedDist, serviceInsight } = mapServiceDistributionFromPayload(
+          dist,
+          activeRange.periodLabel
+        );
+        setData((prev) => ({
+          ...prev,
+          serviceDistribution: mappedDist,
+          serviceInsight,
+        }));
+        return dist;
+      }
+    );
+
+    void Promise.all([summaryPromise, dailyTrendPromise, distPromise]).then(
+      ([summaryResult, dailyTrend, dist]) => {
+        if (!active || !summaryResult) return;
+        rangeCoreCache.set(rangeKey, {
+          summary: summaryResult.summary,
+          dailyTrend,
+          dist,
+          fetchedAt: Date.now(),
+          syncedLabel: summaryResult.syncedClock,
+        });
+      }
+    );
 
     return () => {
       active = false;
@@ -575,28 +726,143 @@ export function CashRecapPage(): JSX.Element {
     activeRange.to,
     activeRange.days,
     activeRange.periodLabel,
-    granularity,
     reloadNonce,
   ]);
 
+  // Perubahan kerapatan grafik (Harian <-> Mingguan) tanpa memuat ulang kartu ringkasan/distribusi/AI
+  useEffect(() => {
+    const rangeKey = `${activeRange.from}|${activeRange.to}`;
+    if (granularity === 'day') {
+      const dailyTrend =
+        dailyTrendRef.current.key === rangeKey
+          ? dailyTrendRef.current.trend
+          : rangeCoreCache.get(rangeKey)?.dailyTrend ?? null;
+      if (dailyTrend) {
+        const mapped = mapTrendSeriesFromPayload(dailyTrend);
+        setIsLoadingTrend(false);
+        setData((prev) => ({
+          ...prev,
+          trendSeries: mapped,
+          peakDayLabel: getPeakDayLabel(mapped),
+        }));
+      }
+      return;
+    }
+
+    const weekCacheKey = `${rangeKey}|week`;
+    const cachedWeek = weeklyTrendCache.get(weekCacheKey);
+    if (cachedWeek && Date.now() - cachedWeek.fetchedAt < RECAP_CACHE_TTL_MS) {
+      const mapped = mapTrendSeriesFromPayload(cachedWeek.trend);
+      setIsLoadingTrend(false);
+      setData((prev) => ({
+        ...prev,
+        trendSeries: mapped,
+        peakDayLabel: getPeakDayLabel(mapped),
+      }));
+      return;
+    }
+
+    let active = true;
+    setIsLoadingTrend(true);
+    fetchDashboardRevenueTrend(activeRange.from, activeRange.to, 'week')
+      .then((weekTrend) => {
+        if (!active) return;
+        setIsLoadingTrend(false);
+        if (!weekTrend) return;
+        weeklyTrendCache.set(weekCacheKey, { trend: weekTrend, fetchedAt: Date.now() });
+        const mapped = mapTrendSeriesFromPayload(weekTrend);
+        setData((prev) => ({
+          ...prev,
+          trendSeries: mapped,
+          peakDayLabel: getPeakDayLabel(mapped),
+        }));
+      })
+      .catch(() => {
+        if (active) setIsLoadingTrend(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [granularity, activeRange.from, activeRange.to, reloadNonce]);
+
+  // Proyeksi beban 7 hari (FastAPI AI/DS) berjalan independen agar tidak memblokir kartu & grafik utama
+  useEffect(() => {
+    if (loadProjectionCache && Date.now() - loadProjectionCache.fetchedAt < RECAP_CACHE_TTL_MS) {
+      const mapped = mapLoadProjectionFromPayload(loadProjectionCache.proj);
+      setIsLoadingLoadProjection(false);
+      setData((prev) => ({
+        ...prev,
+        loadProjection: mapped.mappedLoad,
+        loadSource: mapped.loadSource,
+        loadInsightTitle: mapped.loadInsightTitle,
+        loadInsightDesc: mapped.loadInsightDesc,
+      }));
+      return;
+    }
+
+    let active = true;
+    setIsLoadingLoadProjection(true);
+    fetchDashboardLoadProjection()
+      .then((proj) => {
+        if (!active) return;
+        setIsLoadingLoadProjection(false);
+        if (proj) {
+          loadProjectionCache = { proj, fetchedAt: Date.now() };
+        }
+        const mapped = mapLoadProjectionFromPayload(proj);
+        setData((prev) => ({
+          ...prev,
+          loadProjection: mapped.mappedLoad,
+          loadSource: mapped.loadSource,
+          loadInsightTitle: mapped.loadInsightTitle,
+          loadInsightDesc: mapped.loadInsightDesc,
+        }));
+      })
+      .catch(() => {
+        if (active) setIsLoadingLoadProjection(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [reloadNonce]);
+
   // Ambil daftar prioritas risiko churn pelanggan dari backend (GET /api/v1/customers/churn-risk - CS042-123)
   const loadChurnRisks = useCallback(
-    async (showToastOnDone = false) => {
+    async (showToastOnDone = false, force = false) => {
+      if (!force) {
+        const cached = getFreshChurnCache(churnMinRecency);
+        if (cached) {
+          setAllChurnRisks(cached.items);
+          setChurnMeta(cached.meta);
+          setChurnError(null);
+          setIsScoringChurn(false);
+          setVisibleChurnCount(3);
+          return;
+        }
+      }
+
       const reqId = ++churnReqSeqRef.current;
       setIsScoringChurn(true);
       setChurnError(null);
 
       try {
+        // Ambil 20 kandidat teratas sekali per bucket absen, lalu filter tingkat risiko di frontend
         const result = await fetchChurnRiskList({
-          limit: 12,
+          limit: 20,
           min_recency_days: churnMinRecency,
-          risk_level: churnRiskFilter === 'ALL' ? undefined : churnRiskFilter,
         });
 
         if (reqId !== churnReqSeqRef.current) return;
 
         const mapped = result.items.map(mapBackendChurnItem);
-        setChurnRisks(mapped);
+        churnRiskCache.set(churnMinRecency, {
+          items: mapped,
+          meta: result.meta,
+          fetchedAt: Date.now(),
+        });
+        setAllChurnRisks(mapped);
         setChurnMeta(result.meta);
         setVisibleChurnCount(3);
 
@@ -623,7 +889,7 @@ export function CashRecapPage(): JSX.Element {
             ? err.message
             : 'Tidak dapat terhubung ke server saat ini. Coba beberapa saat lagi.';
 
-        setChurnRisks([]);
+        setAllChurnRisks([]);
         setChurnMeta(null);
         setChurnError(message);
 
@@ -640,12 +906,39 @@ export function CashRecapPage(): JSX.Element {
         }
       }
     },
-    [churnRiskFilter, churnMinRecency, pushToast]
+    [churnMinRecency, pushToast]
   );
 
+  const [churnReady, setChurnReady] = useState<boolean>(() => Boolean(initialChurnCache));
+
   useEffect(() => {
+    if (churnReady) return;
+    if (!isLoadingSummary) {
+      setChurnReady(true);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setChurnReady(true);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [churnReady, isLoadingSummary]);
+
+  useEffect(() => {
+    if (!churnReady) return;
     void loadChurnRisks(false);
-  }, [loadChurnRisks]);
+  }, [churnReady, loadChurnRisks]);
+
+  useEffect(() => {
+    setVisibleChurnCount(3);
+  }, [churnRiskFilter, churnMinRecency]);
+
+  const churnRisks = useMemo(() => {
+    const filtered =
+      churnRiskFilter === 'ALL'
+        ? allChurnRisks
+        : allChurnRisks.filter((item) => item.riskLevel === churnRiskFilter);
+    return filtered.slice(0, 12);
+  }, [allChurnRisks, churnRiskFilter]);
 
   const visibleChurnRisks = useMemo(
     () => churnRisks.slice(0, visibleChurnCount),
@@ -882,7 +1175,6 @@ export function CashRecapPage(): JSX.Element {
     safeTablePage * DAILY_PAGE_SIZE
   );
 
-  const isInitialLoad = isLoadingDashboard && !data.isFromBackend;
   const syncTone = isLoadingDashboard ? 'neutral' : data.isFromBackend ? 'ready' : dashboardError ? 'danger' : 'warning';
   const syncLabel = isLoadingDashboard
     ? 'Memuat data'
@@ -1095,7 +1387,7 @@ export function CashRecapPage(): JSX.Element {
           </form>
         )}
 
-        {isInitialLoad ? (
+        {isLoadingSummary && !data.isFromBackend ? (
           <SkeletonRegion label="Memuat ringkasan kas" className="grid gap-4 xl:grid-cols-4">
             <div className="rounded-surface bg-white p-5 shadow-ring xl:col-span-2">
               <Skeleton className="h-4 w-24" />
@@ -1230,7 +1522,7 @@ export function CashRecapPage(): JSX.Element {
               )}
             </div>
 
-            {isInitialLoad ? (
+            {isLoadingTrend && data.trendSeries.length === 0 && !data.isFromBackend ? (
               <SkeletonRegion label="Memuat grafik kas" className="mt-4">
                 <Skeleton className="h-[220px] w-full rounded-inset" />
               </SkeletonRegion>
@@ -1325,7 +1617,7 @@ export function CashRecapPage(): JSX.Element {
               Layanan terlaris
             </h2>
             <p className="mt-0.5 text-ui text-ink-3">Order aktif · {data.periodLabel}</p>
-            {isInitialLoad ? (
+            {isLoadingServiceDist && data.serviceDistribution.length === 0 && !data.isFromBackend ? (
               <SkeletonRegion label="Memuat distribusi layanan" className="mt-5 flex flex-col gap-4">
                 {[0, 1, 2, 3].map((i) => (
                   <Skeleton key={i} className="h-8 w-full" />
@@ -1413,7 +1705,7 @@ export function CashRecapPage(): JSX.Element {
               </div>
             )}
 
-            {isInitialLoad ? (
+            {isLoadingLoadProjection && data.loadProjection.length === 0 ? (
               <SkeletonRegion label="Memuat perkiraan beban" className="mt-5">
                 <Skeleton className="h-[170px] w-full rounded-inset" />
               </SkeletonRegion>
@@ -1522,7 +1814,7 @@ export function CashRecapPage(): JSX.Element {
                   {churnStatus.label}
                 </StatusDot>
               )}
-              <Button variant="secondary" size="sm" disabled={isScoringChurn} onClick={() => void loadChurnRisks(true)}>
+              <Button variant="secondary" size="sm" disabled={isScoringChurn} onClick={() => void loadChurnRisks(true, true)}>
                 <RefreshCw aria-hidden="true" className={cn(isScoringChurn && 'motion-safe:animate-spin')} />
                 {isScoringChurn ? 'Menghitung…' : 'Hitung ulang'}
               </Button>
@@ -1605,7 +1897,7 @@ export function CashRecapPage(): JSX.Element {
                   <p className="mt-0.5">{churnError}</p>
                 </div>
               </div>
-              <Button variant="danger" size="sm" disabled={isScoringChurn} onClick={() => void loadChurnRisks(true)}>
+              <Button variant="danger" size="sm" disabled={isScoringChurn} onClick={() => void loadChurnRisks(true, true)}>
                 Coba lagi
               </Button>
             </div>

@@ -11,7 +11,7 @@ export function Wordmark({ className }: { className?: string }): JSX.Element {
       width={157}
       height={35}
       decoding="async"
-      className={cn('h-[35px] w-auto', className)}
+      className={cn('block h-[35px] w-auto shrink-0 object-contain', className)}
       draggable={false}
     />
   );

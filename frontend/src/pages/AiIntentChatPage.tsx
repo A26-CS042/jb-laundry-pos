@@ -634,13 +634,17 @@ export function AiIntentChatPage(): JSX.Element {
                     size="md"
                     disabled={Boolean(selectedMsg.ownerNotified)}
                     onClick={() => {
-                      void markOwnerNotified(selectedMsg.id).then(() => {
-                        pushToast(
-                          'info',
-                          'Laporan ke Owner tercatat',
-                          `${OUTLET_OWNER_NAME} ditandai sudah dihubungi untuk menangani keluhan ini.`
-                        );
-                      });
+                      void markOwnerNotified(selectedMsg.id)
+                        .then(() => {
+                          pushToast(
+                            'info',
+                            'Laporan ke Owner tercatat',
+                            `${OUTLET_OWNER_NAME} ditandai sudah dihubungi untuk menangani keluhan ini.`
+                          );
+                        })
+                        .catch(() => {
+                          // Toast error sudah ditangani AppContext
+                        });
                     }}
                     className="w-full"
                   >

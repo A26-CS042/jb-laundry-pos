@@ -26,6 +26,7 @@ beforeEach(async () => {
   await resetDatabase();
   stub.setMode('ok');
   stub.calls.length = 0;
+  stub.callHeaders.length = 0;
 });
 
 after(async () => {
@@ -63,7 +64,7 @@ describe('CS042-127: Readiness Probe, X-Request-Id Tracing & order_code > 999', 
     assert.equal(chatRes.status, 200);
     assert.equal(chatRes.headers.get('x-request-id'), inboundId);
     assert.equal(stub.calls.length, 1);
-    assert.equal(stub.calls[0].headers['x-request-id'], inboundId);
+    assert.equal(stub.callHeaders[0]['x-request-id'], inboundId);
 
     const sanitizedRes = await request('GET', '/health', {
       headers: { 'X-Request-Id': 'bad' },

@@ -195,13 +195,15 @@ export const createFastApiStub = () => {
   let mode: StubMode = 'ok';
   let chatReply: unknown = CHAT_OK;
   let server: http.Server | null = null;
-  const calls: Array<{ path: string; body: unknown; headers: Record<string, string | string[] | undefined> }> = [];
+  const calls: Array<{ path: string; body: unknown }> = [];
+  const callHeaders: Array<Record<string, string | string[] | undefined>> = [];
 
   const handler: http.RequestListener = (req, res) => {
     let raw = '';
     req.on('data', (chunk) => (raw += chunk));
     req.on('end', () => {
-      calls.push({ path: req.url ?? '', body: raw ? JSON.parse(raw) : null, headers: req.headers });
+      calls.push({ path: req.url ?? '', body: raw ? JSON.parse(raw) : null });
+      callHeaders.push(req.headers);
       const reply = (status: number, payload: unknown): void => {
         if (res.writableEnded || res.destroyed) return;
         res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -227,6 +229,7 @@ export const createFastApiStub = () => {
 
   return {
     calls,
+    callHeaders,
     setMode: (next: StubMode): void => {
       mode = next;
     },

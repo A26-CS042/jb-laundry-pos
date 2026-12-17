@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { AlertCircle, ArrowLeft, Check, Eye, EyeOff, Loader2, Lock, Mail, ReceiptText, Store } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { AlertCircle, ArrowLeft, Check, Eye, EyeOff, Loader2, Lock, Mail } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
-import { Segmented } from '../components/ui/segmented';
 import { RevealGroup, RevealItem } from '../components/ui/reveal';
 import { Wordmark } from '../components/brand/Wordmark';
 import { cn } from '../lib/utils';
@@ -18,31 +17,14 @@ interface LoginLocationState {
   preferredRole?: UserRole;
 }
 
-const IS_DEV = import.meta.env.DEV;
-
-const DEMO_EMAIL_BY_ROLE: Record<UserRole, string> = {
-  STAFF: 'kasir.demo@example.com',
-  OWNER: 'pemilik.demo@example.com',
-};
-
-const ROLE_OPTIONS = [
-  { value: 'STAFF', label: 'Kasir', icon: <ReceiptText aria-hidden="true" /> },
-  { value: 'OWNER', label: 'Pemilik', icon: <Store aria-hidden="true" /> },
-] as const;
-
 export function LoginPage(): JSX.Element {
   const navigate = useNavigate();
   const location = useLocation();
-  const [searchParams] = useSearchParams();
   const routeState = (location.state as LoginLocationState | null) ?? null;
   const { login, isAuthenticated, isAuthChecking, user, pushToast } = useApp();
 
-  const initialRole: UserRole =
-    routeState?.preferredRole === 'OWNER' || searchParams.get('role')?.toUpperCase() === 'OWNER' ? 'OWNER' : 'STAFF';
-
-  const [rolePreset, setRolePreset] = useState<UserRole>(initialRole);
-  const [email, setEmail] = useState<string>(IS_DEV ? DEMO_EMAIL_BY_ROLE[initialRole] : '');
-  const [password, setPassword] = useState<string>(IS_DEV ? 'Password123!' : '');
+  const [email, setEmail] = useState<string>('');
+  const [password, setPassword] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [rememberDevice, setRememberDevice] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -53,12 +35,6 @@ export function LoginPage(): JSX.Element {
       navigate(user.role === 'OWNER' ? '/rekap-kas' : '/kasir', { replace: true });
     }
   }, [isAuthChecking, isAuthenticated, user.role, navigate]);
-
-  const handleRoleSwitch = (nextRole: UserRole): void => {
-    setRolePreset(nextRole);
-    setError(null);
-    setEmail(DEMO_EMAIL_BY_ROLE[nextRole]);
-  };
 
   const handleSubmit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
@@ -137,20 +113,6 @@ export function LoginPage(): JSX.Element {
               <p className="mt-1.5 text-ui text-ink-3">Khusus kasir dan pemilik outlet. Pelanggan tidak perlu login.</p>
 
               <form onSubmit={handleSubmit} className="mt-7 flex flex-col gap-5" noValidate>
-                {IS_DEV && (
-                  <div className="flex flex-col gap-2">
-                    <span className="text-caption font-semibold text-ink-3">Isi cepat akun demo (mode development)</span>
-                    <Segmented
-                      value={rolePreset}
-                      onChange={handleRoleSwitch}
-                      options={ROLE_OPTIONS}
-                      ariaLabel="Pilih akun demo"
-                      layoutId="login-role-indicator"
-                      className="w-full"
-                    />
-                  </div>
-                )}
-
                 <div className="flex flex-col gap-1.5">
                   <label htmlFor="login-email" className="text-[13px] font-semibold text-ink-2">
                     Alamat email
@@ -256,15 +218,6 @@ export function LoginPage(): JSX.Element {
               </form>
             </div>
           </RevealItem>
-
-          {IS_DEV && (
-            <RevealItem>
-              <p className="mt-4 px-2 text-caption leading-relaxed text-ink-3">
-                Akun demo dari seed lokal: <span className="font-semibold text-ink-2">kasir.demo@example.com</span> dan{' '}
-                <span className="font-semibold text-ink-2">pemilik.demo@example.com</span>.
-              </p>
-            </RevealItem>
-          )}
         </RevealGroup>
 
         <p className="mt-10 text-center text-caption text-ink-3">

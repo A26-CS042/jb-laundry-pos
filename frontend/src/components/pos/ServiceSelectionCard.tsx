@@ -148,11 +148,6 @@ export function ServiceSelectionCard({
           >
             {availableWashOptions.map((opt) => {
               const isSelected = washMode === opt.value;
-              const modeTariff = getTariffMapForMode(catalog, opt.value);
-              const modeActivePkgs = getActiveSpeedPackages(catalog, opt.value);
-              const minActivePrice = Math.min(
-                ...modeActivePkgs.map((pkg) => modeTariff[pkg].pricePerKg)
-              );
               return (
                 <button
                   key={opt.value}
@@ -184,15 +179,6 @@ export function ServiceSelectionCard({
                     <span className="pl-[26px] text-xs text-slate-500 leading-[18px]">
                       {opt.subtitle}
                     </span>
-                  </span>
-
-                  <span
-                    className={cn(
-                      'text-xs font-semibold tabular-nums shrink-0',
-                      isSelected ? 'text-brand-600' : 'text-slate-500'
-                    )}
-                  >
-                    Mulai {formatRupiah(minActivePrice)}/kg
                   </span>
                 </button>
               );

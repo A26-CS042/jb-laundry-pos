@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -27,7 +27,6 @@ import { ApiErrorShape } from '../lib/axios';
 import { cn } from '../lib/utils';
 import { fetchTransactionsLedger } from '../services/posApi';
 import {
-  FetchTransactionsParams,
   PaymentMethod,
   TransactionLedgerItem,
   TransactionsListMeta,
@@ -47,6 +46,49 @@ type MethodFilter = 'ALL' | PaymentMethod;
 type DatePreset = 'ALL' | 'TODAY' | '7D' | '30D' | 'CUSTOM';
 
 const PAGE_SIZE = 20;
+const LEDGER_FETCH_LIMIT = 100;
+const LEDGER_MAX_PAGES = 20;
+const AUTO_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+
+let ledgerCache: {
+  userId: string | null;
+  items: TransactionLedgerItem[];
+  fetchedAt: number;
+} | null = null;
+
+async function fetchAllLedgerTransactions(): Promise<TransactionLedgerItem[]> {
+  const first = await fetchTransactionsLedger({
+    page: 1,
+    limit: LEDGER_FETCH_LIMIT,
+    include_cancelled: true,
+  });
+
+  const totalPages = Math.min(Math.max(1, first.meta.total_pages), LEDGER_MAX_PAGES);
+  if (totalPages <= 1) {
+    return first.items;
+  }
+
+  const pageRequests: Array<Promise<TransactionLedgerItem[]>> = [];
+  for (let p = 2; p <= totalPages; p += 1) {
+    pageRequests.push(
+      fetchTransactionsLedger({
+        page: p,
+        limit: LEDGER_FETCH_LIMIT,
+        include_cancelled: true,
+      }).then((res) => res.items)
+    );
+  }
+
+  const restPages = await Promise.all(pageRequests);
+  const seen = new Set<string>();
+  const combined: TransactionLedgerItem[] = [];
+  for (const item of [...first.items, ...restPages.flat()]) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    combined.push(item);
+  }
+  return combined;
+}
 
 const METHOD_OPTIONS: ReadonlyArray<{ value: MethodFilter; label: string }> = [
   { value: 'ALL', label: 'Semua' },
@@ -92,7 +134,6 @@ export function PaymentLedgerPage(): JSX.Element {
   const initialQ = searchParams.get('q') ?? '';
 
   const [searchInput, setSearchInput] = useState<string>(initialQ);
-  const [debouncedQuery, setDebouncedQuery] = useState<string>(initialQ.trim());
   const [methodFilter, setMethodFilter] = useState<MethodFilter>(() =>
     parseMethodParam(searchParams.get('payment_method'))
   );
@@ -108,25 +149,26 @@ export function PaymentLedgerPage(): JSX.Element {
   const [includeCancelled, setIncludeCancelled] = useState<boolean>(false);
   const [page, setPage] = useState<number>(1);
 
-  const [items, setItems] = useState<TransactionLedgerItem[]>([]);
-  const [meta, setMeta] = useState<TransactionsListMeta>({
-    page: 1,
-    limit: PAGE_SIZE,
-    total: 0,
-    total_pages: 1,
-    total_amount: 0,
-  });
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const currentUserId = user.id ?? null;
+  const hasFreshCache = Boolean(
+    ledgerCache &&
+      ledgerCache.userId === currentUserId &&
+      Date.now() - ledgerCache.fetchedAt < AUTO_REFRESH_INTERVAL_MS
+  );
+
+  const [allItems, setAllItems] = useState<TransactionLedgerItem[]>(() =>
+    hasFreshCache && ledgerCache ? ledgerCache.items : []
+  );
+  const allItemsRef = useRef<TransactionLedgerItem[]>(allItems);
+  allItemsRef.current = allItems;
+  const fetchSeqRef = useRef<number>(0);
+
+  const [isLoading, setIsLoading] = useState<boolean>(() => !hasFreshCache);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [listError, setListError] = useState<{ statusCode: number; message: string } | null>(null);
   const [selectedTx, setSelectedTx] = useState<TransactionLedgerItem | null>(null);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDebouncedQuery(searchInput.trim().slice(0, 100));
-      setPage(1);
-    }, 300);
-    return () => window.clearTimeout(timer);
-  }, [searchInput]);
+  const normalizedQuery = searchInput.trim().slice(0, 100);
 
   const dateValidationError = useMemo(() => {
     if (datePreset !== 'CUSTOM') return null;
@@ -138,78 +180,158 @@ export function PaymentLedgerPage(): JSX.Element {
     return null;
   }, [datePreset, customFrom, customTo]);
 
-  const queryParams = useMemo((): FetchTransactionsParams => {
-    const params: FetchTransactionsParams = {
-      page,
-      limit: PAGE_SIZE,
-    };
-    if (methodFilter !== 'ALL') params.payment_method = methodFilter;
-    if (debouncedQuery) params.q = debouncedQuery;
-    if (orderIdFilter) params.order_id = orderIdFilter;
-    if (onlyMine && user.id) params.recorded_by = user.id;
-    if (includeCancelled) params.include_cancelled = true;
+  const loadAllTransactions = useCallback(
+    async (options?: { force?: boolean; background?: boolean }) => {
+      const force = Boolean(options?.force);
+      const background = Boolean(options?.background);
 
-    const today = getWibTodayIso();
-    if (datePreset === 'TODAY') {
-      params.from = today;
-      params.to = today;
-    } else if (datePreset === '7D') {
-      params.from = shiftIsoDate(today, -6);
-      params.to = today;
-    } else if (datePreset === '30D') {
-      params.from = shiftIsoDate(today, -29);
-      params.to = today;
-    } else if (datePreset === 'CUSTOM' && !dateValidationError) {
-      params.from = customFrom;
-      params.to = customTo;
+      if (
+        !force &&
+        ledgerCache &&
+        ledgerCache.userId === currentUserId &&
+        Date.now() - ledgerCache.fetchedAt < AUTO_REFRESH_INTERVAL_MS
+      ) {
+        setAllItems(ledgerCache.items);
+        setIsLoading(false);
+        setListError(null);
+        return;
+      }
+
+      const seq = ++fetchSeqRef.current;
+      if (background || allItemsRef.current.length > 0) {
+        setIsRefreshing(true);
+      } else {
+        setIsLoading(true);
+      }
+      if (!background) {
+        setListError(null);
+      }
+
+      try {
+        const loaded = await fetchAllLedgerTransactions();
+        if (seq !== fetchSeqRef.current) return;
+        ledgerCache = {
+          userId: currentUserId,
+          items: loaded,
+          fetchedAt: Date.now(),
+        };
+        setAllItems(loaded);
+        setListError(null);
+      } catch (err: unknown) {
+        if (seq !== fetchSeqRef.current) return;
+        const apiErr = err as ApiErrorShape;
+        if (apiErr?.statusCode === 401) return;
+        if (!background || allItemsRef.current.length === 0) {
+          setListError({
+            statusCode: apiErr?.statusCode ?? 503,
+            message: apiErr?.message || 'Gagal memuat riwayat pembayaran dari server.',
+          });
+        }
+      } finally {
+        if (seq === fetchSeqRef.current) {
+          setIsLoading(false);
+          setIsRefreshing(false);
+        }
+      }
+    },
+    [currentUserId]
+  );
+
+  useEffect(() => {
+    void loadAllTransactions({ force: false });
+  }, [loadAllTransactions]);
+
+  useEffect(() => {
+    const intervalId = window.setInterval(() => {
+      void loadAllTransactions({ force: true, background: true });
+    }, AUTO_REFRESH_INTERVAL_MS);
+    return () => window.clearInterval(intervalId);
+  }, [loadAllTransactions]);
+
+  const filteredItems = useMemo(() => {
+    if (datePreset === 'CUSTOM' && dateValidationError) {
+      return [];
     }
 
-    return params;
+    const today = getWibTodayIso();
+    let dateBounds: { from: string; to: string } | null = null;
+    if (datePreset === 'TODAY') {
+      dateBounds = { from: today, to: today };
+    } else if (datePreset === '7D') {
+      dateBounds = { from: shiftIsoDate(today, -6), to: today };
+    } else if (datePreset === '30D') {
+      dateBounds = { from: shiftIsoDate(today, -29), to: today };
+    } else if (datePreset === 'CUSTOM' && !dateValidationError) {
+      dateBounds = { from: customFrom, to: customTo };
+    }
+
+    const queryLower = normalizedQuery.toLowerCase();
+    const cleanCodeQuery = queryLower.replace(/^#\s*/, '');
+
+    return allItems.filter((tx) => {
+      if (!includeCancelled && tx.order.order_status === 'CANCELLED') return false;
+      if (methodFilter !== 'ALL' && tx.payment_method !== methodFilter) return false;
+      if (orderIdFilter && tx.order_id !== orderIdFilter) return false;
+      if (onlyMine && user.id && tx.recorded_by !== user.id) return false;
+
+      if (dateBounds) {
+        const paidDate = new Date(tx.paid_at);
+        if (Number.isNaN(paidDate.getTime())) return false;
+        const paidIso = getWibTodayIso(paidDate);
+        if (paidIso < dateBounds.from || paidIso > dateBounds.to) return false;
+      }
+
+      if (queryLower) {
+        const orderCode = tx.order.order_code.toLowerCase();
+        const trackingCode = (tx.order.tracking_code ?? '').toLowerCase();
+        const customerName = tx.order.customer_name.toLowerCase();
+        const notes = (tx.notes ?? '').toLowerCase();
+        const matched =
+          orderCode.includes(cleanCodeQuery) ||
+          trackingCode.includes(cleanCodeQuery) ||
+          customerName.includes(queryLower) ||
+          notes.includes(queryLower);
+        if (!matched) return false;
+      }
+
+      return true;
+    });
   }, [
-    page,
+    allItems,
+    includeCancelled,
     methodFilter,
-    debouncedQuery,
     orderIdFilter,
     onlyMine,
     user.id,
-    includeCancelled,
     datePreset,
+    dateValidationError,
     customFrom,
     customTo,
-    dateValidationError,
+    normalizedQuery,
   ]);
 
-  const loadTransactions = useCallback(async () => {
-    if (datePreset === 'CUSTOM' && dateValidationError) {
-      setIsLoading(false);
-      return;
-    }
+  const meta = useMemo<TransactionsListMeta>(() => {
+    const total = filteredItems.length;
+    const total_pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const total_amount = filteredItems.reduce((sum, tx) => sum + tx.amount, 0);
+    return {
+      page: Math.min(page, total_pages),
+      limit: PAGE_SIZE,
+      total,
+      total_pages,
+      total_amount,
+    };
+  }, [filteredItems, page]);
 
-    setIsLoading(true);
-    setListError(null);
-    try {
-      const result = await fetchTransactionsLedger(queryParams);
-      setItems(result.items);
-      setMeta(result.meta);
-    } catch (err: unknown) {
-      const apiErr = err as ApiErrorShape;
-      if (apiErr?.statusCode === 401) return;
-      setListError({
-        statusCode: apiErr?.statusCode ?? 503,
-        message: apiErr?.message || 'Gagal memuat riwayat pembayaran dari server.',
-      });
-    } finally {
-      setIsLoading(false);
-    }
-  }, [datePreset, dateValidationError, queryParams]);
+  const safePage = meta.page;
 
-  useEffect(() => {
-    void loadTransactions();
-  }, [loadTransactions]);
+  const items = useMemo(() => {
+    const start = (safePage - 1) * PAGE_SIZE;
+    return filteredItems.slice(start, start + PAGE_SIZE);
+  }, [filteredItems, safePage]);
 
   const resetFilters = (): void => {
     setSearchInput('');
-    setDebouncedQuery('');
     setMethodFilter('ALL');
     setDatePreset('ALL');
     setOrderIdFilter('');
@@ -219,7 +341,7 @@ export function PaymentLedgerPage(): JSX.Element {
   };
 
   const hasActiveFilter =
-    Boolean(debouncedQuery) ||
+    Boolean(normalizedQuery) ||
     methodFilter !== 'ALL' ||
     datePreset !== 'ALL' ||
     Boolean(orderIdFilter) ||
@@ -312,9 +434,16 @@ export function PaymentLedgerPage(): JSX.Element {
       pageSubtitle="Catatan seluruh kas masuk dan cicilan, diurutkan dari pembayaran terbaru"
       headerRight={
         <>
-          <Button variant="secondary" disabled={isLoading} onClick={() => void loadTransactions()}>
-            <RefreshCw aria-hidden="true" className={cn(isLoading && 'motion-safe:animate-spin')} />
-            Segarkan
+          <Button
+            variant="secondary"
+            disabled={isLoading || isRefreshing}
+            onClick={() => void loadAllTransactions({ force: true })}
+          >
+            <RefreshCw
+              aria-hidden="true"
+              className={cn((isLoading || isRefreshing) && 'motion-safe:animate-spin')}
+            />
+            Refresh
           </Button>
           <Link
             to="/kasir"
@@ -329,12 +458,15 @@ export function PaymentLedgerPage(): JSX.Element {
         <Button
           variant="secondary"
           size="sm"
-          disabled={isLoading}
-          onClick={() => void loadTransactions()}
-          aria-label="Segarkan riwayat pembayaran"
+          disabled={isLoading || isRefreshing}
+          onClick={() => void loadAllTransactions({ force: true })}
+          aria-label="Refresh riwayat pembayaran"
           className="size-11 px-0"
         >
-          <RefreshCw aria-hidden="true" className={cn(isLoading && 'motion-safe:animate-spin')} />
+          <RefreshCw
+            aria-hidden="true"
+            className={cn((isLoading || isRefreshing) && 'motion-safe:animate-spin')}
+          />
         </Button>
       }
     >
@@ -385,7 +517,10 @@ export function PaymentLedgerPage(): JSX.Element {
                 type="search"
                 maxLength={100}
                 value={searchInput}
-                onChange={(event) => setSearchInput(event.target.value)}
+                onChange={(event) => {
+                  setSearchInput(event.target.value);
+                  setPage(1);
+                }}
                 placeholder="Cari no. nota, nama pelanggan, atau catatan"
                 leadingIcon={<Search />}
               />
@@ -519,15 +654,24 @@ export function PaymentLedgerPage(): JSX.Element {
                 <p className="mt-0.5 break-words [overflow-wrap:anywhere] text-ui">{listError.message}</p>
               </div>
             </div>
-            <Button variant="danger" size="sm" className="shrink-0 self-start sm:self-center" onClick={() => void loadTransactions()}>
-              <RefreshCw aria-hidden="true" />
+            <Button
+              variant="danger"
+              size="sm"
+              disabled={isLoading || isRefreshing}
+              className="shrink-0 self-start sm:self-center"
+              onClick={() => void loadAllTransactions({ force: true })}
+            >
+              <RefreshCw
+                aria-hidden="true"
+                className={cn((isLoading || isRefreshing) && 'motion-safe:animate-spin')}
+              />
               Coba lagi
             </Button>
           </div>
         )}
 
         <div className="rounded-surface border border-transparent bg-white shadow-ring">
-          {isLoading ? (
+          {isLoading && allItems.length === 0 ? (
             listSkeleton
           ) : items.length === 0 ? (
             emptyState
@@ -692,20 +836,20 @@ export function PaymentLedgerPage(): JSX.Element {
               <button
                 type="button"
                 aria-label="Halaman sebelumnya"
-                disabled={page <= 1 || isLoading}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                disabled={safePage <= 1 || isLoading}
+                onClick={() => setPage(Math.max(1, safePage - 1))}
                 className="flex size-10 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 ease-out hover:bg-canvas disabled:opacity-35 [&_svg]:size-[18px]"
               >
                 <ChevronLeft />
               </button>
               <span className="px-2 font-semibold tabular-nums text-ink-2">
-                {page} / {Math.max(1, meta.total_pages)}
+                {safePage} / {Math.max(1, meta.total_pages)}
               </span>
               <button
                 type="button"
                 aria-label="Halaman berikutnya"
-                disabled={page >= Math.max(1, meta.total_pages) || isLoading}
-                onClick={() => setPage((p) => Math.min(Math.max(1, meta.total_pages), p + 1))}
+                disabled={safePage >= Math.max(1, meta.total_pages) || isLoading}
+                onClick={() => setPage(Math.min(Math.max(1, meta.total_pages), safePage + 1))}
                 className="flex size-10 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 ease-out hover:bg-canvas disabled:opacity-35 [&_svg]:size-[18px]"
               >
                 <ChevronRight />

@@ -301,24 +301,24 @@ model PickupRequest {
 
 /// Thread Percakapan 2-Arah Pelanggan Web <-> Admin Kasir/Owner
 model ChatThread {
-  id                 String        @id @default(uuid())
-  session_id         String        @unique @db.VarChar(120)
-  customer_name      String        @default("Pelanggan Web") @db.VarChar(100)
-  customer_phone     String        @default("") @db.VarChar(25)
-  last_message_text  String        @default("") @db.Text
-  intent             String        @default("TANYA_STATUS") @db.VarChar(50)
-  confidence         Float         @default(0)
-  is_fallback        Boolean       @default(false)
-  status             String        @default("MENUNGGU_ADMIN") @db.VarChar(30)
-  route_label        String        @default("Web Chat Pelanggan -> Kotak Masuk Admin") @db.VarChar(200)
-  suggested_reply    String        @default("") @db.Text
-  ai_enabled         Boolean       @default(true)
-  unread_by_admin    Int           @default(0)
-  unread_by_customer Int           @default(0)
-  owner_notified     Boolean       @default(false)
-  last_message_at    DateTime      @default(now())
-  created_at         DateTime      @default(now())
-  updated_at         DateTime      @updatedAt
+  id                 String   @id @default(uuid())
+  session_id         String   @unique @db.VarChar(120)
+  customer_name      String   @default("Pelanggan Web") @db.VarChar(100)
+  customer_phone     String   @default("") @db.VarChar(25)
+  last_message_text  String   @default("") @db.Text
+  intent             String   @default("TANYA_STATUS") @db.VarChar(50)
+  confidence         Float    @default(0)
+  is_fallback        Boolean  @default(false)
+  status             String   @default("MENUNGGU_ADMIN") @db.VarChar(30)
+  route_label        String   @default("Web Chat Pelanggan -> Kotak Masuk Admin") @db.VarChar(200)
+  suggested_reply    String   @default("") @db.Text
+  ai_enabled         Boolean  @default(true)
+  unread_by_admin    Int      @default(0)
+  unread_by_customer Int      @default(0)
+  owner_notified     Boolean  @default(false)
+  last_message_at    DateTime @default(now())
+  created_at         DateTime @default(now())
+  updated_at         DateTime @updatedAt
 
   messages ChatMessage[]
 

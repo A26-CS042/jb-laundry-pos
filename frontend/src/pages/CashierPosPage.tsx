@@ -4,7 +4,7 @@ import { AlertCircle, Loader2, ReceiptText, RefreshCw, RotateCcw, Sparkles } fro
 import { AppShell } from '../components/pos/AppShell';
 import { CustomerCard } from '../components/pos/CustomerCard';
 import { ServiceSelectionCard } from '../components/pos/ServiceSelectionCard';
-import { SatuanItemsCard } from '../components/pos/SatuanItemsCard';
+import { SatuanItemFieldError, SatuanItemsCard } from '../components/pos/SatuanItemsCard';
 import { NotesCard } from '../components/pos/NotesCard';
 import { OrderSummaryPayment } from '../components/pos/OrderSummaryPayment';
 import { OrderSuccessModal } from '../components/pos/OrderSuccessModal';
@@ -23,6 +23,8 @@ import {
   PaymentMethod,
   PosFieldErrorKey,
   PosFormErrors,
+  SatuanCatalogItem,
+  SatuanItemInputState,
   SelectedSatuanItem,
   ServiceTab,
   SpeedPackage,
@@ -49,11 +51,16 @@ import {
   calculatePosPrice,
   DEFAULT_TARIFF_CATALOG,
   DRY_CLEAN_CATALOG,
+  formatSatuanItemDisplayName,
+  formatThousandsId,
   getTariffMapForMode,
   getWashModeLabel,
   isWashModeAvailable,
+  MAX_SATUAN_PRICE,
+  parseFlexiblePillowcaseCount,
   resolveSafeSpeedPackage,
   SATUAN_CATALOG,
+  serializeSelectedSatuanItems,
 } from '../utils/pricing';
 import {
   createOrder,
@@ -63,12 +70,47 @@ import {
 } from '../services/posApi';
 import { generatePaymentIdempotencyKey } from '../utils/transactions';
 import { saveOrderCashier } from '../utils/orderCashierStore';
+import { saveOrderItems } from '../utils/orderItemsStore';
 
 interface ApiErrorShape {
   message?: string;
   status?: string;
   statusCode?: number;
   errors?: Array<{ field?: string; message?: string }> | null;
+}
+
+function buildSelectedItems(
+  catalog: SatuanCatalogItem[],
+  entries: Record<string, SatuanItemInputState>
+): SelectedSatuanItem[] {
+  return catalog
+    .filter((item) => (entries[item.id]?.quantity ?? 0) > 0)
+    .map((item) => {
+      const entry = entries[item.id];
+      const quantity = entry?.quantity ?? 0;
+      const unitPrice = entry && entry.unitPrice > 0 ? Math.round(entry.unitPrice) : 0;
+      const spreiType = item.kind === 'sprei' ? (entry?.spreiType ?? 'BIASA') : undefined;
+      const pillowcaseCount =
+        item.kind === 'sprei' ? parseFlexiblePillowcaseCount(entry?.pillowcaseCountText) : undefined;
+      const size = item.kind === 'sized' && entry?.size ? entry.size : undefined;
+      const displayName = formatSatuanItemDisplayName({
+        baseName: item.name,
+        kind: item.kind,
+        spreiType,
+        pillowcaseCount,
+        size,
+      });
+
+      return {
+        item: { ...item, name: displayName, price: unitPrice },
+        baseName: item.name,
+        quantity,
+        subtotal: quantity * unitPrice,
+        ...(size ? { size } : {}),
+        ...(spreiType ? { spreiType } : {}),
+        ...(pillowcaseCount !== undefined ? { pillowcaseCount } : {}),
+      };
+    });
 }
 
 function mapIroningAdditionalService(pkg: SpeedPackage): AdditionalService {
@@ -107,12 +149,10 @@ export function CashierPosPage(): JSX.Element {
   const [speedPackage, setSpeedPackage] = useState<SpeedPackage>('REGULER');
   const [weightInput, setWeightInput] = useState<string>('');
   const [hasTreatment, setHasTreatment] = useState<boolean>(false);
-  const [satuanQuantities, setSatuanQuantities] = useState<Record<string, number>>({});
-  const [customSatuanPrice, setCustomSatuanPrice] = useState<number>(0);
-  const [customSatuanText, setCustomSatuanText] = useState<string>('');
-  const [dryCleanQuantities, setDryCleanQuantities] = useState<Record<string, number>>({});
-  const [customDryCleanPrice, setCustomDryCleanPrice] = useState<number>(0);
-  const [customDryCleanText, setCustomDryCleanText] = useState<string>('');
+  const [satuanEntries, setSatuanEntries] = useState<Record<string, SatuanItemInputState>>({});
+  const [dryCleanEntries, setDryCleanEntries] = useState<Record<string, SatuanItemInputState>>({});
+  const [satuanItemErrors, setSatuanItemErrors] = useState<Record<string, SatuanItemFieldError>>({});
+  const [dryCleanItemErrors, setDryCleanItemErrors] = useState<Record<string, SatuanItemFieldError>>({});
   const [notes, setNotes] = useState<string>('');
 
   // Pembayaran
@@ -205,11 +245,16 @@ export function CashierPosPage(): JSX.Element {
       }
     }
     if (draft.satuanItems.length > 0) {
-      const qtyMap: Record<string, number> = {};
+      const prefillEntries: Record<string, SatuanItemInputState> = {};
       for (const s of draft.satuanItems) {
-        qtyMap[s.itemId] = s.quantity;
+        const unitPrice = s.price > 0 ? Math.round(s.price) : 0;
+        prefillEntries[s.itemId] = {
+          quantity: Math.max(1, s.quantity),
+          unitPrice,
+          priceText: formatThousandsId(unitPrice),
+        };
       }
-      setSatuanQuantities(qtyMap);
+      setSatuanEntries(prefillEntries);
     }
     if (draft.notes) {
       setNotes(draft.notes);
@@ -255,29 +300,15 @@ export function CashierPosPage(): JSX.Element {
       ? parsedWeight
       : 0;
 
-  const selectedSatuan: SelectedSatuanItem[] = useMemo(() => {
-    return SATUAN_CATALOG.filter((item) => (satuanQuantities[item.id] ?? 0) > 0).map((item) => {
-      const quantity = satuanQuantities[item.id] ?? 0;
-      return {
-        item,
-        quantity,
-        subtotal: quantity * item.price,
-      };
-    });
-  }, [satuanQuantities]);
+  const selectedSatuan: SelectedSatuanItem[] = useMemo(
+    () => buildSelectedItems(SATUAN_CATALOG, satuanEntries),
+    [satuanEntries]
+  );
 
-  const selectedDryClean: SelectedSatuanItem[] = useMemo(() => {
-    return DRY_CLEAN_CATALOG.filter((item) => (dryCleanQuantities[item.id] ?? 0) > 0).map(
-      (item) => {
-        const quantity = dryCleanQuantities[item.id] ?? 0;
-        return {
-          item,
-          quantity,
-          subtotal: quantity * item.price,
-        };
-      }
-    );
-  }, [dryCleanQuantities]);
+  const selectedDryClean: SelectedSatuanItem[] = useMemo(
+    () => buildSelectedItems(DRY_CLEAN_CATALOG, dryCleanEntries),
+    [dryCleanEntries]
+  );
 
   const applyRounding = true;
 
@@ -292,8 +323,8 @@ export function CashierPosPage(): JSX.Element {
         selectedDryClean,
         catalog: tariffCatalog,
         hasTreatment,
-        customSatuanPrice,
-        customDryCleanPrice,
+        customSatuanPrice: 0,
+        customDryCleanPrice: 0,
         applyRounding,
       }),
     [
@@ -305,8 +336,6 @@ export function CashierPosPage(): JSX.Element {
       selectedDryClean,
       tariffCatalog,
       hasTreatment,
-      customSatuanPrice,
-      customDryCleanPrice,
       applyRounding,
     ]
   );
@@ -359,12 +388,10 @@ export function CashierPosPage(): JSX.Element {
       setSpeedPackage('REGULER');
       setWeightInput('');
       setHasTreatment(false);
-      setSatuanQuantities({});
-      setCustomSatuanPrice(0);
-      setCustomSatuanText('');
-      setDryCleanQuantities({});
-      setCustomDryCleanPrice(0);
-      setCustomDryCleanText('');
+      setSatuanEntries({});
+      setDryCleanEntries({});
+      setSatuanItemErrors({});
+      setDryCleanItemErrors({});
       setNotes('');
       setPaymentSchedule('FULL');
       setPaymentMethod('CASH');
@@ -411,38 +438,63 @@ export function CashierPosPage(): JSX.Element {
     setDpInputText(amount > 0 ? formatRupiah(amount) : '');
   };
 
-  const handleCustomSatuanChange = (raw: string): void => {
+  const handleSatuanEntryChange = (itemId: string, patch: Partial<SatuanItemInputState>): void => {
     clearFieldError('satuan');
-    const numeric = parseRupiahInput(raw);
-    setCustomSatuanPrice(numeric);
-    setCustomSatuanText(numeric > 0 ? formatRupiah(numeric) : '');
+    setSatuanItemErrors((prev) => {
+      if (!prev[itemId]) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    setSatuanEntries((prev) => {
+      const current = prev[itemId] ?? { quantity: 0, unitPrice: 0, priceText: '' };
+      const nextQuantity =
+        patch.quantity !== undefined ? Math.max(0, patch.quantity) : current.quantity;
+      return {
+        ...prev,
+        [itemId]: {
+          ...current,
+          ...patch,
+          quantity: nextQuantity,
+        },
+      };
+    });
   };
 
-  const handleSatuanQtyChange = (itemId: string, nextQty: number): void => {
+  const handleDryCleanEntryChange = (
+    itemId: string,
+    patch: Partial<SatuanItemInputState>
+  ): void => {
     clearFieldError('satuan');
-    setSatuanQuantities((prev) => ({
-      ...prev,
-      [itemId]: Math.max(0, nextQty),
-    }));
+    setDryCleanItemErrors((prev) => {
+      if (!prev[itemId]) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    setDryCleanEntries((prev) => {
+      const current = prev[itemId] ?? { quantity: 0, unitPrice: 0, priceText: '' };
+      const nextQuantity =
+        patch.quantity !== undefined ? Math.max(0, patch.quantity) : current.quantity;
+      return {
+        ...prev,
+        [itemId]: {
+          ...current,
+          ...patch,
+          quantity: nextQuantity,
+        },
+      };
+    });
   };
 
-  const handleCustomDryCleanChange = (raw: string): void => {
-    clearFieldError('satuan');
-    const numeric = parseRupiahInput(raw);
-    setCustomDryCleanPrice(numeric);
-    setCustomDryCleanText(numeric > 0 ? formatRupiah(numeric) : '');
-  };
-
-  const handleDryCleanQtyChange = (itemId: string, nextQty: number): void => {
-    clearFieldError('satuan');
-    setDryCleanQuantities((prev) => ({
-      ...prev,
-      [itemId]: Math.max(0, nextQty),
-    }));
-  };
-
-  const validateForm = (): PosFormErrors => {
+  const validateForm = (): {
+    errors: PosFormErrors;
+    nextSatuanItemErrors: Record<string, SatuanItemFieldError>;
+    nextDryCleanItemErrors: Record<string, SatuanItemFieldError>;
+  } => {
     const errors: PosFormErrors = {};
+    const nextSatuanItemErrors: Record<string, SatuanItemFieldError> = {};
+    const nextDryCleanItemErrors: Record<string, SatuanItemFieldError> = {};
 
     if (!customerName.trim() || customerName.trim().length < 2) {
       errors.customer_name = 'Nama pelanggan wajib diisi (minimal 2 karakter).';
@@ -458,19 +510,56 @@ export function CashierPosPage(): JSX.Element {
       if (weightError) {
         errors.weight_kg = weightError;
       }
-    } else if (
-      selectedSatuan.length === 0 &&
-      customSatuanPrice <= 0 &&
-      selectedDryClean.length === 0 &&
-      customDryCleanPrice <= 0
-    ) {
+    } else if (selectedSatuan.length === 0 && selectedDryClean.length === 0) {
       errors.satuan =
-        'Pilih minimal 1 item satuan/dry clean atau isi nominal manual sebelum menerbitkan nota.';
+        'Pilih minimal 1 item satuan atau dry clean sebelum menerbitkan nota.';
+    }
+
+    for (const entry of selectedSatuan) {
+      const itemErr: SatuanItemFieldError = {};
+      if (entry.item.kind === 'sized' && !entry.size) {
+        itemErr.size = 'Pilih ukuran (K/B/J).';
+      }
+      if (entry.item.price <= 0) {
+        itemErr.price = 'Isi harga per item.';
+      } else if (entry.item.price > MAX_SATUAN_PRICE || entry.subtotal > MAX_SATUAN_PRICE) {
+        itemErr.price = 'Nominal melebihi batas maksimal Rp100.000.000.';
+      }
+      if (itemErr.size || itemErr.price) {
+        nextSatuanItemErrors[entry.item.id] = itemErr;
+        errors.satuan =
+          errors.satuan ||
+          itemErr.price ||
+          'Lengkapi ukuran dan harga per item untuk semua item satuan yang dipilih.';
+      }
+    }
+
+    for (const entry of selectedDryClean) {
+      const itemErr: SatuanItemFieldError = {};
+      if (entry.item.kind === 'sized' && !entry.size) {
+        itemErr.size = 'Pilih ukuran (K/B/J).';
+      }
+      if (entry.item.price <= 0) {
+        itemErr.price = 'Isi harga per item.';
+      } else if (entry.item.price > MAX_SATUAN_PRICE || entry.subtotal > MAX_SATUAN_PRICE) {
+        itemErr.price = 'Nominal melebihi batas maksimal Rp100.000.000.';
+      }
+      if (itemErr.size || itemErr.price) {
+        nextDryCleanItemErrors[entry.item.id] = itemErr;
+        errors.satuan =
+          errors.satuan ||
+          itemErr.price ||
+          'Lengkapi ukuran dan harga per item untuk semua item dry clean yang dipilih.';
+      }
+    }
+
+    if (pricing.combinedSatuanPrice > MAX_SATUAN_PRICE) {
+      errors.satuan = 'Total nominal satuan/dry clean melebihi batas maksimal Rp100.000.000.';
     }
 
     if (paymentSchedule === 'FULL' && paymentMethod === 'CASH') {
       if (pricing.totalPrice <= 0) {
-        errors.general = 'Total tagihan harus lebih dari Rp0.';
+        errors.general = errors.satuan || 'Total tagihan harus lebih dari Rp0.';
       } else if (cashReceived < pricing.totalPrice) {
         errors.cash_received = `Uang diterima kurang ${formatRupiah(
           pricing.totalPrice - cashReceived
@@ -478,7 +567,7 @@ export function CashierPosPage(): JSX.Element {
       }
     } else if (paymentSchedule === 'DP') {
       if (pricing.totalPrice <= 0) {
-        errors.general = 'Total tagihan harus lebih dari Rp0.';
+        errors.general = errors.satuan || 'Total tagihan harus lebih dari Rp0.';
       } else if (dpAmount <= 0) {
         errors.cash_received = 'Nominal DP wajib diisi dan lebih dari Rp0.';
       } else if (dpAmount >= pricing.totalPrice) {
@@ -487,7 +576,7 @@ export function CashierPosPage(): JSX.Element {
       }
     }
 
-    return errors;
+    return { errors, nextSatuanItemErrors, nextDryCleanItemErrors };
   };
 
   const scrollToFirstError = (errors: PosFormErrors): void => {
@@ -523,8 +612,8 @@ export function CashierPosPage(): JSX.Element {
       pricePerKg: pricing.pricePerKg,
       rawKiloanPrice: pricing.rawKiloanPrice,
       additionalFee: pricing.additionalFee,
-      customSatuanPrice,
-      customDryCleanPrice,
+      customSatuanPrice: 0,
+      customDryCleanPrice: 0,
       selectedSatuan,
       selectedDryClean,
       subtotalRaw: pricing.subtotalRaw,
@@ -601,16 +690,14 @@ export function CashierPosPage(): JSX.Element {
       }
     }
 
-    const satuanParts = selectedSatuan.map((entry) => `${entry.item.name} x${entry.quantity}`);
-    if (customSatuanPrice > 0) {
-      satuanParts.push(`Manual ${formatRupiah(customSatuanPrice)}`);
-    }
+    const satuanParts = selectedSatuan.map(
+      (entry) => `${entry.item.name} x${entry.quantity} (${formatRupiah(entry.item.price)})`
+    );
     const satuanSummary = satuanParts.length > 0 ? `[Item Satuan: ${satuanParts.join(', ')}]` : '';
 
-    const dryCleanParts = selectedDryClean.map((entry) => `${entry.item.name} x${entry.quantity}`);
-    if (customDryCleanPrice > 0) {
-      dryCleanParts.push(`Manual ${formatRupiah(customDryCleanPrice)}`);
-    }
+    const dryCleanParts = selectedDryClean.map(
+      (entry) => `${entry.item.name} x${entry.quantity} (${formatRupiah(entry.item.price)})`
+    );
     const dryCleanSummary =
       dryCleanParts.length > 0 ? `[Dry Clean: ${dryCleanParts.join(', ')}]` : '';
 
@@ -618,6 +705,8 @@ export function CashierPosPage(): JSX.Element {
       .filter(Boolean)
       .join(' ')
       .slice(0, 500);
+
+    const hasItemizedMetadata = selectedSatuan.length > 0 || selectedDryClean.length > 0;
 
     return {
       customer_name: customerName.trim(),
@@ -632,15 +721,23 @@ export function CashierPosPage(): JSX.Element {
       notes: combinedNotes || null,
       raw_whatsapp_text: autofillMeta?.rawWhatsappText || null,
       ai_intent_result: autofillMeta?.intent || null,
+      ai_extracted_metadata: hasItemizedMetadata
+        ? {
+            satuan_items: serializeSelectedSatuanItems(selectedSatuan),
+            dry_clean_items: serializeSelectedSatuanItems(selectedDryClean),
+          }
+        : null,
     };
   };
 
   const handleSubmit = async (): Promise<void> => {
     if (isSubmitting) return;
 
-    const errors = validateForm();
+    const { errors, nextSatuanItemErrors, nextDryCleanItemErrors } = validateForm();
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors);
+      setSatuanItemErrors(nextSatuanItemErrors);
+      setDryCleanItemErrors(nextDryCleanItemErrors);
       scrollToFirstError(errors);
       pushToast('error', 'Periksa kembali form kasir', Object.values(errors)[0]);
       return;
@@ -653,6 +750,8 @@ export function CashierPosPage(): JSX.Element {
     setIsSubmitting(true);
     setSubmitError(null);
     setFieldErrors({});
+    setSatuanItemErrors({});
+    setDryCleanItemErrors({});
 
     let activeOrder: CreatedOrderData | null = pendingPaymentOrder;
     let wasPaymentReplayed = false;
@@ -753,8 +852,8 @@ export function CashierPosPage(): JSX.Element {
         pricePerKg: finalPricePerKg,
         rawKiloanPrice: finalRawKiloan,
         additionalFee: finalAdditionalFee,
-        customSatuanPrice,
-        customDryCleanPrice,
+        customSatuanPrice: 0,
+        customDryCleanPrice: 0,
         selectedSatuan,
         selectedDryClean,
         subtotalRaw: finalSubtotalRaw,
@@ -777,12 +876,11 @@ export function CashierPosPage(): JSX.Element {
       };
 
       saveOrderCashier(activeOrder.id, receiptObj.cashierName || user.name);
+      saveOrderItems(activeOrder.id, { selectedSatuan, selectedDryClean });
 
       const satuanShortList = [
         ...selectedSatuan.map((s) => `${s.item.name} ×${s.quantity}`),
-        ...(customSatuanPrice > 0 ? ['Satuan Manual'] : []),
         ...selectedDryClean.map((s) => `Dry Clean ${s.item.name} ×${s.quantity}`),
-        ...(customDryCleanPrice > 0 ? ['Dry Clean Manual'] : []),
       ].join(', ');
 
       const serviceSummary =
@@ -807,8 +905,8 @@ export function CashierPosPage(): JSX.Element {
         pricePerKg: receiptObj.pricePerKg,
         rawKiloanPrice: finalRawKiloan,
         additionalFee: receiptObj.additionalFee,
-        customSatuanPrice,
-        customDryCleanPrice,
+        customSatuanPrice: 0,
+        customDryCleanPrice: 0,
         selectedSatuan,
         selectedDryClean,
         subtotalRaw: finalSubtotalRaw,
@@ -858,7 +956,10 @@ export function CashierPosPage(): JSX.Element {
             mappedErrors.customer_phone = item.message;
           } else if (item.field === 'weight_kg' && item.message) {
             mappedErrors.weight_kg = item.message;
-          } else if (item.field === 'satuan_price' && item.message) {
+          } else if (
+            (item.field === 'satuan_price' || item.field?.startsWith('ai_extracted_metadata')) &&
+            item.message
+          ) {
             mappedErrors.satuan = item.message;
           }
         }
@@ -1021,29 +1122,29 @@ export function CashierPosPage(): JSX.Element {
             <SatuanItemsCard
               serviceTab={serviceTab}
               catalog={SATUAN_CATALOG}
-              quantities={satuanQuantities}
-              customSatuanText={customSatuanText}
-              customSatuanPrice={customSatuanPrice}
+              entries={satuanEntries}
+              selectedItems={selectedSatuan}
+              sectionSubtotal={pricing.satuanSubtotal}
               error={fieldErrors.satuan}
-              onQuantityChange={handleSatuanQtyChange}
-              onCustomSatuanChange={handleCustomSatuanChange}
+              itemErrors={satuanItemErrors}
+              summaryTitle="Ringkasan nota"
+              onEntryChange={handleSatuanEntryChange}
             />
 
             <SatuanItemsCard
               serviceTab={serviceTab}
               catalog={DRY_CLEAN_CATALOG}
-              quantities={dryCleanQuantities}
-              customSatuanText={customDryCleanText}
-              customSatuanPrice={customDryCleanPrice}
+              entries={dryCleanEntries}
+              selectedItems={selectedDryClean}
+              sectionSubtotal={pricing.dryCleanSubtotal}
               error={fieldErrors.satuan}
+              itemErrors={dryCleanItemErrors}
               title="Dry Clean"
+              subtitle="Harga diketik manual per item dry clean, sesuai bahan dan ukuran."
+              summaryTitle="Ringkasan Dry Clean"
               sectionId="section-dry-clean"
               headingId="heading-dry-clean"
-              customInputId="custom-dry-clean-price"
-              customLabel="Nominal dry clean lainnya / manual (opsional)"
-              customHelperText="Untuk item dry clean di luar daftar (gaun pengantin, jas khusus, dll.)."
-              onQuantityChange={handleDryCleanQtyChange}
-              onCustomSatuanChange={handleCustomDryCleanChange}
+              onEntryChange={handleDryCleanEntryChange}
             />
 
             <NotesCard notes={notes} onNotesChange={setNotes} />
@@ -1057,9 +1158,9 @@ export function CashierPosPage(): JSX.Element {
             weightKg={validWeightKg}
             isWeightOverLimit={isWeightOverLimit}
             selectedSatuan={selectedSatuan}
-            customSatuanPrice={customSatuanPrice}
+            customSatuanPrice={0}
             selectedDryClean={selectedDryClean}
-            customDryCleanPrice={customDryCleanPrice}
+            customDryCleanPrice={0}
             pricing={pricing}
             roundingRule={tariffCatalog.rounding}
             estimateDateLabel={estimate.dateLabel}

@@ -142,11 +142,11 @@ export function Segmented<T extends string>({
             type="button"
             role="radio"
             aria-checked={selected}
-            tabIndex={selected ? 0 : -1}
+            tabIndex={selected || (activeIndex === -1 && index === 0) ? 0 : -1}
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => handleKeyDown(event, index)}
             className={cn(
-              'relative z-[1] flex flex-auto shrink-0 items-center justify-center rounded-full font-semibold transition-colors duration-150 ease-out',
+              'relative z-[1] flex flex-1 min-w-0 items-center justify-center rounded-full font-semibold transition-colors duration-150 ease-out',
               size === 'sm'
                 ? 'h-9 px-2.5 text-[12px] sm:h-8 sm:px-3 sm:text-[13px]'
                 : 'h-10 px-3 text-[13px] sm:px-4 sm:text-ui',

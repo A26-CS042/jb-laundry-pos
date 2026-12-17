@@ -264,10 +264,7 @@ function renderReceiptContent(doc: jsPDF, input: ReceiptPdfInput, dryRun: boolea
   const remainingDue =
     input.amountDue ?? Math.max(0, input.totalPrice - (input.amountPaid ?? 0));
 
-  if (input.paymentStatus === 'PAID' && input.paymentMethod === 'CASH' && input.cashReceived > 0) {
-    drawKvRow('Tunai Diterima', formatRupiah(input.cashReceived));
-    drawKvRow('Kembalian', formatRupiah(input.changeAmount));
-  } else if (isPartialPaid) {
+  if (isPartialPaid) {
     drawKvRow('DP Dibayar', formatRupiah(input.amountPaid ?? 0), true);
     drawKvRow('Sisa Tagihan', formatRupiah(remainingDue), true);
   } else if (input.paymentStatus === 'UNPAID' && remainingDue > 0) {

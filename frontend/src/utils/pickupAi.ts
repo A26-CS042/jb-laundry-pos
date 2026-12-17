@@ -10,7 +10,7 @@ import { OUTLET_OWNER_NAME } from '../config/outlet';
 import { SATUAN_CATALOG } from './pricing';
 
 export const PICKUP_CLOTHING_ITEMS: Array<{ id: string; label: string }> = [
-  { id: 'kemeja', label: 'Kemeja' },
+  { id: 'kemeja', label: 'Kemeja / Koko' },
   { id: 'kaos', label: 'Kaos' },
   { id: 'daster', label: 'Daster' },
   { id: 'celana-panjang', label: 'Celana Panjang' },
@@ -21,6 +21,10 @@ export const PICKUP_CLOTHING_ITEMS: Array<{ id: string; label: string }> = [
   { id: 'daleman', label: 'Daleman' },
   { id: 'kaos-kaki', label: 'Kaos Kaki' },
 ];
+
+export const PICKUP_SATUAN_ITEMS = SATUAN_CATALOG.filter(
+  (item) => item.id !== 'kemeja' && item.id !== 'celana'
+);
 
 export const PICKUP_BAG_OPTIONS: Array<{ value: PickupBagType; label: string }> = [
   { value: 'TOTEBAG_JB', label: 'Totebag JB Laundry' },
@@ -147,7 +151,7 @@ export function buildIntentAutoReply(
       `- Cuci + Setrika Lengkap: Reguler Rp7.000/kg (3 hari), Express Rp10.000/kg (24 jam), Kilat Rp12.000/kg (12 jam)\n` +
       `- Cuci Saja: Reguler Rp5.000/kg (2 hari), Express Rp10.000/kg, Kilat Rp12.000/kg\n` +
       `- Setrika Saja: Reguler Rp6.000/kg, Express Rp8.000/kg, Kilat Rp10.000/kg\n` +
-      `- Satuan: Bed Cover Rp45.000/pcs, Sprei Rp20.000/pcs, Selimut Rp30.000/pcs\n` +
+      `- Satuan: Sprei mulai Rp15.000 (s.d. 4 sarung bantal) / Rp20.000 (s.d. 8 sarung bantal atau rample); Bed Cover & Selimut sesuai ukuran K/B/J (dikonfirmasi kasir)\n` +
       `- Dry Clean tersedia dengan tambahan +Rp14.000 dari tarif satuan.\n\n` +
       `Harga final dihitung setelah ditimbang di outlet. Jika ingin antar-jemput, silakan isi form: ${pickupUrl}`
     );

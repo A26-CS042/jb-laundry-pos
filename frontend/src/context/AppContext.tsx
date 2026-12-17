@@ -32,6 +32,8 @@ import {
 import { ApiErrorShape, UNAUTHORIZED_EVENT } from '../lib/axios';
 import { formatCompletionEstimate, formatIndonesianDateInfo, formatWeightId } from '../utils/format';
 import { getSavedOrderCashier } from '../utils/orderCashierStore';
+import { getSavedOrderItems } from '../utils/orderItemsStore';
+import { deserializeReceiptSatuanItems } from '../utils/pricing';
 
 const USER_STORAGE_KEY = 'jb_laundry_user';
 const LEGACY_LIVE_CHAT_STORAGE_KEY = 'jb_laundry_live_chats_v1';
@@ -77,6 +79,22 @@ export function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
           o.additional_service === 'TREATMENT' ? ' + Treatment' : ''
         }`;
 
+  const metadata =
+    o.ai_extracted_metadata && typeof o.ai_extracted_metadata === 'object'
+      ? (o.ai_extracted_metadata as Record<string, unknown>)
+      : null;
+  const metaSatuan = deserializeReceiptSatuanItems(metadata?.satuan_items);
+  const metaDryClean = deserializeReceiptSatuanItems(metadata?.dry_clean_items);
+  const savedLocalItems =
+    metaSatuan.length === 0 && metaDryClean.length === 0 ? getSavedOrderItems(o.id) : null;
+  const selectedSatuan =
+    metaSatuan.length > 0 ? metaSatuan : savedLocalItems?.selectedSatuan ?? [];
+  const selectedDryClean =
+    metaDryClean.length > 0 ? metaDryClean : savedLocalItems?.selectedDryClean ?? [];
+  const itemizedTotal =
+    selectedSatuan.reduce((sum, entry) => sum + entry.subtotal, 0) +
+    selectedDryClean.reduce((sum, entry) => sum + entry.subtotal, 0);
+
   return {
     id: o.id,
     orderCode: o.order_code,
@@ -98,8 +116,10 @@ export function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
     pricePerKg: o.price_per_kg || 0,
     rawKiloanPrice: o.kiloan_subtotal || 0,
     additionalFee: o.additional_fee || 0,
-    customSatuanPrice: o.satuan_price || 0,
-    selectedSatuan: [],
+    customSatuanPrice: Math.max(0, (o.satuan_price || 0) - itemizedTotal),
+    selectedSatuan,
+    customDryCleanPrice: 0,
+    selectedDryClean,
     subtotalRaw: o.total_price,
     roundingDelta: 0,
     totalPrice: o.total_price,

@@ -10,15 +10,16 @@ Backend dibangun dengan pemisahan tanggung jawab yang modular dan terstruktur:
 
 * `src/config/`: Variabel lingkungan (`env.ts`), koneksi basis data singleton (`prisma.ts`), dan klien Axios Server-to-Server (`axios.ts`).
 * `src/middlewares/`:
-  * `auth.middleware.ts`: Autentikasi JWT (`HttpOnly` cookie / `Bearer`), RBAC (`OWNER`/`STAFF`), dan cek `Origin` CSRF.
+  * `requestId.middleware.ts`: Pembacaan/pembuatan `X-Request-Id` dan propagasi per-request via `AsyncLocalStorage` (`src/utils/requestContext.ts`) hingga klien Axios ke FastAPI.
+  * `auth.middleware.ts`: Autentikasi JWT (`HttpOnly` cookie / `Bearer`), `optionalAuthenticate` (pick-up publik vs eskalasi staf), RBAC (`OWNER`/`STAFF`), dan cek `Origin` CSRF.
   * `rateLimit.middleware.ts`: Pembatasan laju permintaan in-memory per IP (`POST /auth/login`, `POST /chat`, dan `/api/v1`).
   * `validate.middleware.ts`: Validasi body/query/params dengan skema Joi sebelum masuk kontroler.
   * `error.middleware.ts`: Penanganan galat terpusat (`AppError`, Prisma P2002/P2025/P2034, payload > `256kb` -> 413, sanitasi 500 di production, dan sanitasi error Axios tanpa membocorkan header/detail internal).
 * `src/validations/`: Skema Joi request body, query, dan params.
-* `src/routes/v1/`: Definisi endpoint dengan awalan `/api/v1` (`orders`, `transactions`, `services`, `ai`).
+* `src/routes/v1/`: Definisi endpoint dengan awalan `/api/v1` (`auth`, `ai`, `chat`, `chat-inbox`, `chat/sessions`, `pickups`, `orders`, `transactions`, `services`, `settings`, `dashboard`, `reports`, `customers`, `health`, `health/ready`).
 * `src/controllers/`: Penerjemah HTTP request/response yang tipis.
-* `src/services/`: Logika bisnis: kalkulasi tarif (`pricing.service.ts`), pemuatan tarif & pembulatan dari DB (`tariff.service.ts`), pesanan, pembayaran, dan klien AI/DS (`aiDsClient.service.ts`).
-* `src/utils/`: Format respons JSON, `AppError`, `asyncHandler`, dan generator kode order.
+* `src/services/`: Logika bisnis: kalkulasi tarif (`pricing.service.ts`), pemuatan tarif & pembulatan dari DB (`tariff.service.ts`), pesanan + kode lacak 8 karakter (`order.service.ts`), nota & rincian item satuan (`receipt.service.ts`), antrean pick-up (`pickup.service.ts`), chat inbox 2-arah (`chatInbox.service.ts`), pembayaran konkuren (`transaction.service.ts`), dasbor/laporan (`dashboard.service.ts`, `report.service.ts`), pelanggan RFM (`customer.service.ts`), dan klien AI/DS (`aiDsClient.service.ts`).
+* `src/utils/`: Format respons JSON, `AppError`, `asyncHandler`, `requestContext`, dan generator `order_code` serta `tracking_code`.
 
 Kontrak lengkap endpoint ada di [`docs/api-contract.md`](../docs/api-contract.md).
 
@@ -29,7 +30,7 @@ Kontrak lengkap endpoint ada di [`docs/api-contract.md`](../docs/api-contract.md
 Model layanan mengikuti standar 3-dimensi DS (`clothing_type`, `laundry_type`, `additional_service`).
 
 1. **`order.validation.ts`:**
-   * `BIASA` / `BIASA_SATUAN`: `weight_kg` wajib $> 0$ kg (maks 999.99). `SATUAN`: `weight_kg` harus 0.
+   * `BIASA` / `BIASA_SATUAN`: `weight_kg` wajib $> 0$ kg (maks 50 kg). `SATUAN`: `weight_kg` harus 0.
    * `SATUAN` / `BIASA_SATUAN`: `satuan_price` wajib bilangan bulat $> 0$. `BIASA`: harus 0.
    * `laundry_type = KHUSUS` wajib memilih `SETRIKA`, `SETRIKA_EXPRESS`, atau `SETRIKA_KILAT`.
    * `parseWhatsAppChat`: `raw_chat_text` minimal 3 karakter.

@@ -45,17 +45,48 @@ export interface TariffCatalog {
   source: 'backend' | 'fallback';
 }
 
+export type SatuanItemKind = 'standard' | 'sprei' | 'sized';
+
+export type SatuanSizeCode = 'K' | 'B' | 'J';
+
+export type SpreiType = 'BIASA' | 'RAMPLE';
+
+export interface SatuanItemInputState {
+  quantity: number;
+  unitPrice: number;
+  priceText: string;
+  spreiType?: SpreiType;
+  pillowcaseCountText?: string;
+  size?: SatuanSizeCode | '';
+}
+
+export interface SerializedReceiptSatuanItem {
+  id: string;
+  name: string;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+  size?: SatuanSizeCode;
+  sprei_type?: SpreiType;
+  pillowcase_count?: number;
+}
+
 export interface SatuanCatalogItem {
   id: string;
   name: string;
   price: number;
+  kind?: SatuanItemKind;
   mobileFeatured?: boolean;
 }
 
 export interface SelectedSatuanItem {
   item: SatuanCatalogItem;
+  baseName?: string;
   quantity: number;
   subtotal: number;
+  size?: SatuanSizeCode;
+  spreiType?: SpreiType;
+  pillowcaseCount?: number | null;
 }
 
 export interface PriceCalculationResult {
@@ -133,6 +164,7 @@ export interface CreatedOrderData {
   estimate_source?: EstimateSource;
   cashier_name?: string | null;
   notes?: string | null;
+  ai_extracted_metadata?: Record<string, unknown> | null;
   created_at: string;
 }
 

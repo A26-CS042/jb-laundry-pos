@@ -10,7 +10,7 @@ import { OUTLET_OWNER_NAME } from '../config/outlet';
 import { SATUAN_CATALOG } from './pricing';
 
 export const PICKUP_CLOTHING_ITEMS: Array<{ id: string; label: string }> = [
-  { id: 'kemeja', label: 'Kemeja' },
+  { id: 'kemeja', label: 'Kemeja / Koko' },
   { id: 'kaos', label: 'Kaos' },
   { id: 'daster', label: 'Daster' },
   { id: 'celana-panjang', label: 'Celana Panjang' },
@@ -21,6 +21,10 @@ export const PICKUP_CLOTHING_ITEMS: Array<{ id: string; label: string }> = [
   { id: 'daleman', label: 'Daleman' },
   { id: 'kaos-kaki', label: 'Kaos Kaki' },
 ];
+
+export const PICKUP_SATUAN_ITEMS = SATUAN_CATALOG.filter(
+  (item) => item.id !== 'kemeja' && item.id !== 'celana'
+);
 
 export const PICKUP_BAG_OPTIONS: Array<{ value: PickupBagType; label: string }> = [
   { value: 'TOTEBAG_JB', label: 'Totebag JB Laundry' },

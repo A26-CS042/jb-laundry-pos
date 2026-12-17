@@ -4,9 +4,13 @@ import {
   PriceCalculationResult,
   RoundingRule,
   SatuanCatalogItem,
+  SatuanItemKind,
+  SatuanSizeCode,
   SelectedSatuanItem,
+  SerializedReceiptSatuanItem,
   ServiceTab,
   SpeedPackage,
+  SpreiType,
   TariffCatalog,
 } from '../types/pos';
 
@@ -113,17 +117,145 @@ export const DEFAULT_TARIFF_CATALOG: TariffCatalog = {
  * 10 item satuan resmi sesuai mockup Figma.
  */
 export const SATUAN_CATALOG: SatuanCatalogItem[] = [
-  { id: 'kemeja', name: 'Kemeja', price: 15000 },
-  { id: 'celana', name: 'Celana', price: 15000 },
-  { id: 'jas', name: 'Jas', price: 35000 },
-  { id: 'gaun', name: 'Gaun / Gamis', price: 30000 },
-  { id: 'sprei', name: 'Sprei', price: 20000, mobileFeatured: true },
-  { id: 'bed-cover', name: 'Bed Cover', price: 45000, mobileFeatured: true },
-  { id: 'selimut', name: 'Selimut', price: 30000, mobileFeatured: true },
-  { id: 'gorden', name: 'Gorden', price: 35000, mobileFeatured: true },
-  { id: 'tas', name: 'Tas', price: 40000 },
-  { id: 'sepatu', name: 'Sepatu', price: 45000 },
+  { id: 'kemeja', name: 'Kemeja / Koko', price: 15000, kind: 'standard' },
+  { id: 'celana', name: 'Celana', price: 15000, kind: 'standard' },
+  { id: 'jas', name: 'Jas', price: 35000, kind: 'standard' },
+  { id: 'gaun', name: 'Gaun / Gamis', price: 30000, kind: 'standard' },
+  { id: 'sprei', name: 'Sprei', price: 20000, kind: 'sprei', mobileFeatured: true },
+  { id: 'bed-cover', name: 'Bed Cover', price: 45000, kind: 'sized', mobileFeatured: true },
+  { id: 'selimut', name: 'Selimut', price: 30000, kind: 'sized', mobileFeatured: true },
+  { id: 'gorden', name: 'Gorden', price: 35000, kind: 'standard', mobileFeatured: true },
+  { id: 'tas', name: 'Tas', price: 40000, kind: 'standard' },
+  { id: 'sepatu', name: 'Sepatu', price: 45000, kind: 'standard' },
 ];
+
+export const SATUAN_SIZE_OPTIONS: ReadonlyArray<{ value: SatuanSizeCode; label: string }> = [
+  { value: 'K', label: 'K (Kecil)' },
+  { value: 'B', label: 'B (Besar)' },
+  { value: 'J', label: 'J (Jumbo)' },
+];
+
+export const SPREI_TYPE_OPTIONS: ReadonlyArray<{ value: SpreiType; label: string }> = [
+  { value: 'BIASA', label: 'Sprei Biasa' },
+  { value: 'RAMPLE', label: 'Sprei Rample' },
+];
+
+export function formatThousandsId(amount: number): string {
+  if (!Number.isFinite(amount) || amount <= 0) return '';
+  return Math.round(amount).toLocaleString('id-ID');
+}
+
+export function parseFlexiblePillowcaseCount(raw?: string | null): number | null {
+  if (!raw) return null;
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return null;
+  const parsed = Number.parseInt(digits, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+export function formatSatuanItemDisplayName(params: {
+  baseName: string;
+  kind?: SatuanItemKind;
+  spreiType?: SpreiType;
+  pillowcaseCount?: number | null;
+  size?: SatuanSizeCode | '';
+}): string {
+  const { baseName, kind, spreiType, pillowcaseCount, size } = params;
+  if (kind === 'sprei') {
+    const typeLabel = spreiType === 'RAMPLE' ? 'Sprei Rample' : 'Sprei Biasa';
+    if (
+      pillowcaseCount !== null &&
+      pillowcaseCount !== undefined &&
+      Number.isFinite(pillowcaseCount) &&
+      pillowcaseCount >= 0
+    ) {
+      return `${typeLabel} (${pillowcaseCount} Sarung Bantal)`;
+    }
+    return typeLabel;
+  }
+  if (kind === 'sized') {
+    if (size === 'K' || size === 'B' || size === 'J') {
+      return `${baseName} [${size}]`;
+    }
+    return baseName;
+  }
+  return baseName;
+}
+
+export function serializeSelectedSatuanItems(
+  entries: SelectedSatuanItem[]
+): SerializedReceiptSatuanItem[] {
+  return entries
+    .filter((entry) => entry.quantity > 0 && entry.item.price > 0)
+    .map((entry) => {
+      const unitPrice = Math.round(entry.item.price);
+      const quantity = Math.max(1, Math.round(entry.quantity));
+      const subtotal = entry.subtotal > 0 ? Math.round(entry.subtotal) : quantity * unitPrice;
+      const serialized: SerializedReceiptSatuanItem = {
+        id: entry.item.id,
+        name: entry.item.name,
+        quantity,
+        unit_price: unitPrice,
+        subtotal,
+      };
+      if (entry.size === 'K' || entry.size === 'B' || entry.size === 'J') {
+        serialized.size = entry.size;
+      }
+      if (entry.spreiType === 'BIASA' || entry.spreiType === 'RAMPLE') {
+        serialized.sprei_type = entry.spreiType;
+      }
+      if (
+        entry.pillowcaseCount !== null &&
+        entry.pillowcaseCount !== undefined &&
+        Number.isFinite(entry.pillowcaseCount) &&
+        entry.pillowcaseCount >= 0
+      ) {
+        serialized.pillowcase_count = Math.round(entry.pillowcaseCount);
+      }
+      return serialized;
+    });
+}
+
+export function deserializeReceiptSatuanItems(raw: unknown): SelectedSatuanItem[] {
+  if (!Array.isArray(raw)) return [];
+  const items: SelectedSatuanItem[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const record = entry as Record<string, unknown>;
+    const id = typeof record.id === 'string' ? record.id.trim() : '';
+    const name = typeof record.name === 'string' ? record.name.trim() : '';
+    const quantity = typeof record.quantity === 'number' ? Math.round(record.quantity) : 0;
+    const unitPrice = typeof record.unit_price === 'number' ? Math.round(record.unit_price) : 0;
+    const subtotal =
+      typeof record.subtotal === 'number' && record.subtotal > 0
+        ? Math.round(record.subtotal)
+        : quantity * unitPrice;
+    if (!id || !name || quantity <= 0 || unitPrice <= 0) continue;
+
+    const size =
+      record.size === 'K' || record.size === 'B' || record.size === 'J' ? record.size : undefined;
+    const spreiType =
+      record.sprei_type === 'BIASA' || record.sprei_type === 'RAMPLE'
+        ? record.sprei_type
+        : undefined;
+    const pillowcaseCount =
+      typeof record.pillowcase_count === 'number' &&
+      Number.isFinite(record.pillowcase_count) &&
+      record.pillowcase_count >= 0
+        ? Math.round(record.pillowcase_count)
+        : undefined;
+
+    items.push({
+      item: { id, name, price: unitPrice },
+      quantity,
+      subtotal,
+      ...(size ? { size } : {}),
+      ...(spreiType ? { spreiType } : {}),
+      ...(pillowcaseCount !== undefined ? { pillowcaseCount } : {}),
+    });
+  }
+  return items;
+}
 
 /**
  * 10 item Dry Clean dengan harga masing-masing ditambah Rp14.000 dari Item Satuan.

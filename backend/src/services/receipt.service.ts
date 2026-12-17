@@ -27,6 +27,17 @@ export interface ReceiptServiceInfo {
   additional?: ServiceInfo;
 }
 
+export interface ReceiptSatuanItem {
+  id: string;
+  name: string;
+  quantity: number;
+  unit_price: number;
+  subtotal: number;
+  size?: 'K' | 'B' | 'J';
+  sprei_type?: 'BIASA' | 'RAMPLE';
+  pillowcase_count?: number;
+}
+
 export type OrderWithTransactions = Order & {
   transactions: Transaction[];
   creator?: { name: string } | null;
@@ -44,6 +55,69 @@ const cleanText = (value: string): string =>
     .replace(/[\u0000-\u001F\u007F]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+
+const MAX_RECEIPT_ITEM_COUNT = 50;
+
+const sanitizeReceiptItemList = (raw: unknown): ReceiptSatuanItem[] => {
+  if (!Array.isArray(raw)) return [];
+  const items: ReceiptSatuanItem[] = [];
+  for (const entry of raw.slice(0, MAX_RECEIPT_ITEM_COUNT)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    const rec = entry as Record<string, unknown>;
+    const id = typeof rec.id === 'string' ? cleanText(rec.id).slice(0, 60) : '';
+    const name = typeof rec.name === 'string' ? cleanText(rec.name).slice(0, 120) : '';
+    const quantity =
+      typeof rec.quantity === 'number' && Number.isFinite(rec.quantity)
+        ? Math.round(rec.quantity)
+        : 0;
+    const unitPrice =
+      typeof rec.unit_price === 'number' && Number.isFinite(rec.unit_price)
+        ? Math.round(rec.unit_price)
+        : 0;
+    const subtotal =
+      typeof rec.subtotal === 'number' && Number.isFinite(rec.subtotal) && rec.subtotal > 0
+        ? Math.round(rec.subtotal)
+        : quantity * unitPrice;
+
+    if (!id || !name || quantity <= 0 || unitPrice <= 0) continue;
+
+    const sanitized: ReceiptSatuanItem = {
+      id,
+      name,
+      quantity,
+      unit_price: unitPrice,
+      subtotal,
+    };
+    if (rec.size === 'K' || rec.size === 'B' || rec.size === 'J') {
+      sanitized.size = rec.size;
+    }
+    if (rec.sprei_type === 'BIASA' || rec.sprei_type === 'RAMPLE') {
+      sanitized.sprei_type = rec.sprei_type;
+    }
+    if (
+      typeof rec.pillowcase_count === 'number' &&
+      Number.isFinite(rec.pillowcase_count) &&
+      rec.pillowcase_count >= 0
+    ) {
+      sanitized.pillowcase_count = Math.round(rec.pillowcase_count);
+    }
+    items.push(sanitized);
+  }
+  return items;
+};
+
+const extractReceiptItems = (
+  metadata: Prisma.JsonValue | null | undefined
+): { satuan_items: ReceiptSatuanItem[]; dry_clean_items: ReceiptSatuanItem[] } => {
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+    return { satuan_items: [], dry_clean_items: [] };
+  }
+  const record = metadata as Record<string, unknown>;
+  return {
+    satuan_items: sanitizeReceiptItemList(record.satuan_items),
+    dry_clean_items: sanitizeReceiptItemList(record.dry_clean_items),
+  };
+};
 
 /**
  * Estimasi tersimpan di order (snapshot SLA saat order dibuat, atau prediksi DS)
@@ -78,6 +152,7 @@ export const buildReceipt = (
   const lastPaidAt = order.transactions.length
     ? order.transactions.reduce((latest, t) => (t.paid_at > latest ? t.paid_at : latest), order.transactions[0].paid_at)
     : null;
+  const { satuan_items, dry_clean_items } = extractReceiptItems(order.ai_extracted_metadata);
 
   return {
     id: order.id,
@@ -103,6 +178,8 @@ export const buildReceipt = (
       kiloan_subtotal: order.kiloan_subtotal,
       additional_fee: order.additional_fee,
       satuan_price: order.satuan_price,
+      satuan_items,
+      dry_clean_items,
       total_price: order.total_price,
     },
     payment: {

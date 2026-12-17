@@ -329,3 +329,87 @@ test('buildPublicOrderTrack omits PII and keeps id/receipt_url exclusive to ORDE
     assert.ok(!idJson.includes(secret), `ORDER_ID track payload must not contain "${secret}"`);
   }
 });
+
+test('public receipt exposes sanitized satuan_items and dry_clean_items without leaking private metadata', () => {
+  const receipt = buildReceipt(
+    {
+      ...order({
+        clothing_type: 'SATUAN',
+        satuan_price: 118000,
+        total_price: 118000,
+        ai_extracted_metadata: {
+          satuan_items: [
+            {
+              id: 'bed-cover',
+              name: 'Bed Cover [K]',
+              quantity: 1,
+              unit_price: 28000,
+              subtotal: 28000,
+              size: 'K',
+            },
+            {
+              id: 'sprei',
+              name: 'Sprei Biasa (12 Sarung Bantal)',
+              quantity: 1,
+              unit_price: 30000,
+              subtotal: 30000,
+              sprei_type: 'BIASA',
+              pillowcase_count: 12,
+            },
+          ],
+          dry_clean_items: [
+            {
+              id: 'dc-selimut',
+              name: 'Selimut [J]',
+              quantity: 2,
+              unit_price: 30000,
+              subtotal: 60000,
+              size: 'J',
+            },
+          ],
+          raw_chat: 'rahasia pelanggan',
+          phone: '081299998888',
+          internal_note: 'catatan sensitif',
+        },
+      }),
+      transactions: [],
+    },
+    info,
+    BASE_URL
+  );
+
+  assert.deepEqual(receipt.pricing.satuan_items, [
+    {
+      id: 'bed-cover',
+      name: 'Bed Cover [K]',
+      quantity: 1,
+      unit_price: 28000,
+      subtotal: 28000,
+      size: 'K',
+    },
+    {
+      id: 'sprei',
+      name: 'Sprei Biasa (12 Sarung Bantal)',
+      quantity: 1,
+      unit_price: 30000,
+      subtotal: 30000,
+      sprei_type: 'BIASA',
+      pillowcase_count: 12,
+    },
+  ]);
+  assert.deepEqual(receipt.pricing.dry_clean_items, [
+    {
+      id: 'dc-selimut',
+      name: 'Selimut [J]',
+      quantity: 2,
+      unit_price: 30000,
+      subtotal: 60000,
+      size: 'J',
+    },
+  ]);
+
+  const json = JSON.stringify(receipt);
+  for (const secret of ['rahasia pelanggan', '081299998888', 'catatan sensitif']) {
+    assert.ok(!json.includes(secret), `receipt must not expose "${secret}"`);
+  }
+});

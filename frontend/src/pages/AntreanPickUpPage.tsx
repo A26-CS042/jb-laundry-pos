@@ -25,7 +25,18 @@ import { Segmented } from '../components/ui/segmented';
 import { StatusDot } from '../components/ui/status';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
-import { AdditionalService, KiloanWashMode, PickupAlertTag, PickupQueueItem, SelectedSatuanItem, SpeedPackage, TariffCatalog } from '../types/pos';
+import {
+  AdditionalService,
+  KiloanWashMode,
+  PickupAlertTag,
+  PickupQueueItem,
+  SatuanItemKind,
+  SatuanSizeCode,
+  SelectedSatuanItem,
+  SpeedPackage,
+  SpreiType,
+  TariffCatalog,
+} from '../types/pos';
 import {
   formatCompletionEstimate,
   formatIndonesianDateInfo,
@@ -34,6 +45,7 @@ import {
   getRoundedWeightPreview,
   MAX_LAUNDRY_WEIGHT_KG,
   normalizePhone,
+  parseRupiahInput,
   parseWeightInput,
   sanitizeWeightInput,
   toWhatsAppLink,
@@ -44,16 +56,36 @@ import { formatChecklistSummary } from '../utils/pickupAi';
 import {
   calculatePosPrice,
   DEFAULT_TARIFF_CATALOG,
+  formatSatuanItemDisplayName,
+  formatThousandsId,
   getActiveSpeedPackages,
   isWashModeAvailable,
+  parseFlexiblePillowcaseCount,
   resolveSafeSpeedPackage,
   SATUAN_CATALOG,
+  SATUAN_SIZE_OPTIONS,
+  serializeSelectedSatuanItems,
+  SPREI_TYPE_OPTIONS,
 } from '../utils/pricing';
 import { createOrder, fetchTariffCatalog } from '../services/posApi';
 import { ApiErrorShape } from '../lib/axios';
 import { saveOrderCashier } from '../utils/orderCashierStore';
+import { saveOrderItems } from '../utils/orderItemsStore';
 
 type AdditionalOption = 'TIDAK_ADA' | 'SETRIKA' | 'TREATMENT';
+
+interface PickupSatuanDraftItem {
+  draftKey: string;
+  itemId: string;
+  baseName: string;
+  name: string;
+  price: number;
+  quantity: number;
+  kind?: SatuanItemKind;
+  size?: SatuanSizeCode;
+  spreiType?: SpreiType;
+  pillowcaseCount?: number | null;
+}
 
 interface ReadyNoticeState {
   orderId: string;
@@ -115,10 +147,14 @@ export function AntreanPickUpPage(): JSX.Element {
   const [phoneError, setPhoneError] = useState<string | undefined>(undefined);
   const [speedPackage, setSpeedPackage] = useState<SpeedPackage>('REGULER');
   const [additionalOption, setAdditionalOption] = useState<AdditionalOption>('TIDAK_ADA');
-  const [satuanDraft, setSatuanDraft] = useState<
-    Array<{ itemId: string; name: string; price: number; quantity: number }>
-  >([]);
+  const [satuanDraft, setSatuanDraft] = useState<PickupSatuanDraftItem[]>([]);
   const [pickerItemId, setPickerItemId] = useState<string>(SATUAN_CATALOG[0].id);
+  const [pickerSize, setPickerSize] = useState<SatuanSizeCode | ''>('K');
+  const [pickerSpreiType, setPickerSpreiType] = useState<SpreiType>('BIASA');
+  const [pickerPillowcaseText, setPickerPillowcaseText] = useState<string>('');
+  const [pickerPrice, setPickerPrice] = useState<number>(0);
+  const [pickerPriceText, setPickerPriceText] = useState<string>('');
+  const [pickerError, setPickerError] = useState<string | undefined>(undefined);
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [qrOpen, setQrOpen] = useState<boolean>(false);
   const [readyNotice, setReadyNotice] = useState<ReadyNoticeState | null>(null);
@@ -154,11 +190,45 @@ export function AntreanPickUpPage(): JSX.Element {
 
   useEffect(() => {
     if (!selectedItem) return;
-    setSatuanDraft(selectedItem.detectedSatuan);
+    setSatuanDraft(
+      selectedItem.detectedSatuan.map((s, idx) => {
+        const catalogMeta = SATUAN_CATALOG.find((c) => c.id === s.itemId);
+        const sizeMatch = s.name.match(/\[(K|B|J)\]$/);
+        const parsedSize = sizeMatch ? (sizeMatch[1] as SatuanSizeCode) : undefined;
+        const parsedSpreiType: SpreiType | undefined =
+          catalogMeta?.kind === 'sprei'
+            ? /^Sprei Rample/i.test(s.name)
+              ? 'RAMPLE'
+              : 'BIASA'
+            : undefined;
+        const pillowMatch = s.name.match(/\((\d+)\s+Sarung Bantal\)/i);
+        const parsedPillowCount = pillowMatch ? Number.parseInt(pillowMatch[1], 10) : undefined;
+
+        return {
+          draftKey: `${s.itemId}-detected-${idx}`,
+          itemId: s.itemId,
+          baseName: catalogMeta?.name ?? s.name,
+          name: s.name,
+          price: 0,
+          quantity: Math.max(1, s.quantity),
+          kind: catalogMeta?.kind,
+          ...(parsedSize ? { size: parsedSize } : {}),
+          ...(parsedSpreiType ? { spreiType: parsedSpreiType } : {}),
+          ...(parsedPillowCount !== undefined ? { pillowcaseCount: parsedPillowCount } : {}),
+        };
+      })
+    );
     setWeightInput('');
     setWeightError(undefined);
     setCustomerPhoneDraft(selectedItem.customerPhone || '');
     setPhoneError(undefined);
+    setPickerItemId(SATUAN_CATALOG[0].id);
+    setPickerSize('K');
+    setPickerSpreiType('BIASA');
+    setPickerPillowcaseText('');
+    setPickerPrice(0);
+    setPickerPriceText('');
+    setPickerError(undefined);
     setSpeedPackage('REGULER');
     const hasStain = selectedItem.aiTags.some((t) =>
       /noda/i.test(t.label)
@@ -247,9 +317,13 @@ export function AntreanPickUpPage(): JSX.Element {
   const selectedSatuanEntries: SelectedSatuanItem[] = useMemo(
     () =>
       satuanDraft.map((s) => ({
-        item: { id: s.itemId, name: s.name, price: s.price },
+        item: { id: s.itemId, name: s.name, price: s.price, kind: s.kind },
+        baseName: s.baseName,
         quantity: s.quantity,
         subtotal: s.price * s.quantity,
+        ...(s.size ? { size: s.size } : {}),
+        ...(s.spreiType ? { spreiType: s.spreiType } : {}),
+        ...(s.pillowcaseCount !== undefined ? { pillowcaseCount: s.pillowcaseCount } : {}),
       })),
     [satuanDraft]
   );
@@ -304,25 +378,92 @@ export function AntreanPickUpPage(): JSX.Element {
     [validWeightKg, selectedSatuanEntries, washMode, speedPackage, tariffCatalog, hasTreatment]
   );
 
+  const activePickerItem = useMemo(
+    () => SATUAN_CATALOG.find((item) => item.id === pickerItemId) ?? SATUAN_CATALOG[0],
+    [pickerItemId]
+  );
+
+  const handlePickerItemChange = (nextItemId: string): void => {
+    setPickerItemId(nextItemId);
+    const nextItem = SATUAN_CATALOG.find((item) => item.id === nextItemId);
+    setPickerSize(nextItem?.kind === 'sized' ? 'K' : '');
+    setPickerSpreiType('BIASA');
+    setPickerPillowcaseText('');
+    setPickerError(undefined);
+  };
+
   const handleAddSatuanItem = (): void => {
-    const found = SATUAN_CATALOG.find((item) => item.id === pickerItemId);
+    const found = activePickerItem;
     if (!found) return;
+    if (found.kind === 'sized' && !pickerSize) {
+      setPickerError('Pilih ukuran (K/B/J) terlebih dahulu.');
+      return;
+    }
+    if (pickerPrice <= 0) {
+      setPickerError('Ketik harga per item terlebih dahulu.');
+      return;
+    }
+    setPickerError(undefined);
     if (!weightInput.trim()) {
       setWeightError(undefined);
     }
+
+    const spreiType = found.kind === 'sprei' ? pickerSpreiType : undefined;
+    const pillowcaseCount =
+      found.kind === 'sprei' ? parseFlexiblePillowcaseCount(pickerPillowcaseText) : undefined;
+    const size = found.kind === 'sized' && pickerSize ? pickerSize : undefined;
+    const displayName = formatSatuanItemDisplayName({
+      baseName: found.name,
+      kind: found.kind,
+      spreiType,
+      pillowcaseCount,
+      size,
+    });
+    const draftKey = [
+      found.id,
+      size ?? '',
+      spreiType ?? '',
+      pillowcaseCount ?? '',
+      pickerPrice,
+    ].join('|');
+
     setSatuanDraft((prev) => {
-      const existing = prev.find((p) => p.itemId === found.id);
+      const existing = prev.find((p) => p.draftKey === draftKey);
       if (existing) {
         return prev.map((p) =>
-          p.itemId === found.id ? { ...p, quantity: p.quantity + 1 } : p
+          p.draftKey === draftKey ? { ...p, quantity: p.quantity + 1 } : p
         );
       }
-      return [...prev, { itemId: found.id, name: found.name, price: found.price, quantity: 1 }];
+      return [
+        ...prev,
+        {
+          draftKey,
+          itemId: found.id,
+          baseName: found.name,
+          name: displayName,
+          price: pickerPrice,
+          quantity: 1,
+          kind: found.kind,
+          ...(size ? { size } : {}),
+          ...(spreiType ? { spreiType } : {}),
+          ...(pillowcaseCount !== undefined ? { pillowcaseCount } : {}),
+        },
+      ];
     });
+    setPickerPrice(0);
+    setPickerPriceText('');
+    setPickerPillowcaseText('');
   };
 
-  const handleRemoveSatuanItem = (itemId: string): void => {
-    setSatuanDraft((prev) => prev.filter((p) => p.itemId !== itemId));
+  const handleRemoveSatuanItem = (draftKey: string): void => {
+    setSatuanDraft((prev) => prev.filter((p) => p.draftKey !== draftKey));
+  };
+
+  const handleDraftItemPriceChange = (draftKey: string, raw: string): void => {
+    const numeric = parseRupiahInput(raw);
+    setSatuanDraft((prev) =>
+      prev.map((p) => (p.draftKey === draftKey ? { ...p, price: numeric } : p))
+    );
   };
 
   const handleSaveAndSendNota = async (): Promise<void> => {
@@ -360,6 +501,16 @@ export function AntreanPickUpPage(): JSX.Element {
     }
 
     setWeightError(undefined);
+    const unpricedSatuan = satuanDraft.find((item) => item.price <= 0);
+    if (unpricedSatuan) {
+      setPickerError(`Isi harga untuk ${unpricedSatuan.name} sebelum menerbitkan nota.`);
+      pushToast(
+        'error',
+        'Harga item satuan belum diisi',
+        `Lengkapi harga per item untuk ${unpricedSatuan.name} atau hapus item tersebut.`
+      );
+      return;
+    }
     if (weightInput.trim() && validWeightKg > 0) {
       setWeightInput(formatWeightId(validWeightKg));
     }
@@ -395,7 +546,9 @@ export function AntreanPickUpPage(): JSX.Element {
 
     const satuanNote =
       selectedSatuanEntries.length > 0
-        ? `[Satuan: ${selectedSatuanEntries.map((s) => `${s.item.name} x${s.quantity}`).join(', ')}]`
+        ? `[Satuan: ${selectedSatuanEntries
+            .map((s) => `${s.item.name} x${s.quantity} (${formatRupiah(s.item.price)})`)
+            .join(', ')}]`
         : '';
     const combinedNotes = [selectedItem.note, `Wadah: ${selectedItem.bagLabel}`, satuanNote]
       .filter(Boolean)
@@ -422,6 +575,13 @@ export function AntreanPickUpPage(): JSX.Element {
         weight_kg: clothingType === 'SATUAN' ? 0 : validWeightKg,
         satuan_price: pricing.combinedSatuanPrice,
         notes: combinedNotes || null,
+        ai_extracted_metadata:
+          selectedSatuanEntries.length > 0
+            ? {
+                satuan_items: serializeSelectedSatuanItems(selectedSatuanEntries),
+                dry_clean_items: [],
+              }
+            : null,
       });
       savedId = res.data.id;
       savedCode = res.data.order_code;
@@ -502,6 +662,7 @@ export function AntreanPickUpPage(): JSX.Element {
     });
 
     saveOrderCashier(savedId, user.name);
+    saveOrderItems(savedId, { selectedSatuan: selectedSatuanEntries, selectedDryClean: [] });
 
     const receiptUrl = `${window.location.origin}/nota/${encodeURIComponent(savedId)}`;
     const waText =
@@ -667,46 +828,129 @@ export function AntreanPickUpPage(): JSX.Element {
         />
       </div>
 
-      <div className="flex flex-col gap-2">
-        <FieldLabel htmlFor="pickup-satuan-picker">Item satuan</FieldLabel>
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-1.5">
+          <FieldLabel htmlFor="pickup-satuan-picker">Item satuan</FieldLabel>
+          <select
+            id="pickup-satuan-picker"
+            value={pickerItemId}
+            onChange={(event) => handlePickerItemChange(event.target.value)}
+            className="h-11 w-full min-w-0 rounded-inset border border-field bg-white px-3.5 text-base font-semibold text-ink focus-visible:border-brand-600 sm:text-ui"
+          >
+            {SATUAN_CATALOG.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {activePickerItem.kind === 'sized' && (
+          <div className="flex flex-col gap-1.5">
+            <FieldLabel>Ukuran</FieldLabel>
+            <Segmented<SatuanSizeCode>
+              value={pickerSize as SatuanSizeCode}
+              onChange={(val) => {
+                setPickerSize(val);
+                setPickerError(undefined);
+              }}
+              options={SATUAN_SIZE_OPTIONS}
+              ariaLabel="Ukuran item satuan"
+              size="sm"
+              className="w-full"
+            />
+          </div>
+        )}
+
+        {activePickerItem.kind === 'sprei' && (
+          <>
+            <div className="flex flex-col gap-1.5">
+              <FieldLabel>Jenis sprei</FieldLabel>
+              <Segmented<SpreiType>
+                value={pickerSpreiType}
+                onChange={setPickerSpreiType}
+                options={SPREI_TYPE_OPTIONS}
+                ariaLabel="Jenis sprei"
+                size="sm"
+                className="w-full"
+              />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <FieldLabel htmlFor="pickup-sprei-pillow">Jumlah Sarung Bantal</FieldLabel>
+              <Input
+                id="pickup-sprei-pillow"
+                type="text"
+                inputMode="numeric"
+                value={pickerPillowcaseText}
+                onChange={(event) => setPickerPillowcaseText(event.target.value.replace(/\D/g, ''))}
+                placeholder="0"
+                className="font-semibold tabular-nums"
+              />
+            </div>
+          </>
+        )}
+
+        <div className="flex flex-col gap-1.5">
+          <FieldLabel htmlFor="pickup-satuan-price">Harga per item</FieldLabel>
+          <Input
+            id="pickup-satuan-price"
+            type="text"
+            inputMode="numeric"
+            leadingIcon={<span className="text-sm font-semibold text-ink-3">Rp</span>}
+            value={pickerPriceText}
+            onChange={(event) => {
+              const numeric = parseRupiahInput(event.target.value);
+              setPickerPrice(numeric);
+              setPickerPriceText(formatThousandsId(numeric));
+              setPickerError(undefined);
+            }}
+            placeholder="Ketik harga"
+            className="font-semibold tabular-nums"
+            error={pickerError}
+          />
+        </div>
+
+        <Button variant="secondary" onClick={handleAddSatuanItem} className="w-full">
+          <Plus aria-hidden="true" />
+          Tambah
+        </Button>
+
         {satuanDraft.length > 0 && (
           <ul className="divide-y divide-ink/[0.06] rounded-inset border border-ink/[0.08]">
             {satuanDraft.map((s) => (
-              <li key={s.itemId} className="flex items-center gap-3 px-3.5 py-2.5 text-ui">
-                <span className="min-w-0 flex-1 truncate text-ink">
-                  {s.name} × {s.quantity}
-                </span>
-                <span className="font-semibold tabular-nums text-ink">{formatRupiah(s.price * s.quantity)}</span>
-                <button
-                  type="button"
-                  onClick={() => handleRemoveSatuanItem(s.itemId)}
-                  aria-label={`Hapus ${s.name}`}
-                  className="flex size-9 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 ease-out hover:bg-danger-soft hover:text-danger [&_svg]:size-4"
-                >
-                  <Trash2 />
-                </button>
+              <li key={s.draftKey} className="flex flex-col gap-2 px-3.5 py-2.5 text-ui">
+                <div className="flex items-center gap-3">
+                  <span className="min-w-0 flex-1 truncate text-ink">
+                    {s.quantity > 1 ? `${s.quantity} × ${s.name}` : s.name}
+                  </span>
+                  <span className="font-semibold tabular-nums text-ink">
+                    {formatRupiah(s.price * s.quantity)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSatuanItem(s.draftKey)}
+                    aria-label={`Hapus ${s.name}`}
+                    className="flex size-9 items-center justify-center rounded-full text-ink-3 transition-colors duration-150 ease-out hover:bg-danger-soft hover:text-danger [&_svg]:size-4"
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
+                {s.price <= 0 && (
+                  <Input
+                    type="text"
+                    inputMode="numeric"
+                    leadingIcon={<span className="text-sm font-semibold text-ink-3">Rp</span>}
+                    value={formatThousandsId(s.price)}
+                    onChange={(event) => handleDraftItemPriceChange(s.draftKey, event.target.value)}
+                    placeholder="Ketik harga per item"
+                    className="font-semibold tabular-nums"
+                  />
+                )}
               </li>
             ))}
           </ul>
         )}
-        <div className="flex items-center gap-2">
-          <select
-            id="pickup-satuan-picker"
-            value={pickerItemId}
-            onChange={(event) => setPickerItemId(event.target.value)}
-            className="h-11 min-w-0 flex-1 rounded-inset border border-field bg-white px-3 text-base text-ink focus-visible:border-brand-600 sm:text-ui"
-          >
-            {SATUAN_CATALOG.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name} ({formatRupiah(item.price)})
-              </option>
-            ))}
-          </select>
-          <Button variant="secondary" onClick={handleAddSatuanItem} className="shrink-0">
-            <Plus aria-hidden="true" />
-            Tambah
-          </Button>
-        </div>
       </div>
 
       <dl className="flex flex-col gap-2 border-t border-ink/[0.08] pt-4 text-ui tabular-nums text-ink-2">
@@ -715,25 +959,27 @@ export function AntreanPickUpPage(): JSX.Element {
             <dt>
               Kiloan {formatWeightId(validWeightKg)} kg × {formatRupiah(pricing.pricePerKg)}
             </dt>
-            <dd className="text-ink">{formatRupiah(pricing.rawKiloanPrice)}</dd>
+            <dd className="font-semibold text-ink">{formatRupiah(pricing.rawKiloanPrice)}</dd>
           </div>
         )}
         {pricing.additionalFee > 0 && (
           <div className="flex justify-between gap-4">
             <dt>Treatment noda / khusus</dt>
-            <dd className="text-ink">{formatRupiah(pricing.additionalFee)}</dd>
+            <dd className="font-semibold text-ink">{formatRupiah(pricing.additionalFee)}</dd>
           </div>
         )}
-        {pricing.combinedSatuanPrice > 0 && (
-          <div className="flex justify-between gap-4">
-            <dt>Satuan</dt>
-            <dd className="text-ink">{formatRupiah(pricing.combinedSatuanPrice)}</dd>
+        {selectedSatuanEntries.map((entry, idx) => (
+          <div key={`${entry.item.id}-${idx}`} className="flex justify-between gap-4">
+            <dt className="min-w-0 truncate">
+              {entry.quantity > 1 ? `${entry.quantity} × ${entry.item.name}` : entry.item.name}
+            </dt>
+            <dd className="shrink-0 font-semibold text-ink">{formatRupiah(entry.subtotal)}</dd>
           </div>
-        )}
+        ))}
         {pricing.roundingDelta !== 0 && (
           <div className="flex justify-between gap-4">
             <dt>Pembulatan</dt>
-            <dd className="text-ink">{formatRupiah(pricing.roundingDelta)}</dd>
+            <dd className="font-semibold text-ink">{formatRupiah(pricing.roundingDelta)}</dd>
           </div>
         )}
         <div className="mt-1 flex items-baseline justify-between gap-4 text-ink">

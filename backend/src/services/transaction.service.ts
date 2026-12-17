@@ -38,7 +38,7 @@ export interface PaymentRecordResult {
 
 type DbClient = Prisma.TransactionClient | PrismaClient;
 
-const MAX_CONFLICT_ATTEMPTS = 5;
+const MAX_CONFLICT_ATTEMPTS = 8;
 const DEFAULT_LEDGER_RANGE_DAYS = 30;
 
 const formatRupiah = (value: number): string => `Rp${value.toLocaleString('id-ID')}`;
@@ -53,6 +53,9 @@ const isIdempotencyKeyConflict = (err: unknown): boolean => {
   const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target ?? '');
   return target.includes('idempotency_key');
 };
+
+const waitBeforeConflictRetry = (attempt: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, attempt * 15 + Math.floor(Math.random() * 25)));
 
 export const isSamePaymentPayload = (
   existing: Pick<Transaction, 'order_id' | 'payment_method' | 'amount'>,
@@ -122,7 +125,10 @@ export const recordPayment = async (
         const replayed = await resolveIdempotentReplay(idempotencyKey, input, prisma);
         if (replayed) return replayed;
       }
-      if (isSerializationConflict(err) && attempt < MAX_CONFLICT_ATTEMPTS) continue;
+      if (isSerializationConflict(err) && attempt < MAX_CONFLICT_ATTEMPTS) {
+        await waitBeforeConflictRetry(attempt);
+        continue;
+      }
       throw err;
     }
   }

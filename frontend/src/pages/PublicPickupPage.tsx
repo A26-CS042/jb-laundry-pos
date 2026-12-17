@@ -4,18 +4,39 @@ import { AnimatePresence, motion } from 'motion/react';
 import { Check, CheckCircle2, Home, MapPin, MessageCircle, NotebookPen, Phone, Store, User } from 'lucide-react';
 import { Button } from '../components/ui/button';
 import { Input } from '../components/ui/input';
+import { Segmented } from '../components/ui/segmented';
 import { Stepper } from '../components/ui/stepper';
 import { RevealGroup, RevealItem } from '../components/ui/reveal';
 import { Wordmark } from '../components/brand/Wordmark';
 import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
-import { ChatPrefillData, PickupBagType, PickupLocationType, PickupQueueItem } from '../types/pos';
+import {
+  ChatPrefillData,
+  PickupBagType,
+  PickupLocationType,
+  PickupQueueItem,
+  SatuanSizeCode,
+  SpreiType,
+} from '../types/pos';
 import {
   normalizePhone,
   toWhatsAppLink,
   validateIndonesianPhone08,
 } from '../utils/format';
-import { parsePickupNoteLocally, formatChecklistSummary, PICKUP_BAG_OPTIONS, PICKUP_CLOTHING_ITEMS, PICKUP_LOCATION_OPTIONS } from '../utils/pickupAi';
+import {
+  parsePickupNoteLocally,
+  formatChecklistSummary,
+  PICKUP_BAG_OPTIONS,
+  PICKUP_CLOTHING_ITEMS,
+  PICKUP_LOCATION_OPTIONS,
+  PICKUP_SATUAN_ITEMS,
+} from '../utils/pickupAi';
+import {
+  formatSatuanItemDisplayName,
+  parseFlexiblePillowcaseCount,
+  SATUAN_SIZE_OPTIONS,
+  SPREI_TYPE_OPTIONS,
+} from '../utils/pricing';
 import { ApiErrorShape } from '../lib/axios';
 import { OUTLET_WA_PHONE } from '../config/outlet';
 
@@ -24,6 +45,13 @@ interface PublicPickupLocationState {
 }
 
 type FieldErrors = Partial<Record<'name' | 'phone' | 'address', string>>;
+
+interface PickupSatuanInputState {
+  quantity: number;
+  size?: SatuanSizeCode | '';
+  spreiType?: SpreiType;
+  pillowcaseCountText?: string;
+}
 
 const LOCATION_ICONS: Record<PickupLocationType, typeof MapPin> = {
   POS_WISMA_SANI: MapPin,
@@ -73,14 +101,75 @@ export function PublicPickupPage(): JSX.Element {
   );
   const [bagType, setBagType] = useState<PickupBagType>('TOTEBAG_JB');
   const [quantities, setQuantities] = useState<Record<string, number>>({});
+  const [satuanEntries, setSatuanEntries] = useState<Record<string, PickupSatuanInputState>>({});
+  const [satuanErrors, setSatuanErrors] = useState<Record<string, string>>({});
   const [note, setNote] = useState<string>(chatPrefill?.note ?? '');
   const [errors, setErrors] = useState<FieldErrors>({});
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submittedItem, setSubmittedItem] = useState<PickupQueueItem | null>(null);
 
+  const updateSatuanEntry = (itemId: string, patch: Partial<PickupSatuanInputState>): void => {
+    setSatuanErrors((prev) => {
+      if (!prev[itemId]) return prev;
+      const next = { ...prev };
+      delete next[itemId];
+      return next;
+    });
+    setSatuanEntries((prev) => {
+      const current = prev[itemId] ?? { quantity: 0 };
+      const nextQuantity =
+        patch.quantity !== undefined ? Math.max(0, patch.quantity) : current.quantity;
+      return {
+        ...prev,
+        [itemId]: {
+          ...current,
+          ...patch,
+          quantity: nextQuantity,
+        },
+      };
+    });
+  };
+
+  const selectedSatuanItems = useMemo(() => {
+    return PICKUP_SATUAN_ITEMS.filter((item) => (satuanEntries[item.id]?.quantity ?? 0) > 0).map(
+      (item) => {
+        const entry = satuanEntries[item.id];
+        const quantity = entry?.quantity ?? 0;
+        const spreiType = item.kind === 'sprei' ? (entry?.spreiType ?? 'BIASA') : undefined;
+        const pillowcaseCount =
+          item.kind === 'sprei' ? parseFlexiblePillowcaseCount(entry?.pillowcaseCountText) : undefined;
+        const size = item.kind === 'sized' && entry?.size ? entry.size : undefined;
+        const displayName = formatSatuanItemDisplayName({
+          baseName: item.name,
+          kind: item.kind,
+          spreiType,
+          pillowcaseCount,
+          size,
+        });
+        return {
+          id: item.id,
+          kind: item.kind,
+          baseName: item.name,
+          displayName,
+          quantity,
+          size,
+          spreiType,
+          pillowcaseCount,
+        };
+      }
+    );
+  }, [satuanEntries]);
+
+  const totalSatuanCount = useMemo(
+    () => selectedSatuanItems.reduce((sum, item) => sum + item.quantity, 0),
+    [selectedSatuanItems]
+  );
+
   const totalPieces = useMemo(
-    () => PICKUP_CLOTHING_ITEMS.reduce((sum, item) => sum + (quantities[item.id] ?? 0), 0),
-    [quantities]
+    () =>
+      PICKUP_CLOTHING_ITEMS.reduce((sum, item) => sum + (quantities[item.id] ?? 0), 0) +
+      totalSatuanCount,
+    [quantities, totalSatuanCount]
   );
   const activeBagLabel = PICKUP_BAG_OPTIONS.find((b) => b.value === bagType)?.label ?? 'Totebag JB Laundry';
   const displayLocation =
@@ -120,12 +209,65 @@ export function PublicPickupPage(): JSX.Element {
       return;
     }
 
-    const { detectedSatuan, aiTags } = parsePickupNoteLocally(note, locationType);
-    const checklist = PICKUP_CLOTHING_ITEMS.map((item) => ({
-      id: item.id,
-      label: item.label,
-      quantity: quantities[item.id] ?? 0,
-    })).filter((item) => item.quantity > 0);
+    const nextSatuanErrors: Record<string, string> = {};
+    for (const s of selectedSatuanItems) {
+      if (s.kind === 'sized' && !s.size) {
+        nextSatuanErrors[s.id] = 'Pilih ukuran (K/B/J) terlebih dahulu.';
+      }
+    }
+    setSatuanErrors(nextSatuanErrors);
+    if (Object.keys(nextSatuanErrors).length > 0) {
+      const firstErrorId = Object.keys(nextSatuanErrors)[0];
+      document
+        .getElementById(`pickup-satuan-${firstErrorId}`)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      pushToast('error', 'Ukuran item belum dipilih', 'Pilih ukuran (K/B/J) untuk item yang dipilih.');
+      return;
+    }
+
+    const { detectedSatuan: noteDetectedSatuan, aiTags: noteAiTags } = parsePickupNoteLocally(
+      note,
+      locationType
+    );
+    const formDetectedSatuan = selectedSatuanItems.map((s) => ({
+      itemId: s.id,
+      name: s.displayName,
+      price: 0,
+      quantity: s.quantity,
+    }));
+    const formIds = new Set(formDetectedSatuan.map((s) => s.itemId));
+    const mergedDetectedSatuan = [
+      ...formDetectedSatuan,
+      ...noteDetectedSatuan.filter((n) => !formIds.has(n.itemId)),
+    ];
+
+    const formSatuanTags = selectedSatuanItems.map((s) => ({
+      label: `${s.quantity} ${s.displayName}`,
+      variant: 'info' as const,
+      kind: 'satuan' as const,
+    }));
+    const formBaseLower = selectedSatuanItems.map((s) => s.baseName.toLowerCase());
+    const mergedAiTags = [
+      ...formSatuanTags,
+      ...noteAiTags.filter((tag) => {
+        if (tag.kind !== 'satuan') return true;
+        const lowerTag = tag.label.toLowerCase();
+        return !formBaseLower.some((base) => lowerTag.includes(base));
+      }),
+    ].slice(0, 20);
+
+    const checklist = [
+      ...PICKUP_CLOTHING_ITEMS.map((item) => ({
+        id: item.id,
+        label: item.label,
+        quantity: quantities[item.id] ?? 0,
+      })).filter((item) => item.quantity > 0),
+      ...selectedSatuanItems.map((s) => ({
+        id: s.id,
+        label: s.displayName,
+        quantity: s.quantity,
+      })),
+    ];
 
     setIsSubmitting(true);
     try {
@@ -138,9 +280,9 @@ export function PublicPickupPage(): JSX.Element {
         bag_label: activeBagLabel,
         checklist,
         total_pieces: totalPieces,
-        detected_satuan: detectedSatuan,
+        detected_satuan: mergedDetectedSatuan,
         note: note.trim(),
-        ai_tags: aiTags,
+        ai_tags: mergedAiTags,
         source: 'PUBLIC_FORM',
       });
 
@@ -162,6 +304,8 @@ export function PublicPickupPage(): JSX.Element {
   const resetForm = (): void => {
     setSubmittedItem(null);
     setQuantities({});
+    setSatuanEntries({});
+    setSatuanErrors({});
     setNote('');
     setErrors({});
   };
@@ -459,11 +603,148 @@ export function PublicPickupPage(): JSX.Element {
                     </div>
                   );
                 })}
+
+                {PICKUP_SATUAN_ITEMS.filter(
+                  (item) => item.kind !== 'sprei' && item.kind !== 'sized'
+                ).map((item) => {
+                  const qty = satuanEntries[item.id]?.quantity ?? 0;
+                  return (
+                    <div key={item.id} id={`pickup-satuan-${item.id}`} className="flex min-w-0 flex-col gap-1.5">
+                      <span className={cn('truncate text-[13px] font-semibold', qty > 0 ? 'text-ink' : 'text-ink-2')}>
+                        {item.name}
+                      </span>
+                      <Stepper
+                        value={qty}
+                        itemLabel={item.name}
+                        className="w-full"
+                        onChange={(next) => updateSatuanEntry(item.id, { quantity: next })}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 grid grid-cols-1 items-start gap-3 sm:grid-cols-2">
+                {PICKUP_SATUAN_ITEMS.filter(
+                  (item) => item.kind === 'sprei' || item.kind === 'sized'
+                ).map((item) => {
+                  const entry = satuanEntries[item.id];
+                  const qty = entry?.quantity ?? 0;
+                  const itemError = satuanErrors[item.id];
+                  return (
+                    <div
+                      key={item.id}
+                      id={`pickup-satuan-${item.id}`}
+                      className={cn(
+                        'flex flex-col gap-2.5 rounded-inset border bg-white px-4 py-3.5 transition-colors',
+                        itemError
+                          ? 'border-danger'
+                          : qty > 0
+                          ? 'border-brand-600 ring-1 ring-brand-600/15'
+                          : 'border-ink/10'
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="truncate text-[14px] font-semibold text-ink">
+                          {item.name}
+                        </span>
+                        <Stepper
+                          value={qty}
+                          itemLabel={item.name}
+                          onChange={(next) =>
+                            updateSatuanEntry(item.id, {
+                              quantity: next,
+                              ...(item.kind === 'sprei' && next > 0
+                                ? { spreiType: entry?.spreiType ?? 'BIASA' }
+                                : {}),
+                            })
+                          }
+                        />
+                      </div>
+
+                      {item.kind === 'sprei' && (
+                        <>
+                          <div className="flex flex-col gap-1">
+                            <span className="text-[13px] font-semibold text-ink-2">
+                              Jenis sprei
+                            </span>
+                            <Segmented<SpreiType>
+                              value={entry?.spreiType ?? 'BIASA'}
+                              onChange={(val) =>
+                                updateSatuanEntry(item.id, {
+                                  spreiType: val,
+                                  ...(qty === 0 ? { quantity: 1 } : {}),
+                                })
+                              }
+                              options={SPREI_TYPE_OPTIONS}
+                              ariaLabel={`Jenis sprei ${item.name}`}
+                              size="sm"
+                              className="w-full bg-canvas"
+                            />
+                          </div>
+
+                          <div className="flex flex-col gap-1">
+                            <label
+                              htmlFor="pickup-sprei-pillow"
+                              className="text-[13px] font-semibold text-ink-2"
+                            >
+                              Jumlah Sarung Bantal
+                            </label>
+                            <Input
+                              id="pickup-sprei-pillow"
+                              type="text"
+                              inputMode="numeric"
+                              value={entry?.pillowcaseCountText ?? ''}
+                              onChange={(event) => {
+                                const digits = event.target.value.replace(/\D/g, '');
+                                updateSatuanEntry(item.id, {
+                                  pillowcaseCountText: digits,
+                                  ...(digits.length > 0 && qty === 0
+                                    ? {
+                                        quantity: 1,
+                                        spreiType: entry?.spreiType ?? 'BIASA',
+                                      }
+                                    : {}),
+                                });
+                              }}
+                              placeholder="0"
+                              className="font-semibold tabular-nums"
+                            />
+                          </div>
+                        </>
+                      )}
+
+                      {item.kind === 'sized' && (
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[13px] font-semibold text-ink-2">Ukuran</span>
+                          <Segmented<SatuanSizeCode>
+                            value={(entry?.size ?? '') as SatuanSizeCode}
+                            onChange={(val) =>
+                              updateSatuanEntry(item.id, {
+                                size: val,
+                                ...(qty === 0 ? { quantity: 1 } : {}),
+                              })
+                            }
+                            options={SATUAN_SIZE_OPTIONS}
+                            ariaLabel={`Ukuran ${item.name}`}
+                            size="sm"
+                            className="w-full bg-canvas"
+                          />
+                          {itemError && (
+                            <p className="text-caption font-semibold text-danger" role="alert">
+                              {itemError}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </section>
 
             <section aria-labelledby="pickup-note-title">
-              <SectionHeading id="pickup-note-title" title="Catatan khusus" hint="Item satuan (sprei, bed cover) atau permintaan khusus." />
+              <SectionHeading id="pickup-note-title" title="Catatan khusus" hint="Permintaan khusus untuk pencucian." />
               <label htmlFor="pickup-note" className="sr-only">
                 Catatan untuk kasir
               </label>
@@ -472,7 +753,7 @@ export function PublicPickupPage(): JSX.Element {
                 rows={3}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
-                placeholder="Contoh: ada 1 sprei, baju putih dipisah."
+                placeholder="Contoh: baju putih dipisah, ada noda kopi di kerah."
                 className="min-h-[96px] w-full rounded-inset border border-field bg-white px-4 py-3 text-base leading-6 text-ink transition-[border-color,box-shadow] duration-150 ease-out placeholder:text-ink-3 focus-visible:border-brand-600 focus-visible:shadow-[0_0_0_3px_rgba(35,100,180,0.18)] focus-visible:outline-none sm:text-[15px]"
               />
               <p className="mt-2 flex items-center gap-2 text-caption text-ink-3">

@@ -39,6 +39,7 @@ import {
   PredictChurnResponse,
   RoundingMode,
   RoundingRule,
+  SerializedReceiptSatuanItem,
   SpeedPackage,
   TariffCatalog,
   TransactionLedgerItem,
@@ -687,6 +688,8 @@ export interface BackendPublicReceipt {
     kiloan_subtotal: number;
     additional_fee: number;
     satuan_price: number;
+    satuan_items?: SerializedReceiptSatuanItem[];
+    dry_clean_items?: SerializedReceiptSatuanItem[];
     total_price: number;
   };
   payment: {
@@ -726,6 +729,8 @@ export interface BackendPublicOrderTrack {
     kiloan_subtotal: number;
     additional_fee: number;
     satuan_price: number;
+    satuan_items?: SerializedReceiptSatuanItem[];
+    dry_clean_items?: SerializedReceiptSatuanItem[];
     total_price: number;
   };
   payment: {

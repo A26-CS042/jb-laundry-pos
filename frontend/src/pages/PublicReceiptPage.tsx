@@ -23,6 +23,8 @@ import { uiStatusMeta } from '../utils/orderStatus';
 import { fetchPublicReceipt } from '../services/posApi';
 import { downloadReceiptPdf } from '../utils/pdfReceipt';
 import { getSavedOrderCashier } from '../utils/orderCashierStore';
+import { getSavedOrderItems } from '../utils/orderItemsStore';
+import { deserializeReceiptSatuanItems } from '../utils/pricing';
 import { OUTLET_ADDRESS, OUTLET_HOURS, OUTLET_WA_DISPLAY, OUTLET_WA_PHONE } from '../config/outlet';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -186,6 +188,28 @@ export function PublicReceiptPage(): JSX.Element {
         const resolvedCashier =
           remote.cashier_name || getSavedOrderCashier(remote.id) || prevCashier || 'Kasir JB Laundry';
 
+        const remoteSatuan = deserializeReceiptSatuanItems(remote.pricing.satuan_items);
+        const remoteDryClean = deserializeReceiptSatuanItems(remote.pricing.dry_clean_items);
+        const savedLocal =
+          remoteSatuan.length === 0 && remoteDryClean.length === 0
+            ? getSavedOrderItems(remote.id)
+            : null;
+        const resolvedSatuan =
+          remoteSatuan.length > 0
+            ? remoteSatuan
+            : prev?.selectedSatuan?.length
+            ? prev.selectedSatuan
+            : savedLocal?.selectedSatuan ?? [];
+        const resolvedDryClean =
+          remoteDryClean.length > 0
+            ? remoteDryClean
+            : prev?.selectedDryClean?.length
+            ? prev.selectedDryClean
+            : savedLocal?.selectedDryClean ?? [];
+        const itemizedTotal =
+          resolvedSatuan.reduce((sum, entry) => sum + entry.subtotal, 0) +
+          resolvedDryClean.reduce((sum, entry) => sum + entry.subtotal, 0);
+
         return {
           id: remote.id,
           orderCode: remote.order_code,
@@ -201,10 +225,10 @@ export function PublicReceiptPage(): JSX.Element {
           pricePerKg: remote.pricing.price_per_kg,
           rawKiloanPrice: remote.pricing.kiloan_subtotal,
           additionalFee: remote.pricing.additional_fee,
-          customSatuanPrice: remote.pricing.satuan_price,
-          selectedSatuan: prev?.selectedSatuan ?? [],
-          customDryCleanPrice: prev?.customDryCleanPrice ?? 0,
-          selectedDryClean: prev?.selectedDryClean ?? [],
+          customSatuanPrice: Math.max(0, remote.pricing.satuan_price - itemizedTotal),
+          selectedSatuan: resolvedSatuan,
+          customDryCleanPrice: 0,
+          selectedDryClean: resolvedDryClean,
           subtotalRaw: remote.pricing.total_price,
           roundingDelta: 0,
           totalPrice: remote.pricing.total_price,
@@ -486,18 +510,6 @@ export function PublicReceiptPage(): JSX.Element {
                       {formatRupiah(order.totalPrice)}
                     </dd>
                   </div>
-                  {order.paymentStatus === 'PAID' && order.paymentMethod === 'CASH' && order.cashReceived > 0 && (
-                    <>
-                      <div className="mt-1 flex justify-between">
-                        <dt>Dibayar tunai</dt>
-                        <dd>{formatRupiah(order.cashReceived)}</dd>
-                      </div>
-                      <div className="flex justify-between">
-                        <dt>Kembalian</dt>
-                        <dd>{formatRupiah(order.changeAmount)}</dd>
-                      </div>
-                    </>
-                  )}
                   {order.paymentStatus === 'UNPAID' && amountDue > 0 && (
                     <div className="mt-1 flex justify-between font-semibold text-warning">
                       <dt>Sisa tagihan saat ambil</dt>

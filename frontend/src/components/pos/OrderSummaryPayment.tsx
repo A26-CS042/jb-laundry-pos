@@ -173,7 +173,7 @@ export function OrderSummaryPayment({
             <p className="text-[13px] text-slate-400 py-2">
               {serviceTab === 'KILOAN'
                 ? 'Masukkan berat cucian atau pilih item satuan untuk melihat rincian tagihan.'
-                : 'Pilih minimal 1 item satuan atau masukkan nominal manual untuk menghitung tagihan.'}
+                : 'Pilih minimal 1 item satuan atau dry clean dan isi harga per item.'}
             </p>
           ) : (
             <>

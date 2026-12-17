@@ -2,115 +2,234 @@ import React, { useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { Badge } from '../ui/badge';
 import { Input } from '../ui/input';
+import { Segmented } from '../ui/segmented';
 import { Stepper } from '../ui/stepper';
 import { cn } from '../../lib/utils';
-import { SatuanCatalogItem, ServiceTab } from '../../types/pos';
-import { formatRupiah } from '../../utils/format';
+import {
+  SatuanCatalogItem,
+  SatuanItemInputState,
+  SatuanSizeCode,
+  SelectedSatuanItem,
+  ServiceTab,
+  SpreiType,
+} from '../../types/pos';
+import { formatRupiah, parseRupiahInput } from '../../utils/format';
+import {
+  formatThousandsId,
+  SATUAN_SIZE_OPTIONS,
+  SPREI_TYPE_OPTIONS,
+} from '../../utils/pricing';
+
+export interface SatuanItemFieldError {
+  price?: string;
+  size?: string;
+}
 
 export interface SatuanItemsCardProps {
   serviceTab: ServiceTab;
   catalog: SatuanCatalogItem[];
-  quantities: Record<string, number>;
-  customSatuanText: string;
-  customSatuanPrice: number;
+  entries: Record<string, SatuanItemInputState>;
+  selectedItems: SelectedSatuanItem[];
+  sectionSubtotal: number;
   error?: string;
+  itemErrors?: Record<string, SatuanItemFieldError>;
   title?: string;
+  subtitle?: string;
+  summaryTitle?: string;
   sectionId?: string;
   headingId?: string;
-  customInputId?: string;
-  customLabel?: string;
-  customHelperText?: string;
   showTambahanOnKiloan?: boolean;
-  onQuantityChange: (itemId: string, nextQty: number) => void;
-  onCustomSatuanChange: (raw: string) => void;
+  onEntryChange: (itemId: string, patch: Partial<SatuanItemInputState>) => void;
 }
 
 export function SatuanItemsCard({
   serviceTab,
   catalog,
-  quantities,
-  customSatuanText,
-  customSatuanPrice,
+  entries,
+  selectedItems,
+  sectionSubtotal,
   error,
-  title = 'Item Satuan',
+  itemErrors,
+  title = 'Item satuan',
+  subtitle = 'Harga diketik manual per item, sesuai bahan dan ukuran.',
+  summaryTitle = 'Ringkasan nota',
   sectionId = 'section-item-satuan',
   headingId = 'heading-item-satuan',
-  customInputId = 'custom-satuan-price',
-  customLabel = 'Nominal satuan lainnya / manual (opsional)',
-  customHelperText = 'Untuk item satuan di luar daftar (karpet, boneka, dll.).',
   showTambahanOnKiloan = true,
-  onQuantityChange,
-  onCustomSatuanChange,
+  onEntryChange,
 }: SatuanItemsCardProps): JSX.Element {
   const [showAllMobile, setShowAllMobile] = useState<boolean>(false);
 
-  const totalPresetCount = catalog.reduce((sum, item) => sum + (quantities[item.id] ?? 0), 0);
-  const totalBadgeCount = totalPresetCount + (customSatuanPrice > 0 ? 1 : 0);
+  const totalItemCount = catalog.reduce(
+    (sum, item) => sum + (entries[item.id]?.quantity ?? 0),
+    0
+  );
 
   return (
     <section
       id={sectionId}
       aria-labelledby={headingId}
       className={cn(
-        'bg-white border rounded-xl p-4 lg:p-6 flex flex-col gap-4',
+        'bg-white border rounded-2xl p-4 lg:p-6 flex flex-col gap-3',
         error ? 'border-rose-400' : 'border-slate-200'
       )}
     >
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <h2 id={headingId} className="text-base font-semibold text-slate-900 leading-[22.4px]">
-          {title}{' '}
-          {showTambahanOnKiloan && serviceTab === 'KILOAN' && (
-            <span className="text-sm font-medium text-slate-500">(tambahan)</span>
-          )}
-        </h2>
-        <Badge variant="neutral" className="tabular-nums">
-          {totalBadgeCount} item dipilih
-        </Badge>
+      <div className="flex flex-col gap-1">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <h2 id={headingId} className="text-lg font-bold text-ink leading-snug">
+            {title}{' '}
+            {showTambahanOnKiloan && serviceTab === 'KILOAN' && (
+              <span className="text-sm font-medium text-ink-3">(tambahan)</span>
+            )}
+          </h2>
+          <Badge variant="neutral" className="tabular-nums">
+            {totalItemCount} item dipilih
+          </Badge>
+        </div>
+        <p className="text-sm text-ink-3 leading-snug">{subtitle}</p>
       </div>
 
       {error && (
-        <p className="text-xs font-medium text-rose-600 -mt-1" role="alert">
+        <p className="text-xs font-medium text-rose-600" role="alert">
           {error}
         </p>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
         {catalog.map((item) => {
-          const qty = quantities[item.id] ?? 0;
+          const entry = entries[item.id];
+          const qty = entry?.quantity ?? 0;
           const isSelected = qty > 0;
           const visibleOnMobile = showAllMobile || Boolean(item.mobileFeatured) || isSelected;
+          const fieldErr = itemErrors?.[item.id];
+          const priceInputId = `${sectionId}-${item.id}-price`;
+          const pillowInputId = `${sectionId}-${item.id}-pillow`;
 
           return (
             <div
               key={item.id}
               className={cn(
-                'min-h-[62px] rounded-lg border px-3 py-2.5 items-center justify-between gap-3 transition-colors',
+                'rounded-inset border bg-white px-4 py-3.5 flex-col gap-2.5 transition-colors',
                 visibleOnMobile ? 'flex' : 'hidden sm:flex',
                 isSelected
-                  ? 'bg-brand-50 border-brand-600'
-                  : 'bg-white border-slate-200 hover:border-slate-300'
+                  ? 'border-brand-600 ring-1 ring-brand-600/15'
+                  : 'border-slate-200 hover:border-slate-300'
               )}
             >
-              <div className="min-w-0 flex flex-col">
-                <span className="text-sm font-semibold text-slate-900 leading-[21px] truncate">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[15px] font-semibold text-ink leading-snug truncate">
                   {item.name}
                 </span>
-                <span className="text-xs text-slate-500 leading-[18px] tabular-nums">
-                  {formatRupiah(item.price)} / item
-                </span>
+
+                <Stepper
+                  value={qty}
+                  onChange={(next) =>
+                    onEntryChange(item.id, {
+                      quantity: next,
+                      ...(item.kind === 'sprei' && next > 0
+                        ? { spreiType: entry?.spreiType ?? 'BIASA' }
+                        : {}),
+                    })
+                  }
+                  itemLabel={item.name}
+                />
               </div>
 
-              <Stepper
-                value={qty}
-                onChange={(next) => onQuantityChange(item.id, next)}
-                itemLabel={item.name}
-              />
+              {item.kind === 'sprei' && (
+                <>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-[13px] font-semibold text-ink-2">Jenis sprei</span>
+                    <Segmented<SpreiType>
+                      value={entry?.spreiType ?? 'BIASA'}
+                      onChange={(val) => onEntryChange(item.id, { spreiType: val })}
+                      options={SPREI_TYPE_OPTIONS}
+                      ariaLabel={`Jenis sprei ${item.name}`}
+                      size="sm"
+                      className="w-full bg-canvas"
+                    />
+                  </div>
+
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor={pillowInputId}
+                      className="text-[13px] font-semibold text-ink-2"
+                    >
+                      Jumlah Sarung Bantal
+                    </label>
+                    <Input
+                      id={pillowInputId}
+                      type="text"
+                      inputMode="numeric"
+                      value={entry?.pillowcaseCountText ?? ''}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/\D/g, '');
+                        onEntryChange(item.id, { pillowcaseCountText: digits });
+                      }}
+                      placeholder="0"
+                      className="font-semibold tabular-nums"
+                    />
+                  </div>
+                </>
+              )}
+
+              {item.kind === 'sized' && (
+                <div className="flex flex-col gap-1">
+                  <span className="text-[13px] font-semibold text-ink-2">Ukuran</span>
+                  <Segmented<SatuanSizeCode>
+                    value={(entry?.size ?? '') as SatuanSizeCode}
+                    onChange={(val) => onEntryChange(item.id, { size: val })}
+                    options={SATUAN_SIZE_OPTIONS}
+                    ariaLabel={`Ukuran ${item.name}`}
+                    size="sm"
+                    className="w-full bg-canvas"
+                  />
+                  {fieldErr?.size && (
+                    <p className="text-caption font-semibold text-danger" role="alert">
+                      {fieldErr.size}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor={priceInputId}
+                  className="text-[13px] font-semibold text-ink-2"
+                >
+                  Harga per item
+                </label>
+                <Input
+                  id={priceInputId}
+                  type="text"
+                  inputMode="numeric"
+                  leadingIcon={<span className="text-sm font-semibold text-ink-3">Rp</span>}
+                  value={entry?.priceText ?? ''}
+                  onChange={(e) => {
+                    const numeric = parseRupiahInput(e.target.value);
+                    onEntryChange(item.id, {
+                      unitPrice: numeric,
+                      priceText: formatThousandsId(numeric),
+                      ...(numeric > 0 && qty === 0
+                        ? {
+                            quantity: 1,
+                            ...(item.kind === 'sprei'
+                              ? { spreiType: entry?.spreiType ?? 'BIASA' }
+                              : {}),
+                          }
+                        : {}),
+                    });
+                  }}
+                  placeholder="Ketik harga"
+                  className="font-semibold tabular-nums"
+                  error={fieldErr?.price}
+                />
+              </div>
             </div>
           );
         })}
       </div>
 
-      {/* Tombol lihat semua item di mobile sesuai mockup Mobile 390 */}
+      {/* Tombol lihat semua item di mobile */}
       <div className="sm:hidden flex">
         <button
           type="button"
@@ -131,31 +250,31 @@ export function SatuanItemsCard({
         </button>
       </div>
 
-      {/* Input Nominal Satuan Manual Opsional (CS042-38 / CS042-39) */}
-      <div className="pt-2 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <label
-            htmlFor={customInputId}
-            className="text-[13px] font-semibold text-slate-700 block"
-          >
-            {customLabel}
-          </label>
-          <p className="text-xs text-slate-500 leading-[18px]">
-            {customHelperText}
-          </p>
+      {/* Ringkasan nota inline (Figma Input satuan kasir v2) */}
+      {selectedItems.length > 0 && (
+        <div className="rounded-inset bg-canvas px-4 py-3.5 flex flex-col gap-2 text-ink">
+          <p className="text-sm font-semibold text-ink">{summaryTitle}</p>
+          {selectedItems.map((entry) => (
+            <div
+              key={entry.item.id}
+              className="flex items-center justify-between gap-3 text-sm leading-snug"
+            >
+              <span className="text-ink min-w-0">
+                {entry.quantity > 1 ? `${entry.quantity} × ${entry.item.name}` : entry.item.name}
+              </span>
+              <span className="font-semibold tabular-nums text-ink shrink-0">
+                {formatRupiah(entry.subtotal)}
+              </span>
+            </div>
+          ))}
+          <div className="flex items-baseline justify-between gap-3 pt-1">
+            <span className="text-base font-bold text-ink">Total</span>
+            <span className="text-2xl font-extrabold tabular-nums text-ink leading-none">
+              {formatRupiah(sectionSubtotal)}
+            </span>
+          </div>
         </div>
-        <div className="w-full sm:w-[200px] shrink-0">
-          <Input
-            id={customInputId}
-            type="text"
-            inputMode="numeric"
-            value={customSatuanText}
-            onChange={(e) => onCustomSatuanChange(e.target.value)}
-            placeholder="Rp0"
-            className="tabular-nums"
-          />
-        </div>
-      </div>
+      )}
     </section>
   );
 }

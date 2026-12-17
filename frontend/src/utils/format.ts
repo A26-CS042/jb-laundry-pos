@@ -463,9 +463,6 @@ export function buildWhatsAppReceiptText(params: BuildReceiptTextParams): string
 
   if (params.paymentStatus === 'PAID') {
     lines.push(`Status: *LUNAS* (${getPaymentMethodLabel(params.paymentMethod)})`);
-    if (params.paymentMethod === 'CASH' && params.cashReceived && params.cashReceived > 0) {
-      lines.push(`Diterima: ${formatRupiah(params.cashReceived)} · Kembalian: ${formatRupiah(params.changeAmount ?? 0)}`);
-    }
   } else if ((params.amountPaid ?? 0) > 0) {
     const paid = params.amountPaid ?? 0;
     const due = params.amountDue ?? Math.max(0, params.totalPrice - paid);

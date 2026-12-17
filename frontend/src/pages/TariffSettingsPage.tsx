@@ -12,7 +12,6 @@ import { ApiErrorShape } from '../lib/axios';
 import { cn } from '../lib/utils';
 import {
   fetchManagedServices,
-  fetchRoundingSettings,
   ManagedServiceItem,
   RoundingSettingsData,
   RoundingUnitOption,
@@ -52,6 +51,32 @@ const SERVICE_STATUS_OPTIONS: ReadonlyArray<{ value: 'ACTIVE' | 'INACTIVE'; labe
   { value: 'ACTIVE', label: 'Aktif' },
   { value: 'INACTIVE', label: 'Nonaktif' },
 ];
+
+const TARIFF_CACHE_TTL_MS = 5 * 60 * 1000;
+const VALID_ROUNDING_UNITS: readonly RoundingUnitOption[] = [1, 100, 500, 1000];
+
+let tariffSettingsCache: {
+  laundryTypes: ManagedServiceItem[];
+  additionalServices: ManagedServiceItem[];
+  rounding: RoundingSettingsData;
+  fetchedAt: number;
+} | null = null;
+
+function getFreshTariffCache() {
+  if (tariffSettingsCache && Date.now() - tariffSettingsCache.fetchedAt < TARIFF_CACHE_TTL_MS) {
+    return tariffSettingsCache;
+  }
+  return null;
+}
+
+function toRoundingSettings(rounding: { mode: RoundingMode; unit: number }): RoundingSettingsData {
+  return {
+    price_rounding_mode: rounding.mode === 'FLOOR' ? 'FLOOR' : 'NEAREST',
+    price_rounding_unit: VALID_ROUNDING_UNITS.includes(rounding.unit as RoundingUnitOption)
+      ? (rounding.unit as RoundingUnitOption)
+      : 1000,
+  };
+}
 
 type DrawerFieldKey = 'name' | 'price' | 'default_duration_hours' | 'is_active';
 type DrawerErrors = Partial<Record<DrawerFieldKey, string>>;
@@ -186,18 +211,30 @@ function ServiceListCard({
 export function TariffSettingsPage(): JSX.Element {
   const { pushToast } = useApp();
 
-  const [laundryTypes, setLaundryTypes] = useState<ManagedServiceItem[]>([]);
-  const [additionalServices, setAdditionalServices] = useState<ManagedServiceItem[]>([]);
-  const [savedRounding, setSavedRounding] = useState<RoundingSettingsData>({
-    price_rounding_mode: 'NEAREST',
-    price_rounding_unit: 1000,
-  });
-  const [draftRounding, setDraftRounding] = useState<RoundingSettingsData>({
-    price_rounding_mode: 'NEAREST',
-    price_rounding_unit: 1000,
-  });
+  const initialCache = getFreshTariffCache();
 
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [laundryTypes, setLaundryTypes] = useState<ManagedServiceItem[]>(
+    () => initialCache?.laundryTypes ?? []
+  );
+  const [additionalServices, setAdditionalServices] = useState<ManagedServiceItem[]>(
+    () => initialCache?.additionalServices ?? []
+  );
+  const [savedRounding, setSavedRounding] = useState<RoundingSettingsData>(
+    () =>
+      initialCache?.rounding ?? {
+        price_rounding_mode: 'NEAREST',
+        price_rounding_unit: 1000,
+      }
+  );
+  const [draftRounding, setDraftRounding] = useState<RoundingSettingsData>(
+    () =>
+      initialCache?.rounding ?? {
+        price_rounding_mode: 'NEAREST',
+        price_rounding_unit: 1000,
+      }
+  );
+
+  const [isLoading, setIsLoading] = useState<boolean>(() => !initialCache);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -217,6 +254,20 @@ export function TariffSettingsPage(): JSX.Element {
   const [isSavingService, setIsSavingService] = useState<boolean>(false);
 
   const loadAll = useCallback(async (isManualRefresh = false): Promise<void> => {
+    if (!isManualRefresh) {
+      const cached = getFreshTariffCache();
+      if (cached) {
+        setLaundryTypes(cached.laundryTypes);
+        setAdditionalServices(cached.additionalServices);
+        setSavedRounding(cached.rounding);
+        setDraftRounding(cached.rounding);
+        setIsLoading(false);
+        setLoadError(null);
+        setRoundingError(null);
+        return;
+      }
+    }
+
     if (isManualRefresh) {
       setIsRefreshing(true);
     } else {
@@ -226,14 +277,19 @@ export function TariffSettingsPage(): JSX.Element {
     setRoundingError(null);
 
     try {
-      const [servicesRes, settingsRes] = await Promise.all([
-        fetchManagedServices(),
-        fetchRoundingSettings(),
-      ]);
+      // Endpoint GET /services?include_inactive=true sudah menyertakan rounding sehingga tidak perlu request ganda ke /settings
+      const servicesRes = await fetchManagedServices();
+      const rounding = toRoundingSettings(servicesRes.rounding);
+      tariffSettingsCache = {
+        laundryTypes: servicesRes.laundryTypes,
+        additionalServices: servicesRes.additionalServices,
+        rounding,
+        fetchedAt: Date.now(),
+      };
       setLaundryTypes(servicesRes.laundryTypes);
       setAdditionalServices(servicesRes.additionalServices);
-      setSavedRounding(settingsRes);
-      setDraftRounding(settingsRes);
+      setSavedRounding(rounding);
+      setDraftRounding(rounding);
     } catch (err: unknown) {
       const apiErr = err as ApiErrorShape;
       if (apiErr?.statusCode === 401) return;
@@ -250,11 +306,21 @@ export function TariffSettingsPage(): JSX.Element {
 
   const applyServiceUpdateLocally = useCallback((updated: ManagedServiceItem) => {
     if (updated.dimension === 'LAUNDRY_TYPE') {
-      setLaundryTypes((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+      setLaundryTypes((prev) => {
+        const next = prev.map((item) => (item.id === updated.id ? updated : item));
+        if (tariffSettingsCache) {
+          tariffSettingsCache = { ...tariffSettingsCache, laundryTypes: next, fetchedAt: Date.now() };
+        }
+        return next;
+      });
     } else {
-      setAdditionalServices((prev) =>
-        prev.map((item) => (item.id === updated.id ? updated : item))
-      );
+      setAdditionalServices((prev) => {
+        const next = prev.map((item) => (item.id === updated.id ? updated : item));
+        if (tariffSettingsCache) {
+          tariffSettingsCache = { ...tariffSettingsCache, additionalServices: next, fetchedAt: Date.now() };
+        }
+        return next;
+      });
     }
   }, []);
 
@@ -327,6 +393,13 @@ export function TariffSettingsPage(): JSX.Element {
         payload.price_rounding_unit = draftRounding.price_rounding_unit;
       }
       const res = await updateRoundingSettings(payload);
+      if (tariffSettingsCache) {
+        tariffSettingsCache = {
+          ...tariffSettingsCache,
+          rounding: res.data,
+          fetchedAt: Date.now(),
+        };
+      }
       setSavedRounding(res.data);
       setDraftRounding(res.data);
       pushToast('success', 'Pengaturan pembulatan disimpan', res.message);
@@ -494,7 +567,7 @@ export function TariffSettingsPage(): JSX.Element {
             aria-hidden="true"
             className={cn((isLoading || isRefreshing) && 'motion-safe:animate-spin')}
           />
-          <span>Segarkan</span>
+          <span>Refresh</span>
         </Button>
       }
       mobileHeaderRight={
@@ -502,7 +575,7 @@ export function TariffSettingsPage(): JSX.Element {
           type="button"
           disabled={isLoading || isRefreshing}
           onClick={() => void loadAll(true)}
-          aria-label="Segarkan daftar tarif"
+          aria-label="Refresh daftar tarif"
           className="flex size-10 shrink-0 items-center justify-center rounded-full text-ink-2 transition-colors duration-150 ease-out hover:bg-white disabled:opacity-45 [&_svg]:size-5"
         >
           <RefreshCw className={cn((isLoading || isRefreshing) && 'motion-safe:animate-spin')} />

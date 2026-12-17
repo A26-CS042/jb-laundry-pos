@@ -108,6 +108,29 @@ test('trend series fills empty periods with zeros and splits cash by method', ()
   assert.equal(series[2].bca_transfer, 40000);
 });
 
+test('buildTrendSeries accumulates duplicate bucket/method rows accurately in single-pass Map', () => {
+  const series = buildTrendSeries(
+    ['2026-11-25'],
+    [
+      { bucket: '2026-11-25', payment_method: 'CASH', amount: BigInt(15000), transactions: 1 },
+      { bucket: '2026-11-25', payment_method: 'CASH', amount: 10000, transactions: 2 },
+      { bucket: '2026-11-25', payment_method: 'QRIS', amount: BigInt(20000), transactions: 1 },
+    ],
+    [{ bucket: '2026-11-25', orders: 4, weight_kg: 12.345, billed: BigInt(50000) }]
+  );
+  assert.deepEqual(series[0], {
+    period_start: '2026-11-25',
+    cash_in_total: 45000,
+    cash: 25000,
+    qris: 20000,
+    bca_transfer: 0,
+    transactions: 4,
+    orders: 4,
+    weight_kg: 12.35,
+    billed: 50000,
+  });
+});
+
 test('baseline averages same-weekday samples, counting closed days as zero', () => {
   assert.deepEqual(
     averageBaseline([

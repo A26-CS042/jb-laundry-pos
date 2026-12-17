@@ -11,19 +11,12 @@ import { cn } from '../lib/utils';
 import { useApp } from '../context/AppContext';
 import { ChatPrefillData, PickupBagType, PickupLocationType, PickupQueueItem } from '../types/pos';
 import {
-  formatIndonesianDateInfo,
-  generateDraftOrderCode,
   normalizePhone,
   toWhatsAppLink,
   validateIndonesianPhone08,
 } from '../utils/format';
-import {
-  formatChecklistSummary,
-  parsePickupNoteLocally,
-  PICKUP_BAG_OPTIONS,
-  PICKUP_CLOTHING_ITEMS,
-  PICKUP_LOCATION_OPTIONS,
-} from '../utils/pickupAi';
+import { parsePickupNoteLocally, formatChecklistSummary, PICKUP_BAG_OPTIONS, PICKUP_CLOTHING_ITEMS, PICKUP_LOCATION_OPTIONS } from '../utils/pickupAi';
+import { ApiErrorShape } from '../lib/axios';
 import { OUTLET_WA_PHONE } from '../config/outlet';
 
 interface PublicPickupLocationState {
@@ -70,7 +63,7 @@ function SectionHeading({ id, title, hint }: { id: string; title: string; hint?:
 export function PublicPickupPage(): JSX.Element {
   const location = useLocation();
   const chatPrefill = ((location.state as PublicPickupLocationState | null) ?? null)?.prefill;
-  const { pickupQueue, addPickupQueueItem, pushToast } = useApp();
+  const { addPickupQueueItem, pushToast } = useApp();
 
   const [customerName, setCustomerName] = useState<string>(chatPrefill?.customerName ?? '');
   const [customerPhone, setCustomerPhone] = useState<string>('');
@@ -82,6 +75,7 @@ export function PublicPickupPage(): JSX.Element {
   const [quantities, setQuantities] = useState<Record<string, number>>({});
   const [note, setNote] = useState<string>(chatPrefill?.note ?? '');
   const [errors, setErrors] = useState<FieldErrors>({});
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submittedItem, setSubmittedItem] = useState<PickupQueueItem | null>(null);
 
   const totalPieces = useMemo(
@@ -103,8 +97,10 @@ export function PublicPickupPage(): JSX.Element {
     return next;
   };
 
-  const handleSubmit = (event: React.FormEvent): void => {
+  const handleSubmit = async (event: React.FormEvent): Promise<void> => {
     event.preventDefault();
+    if (isSubmitting) return;
+
     const found = validate();
     setErrors(found);
     if (Object.keys(found).length > 0) {
@@ -124,9 +120,6 @@ export function PublicPickupPage(): JSX.Element {
       return;
     }
 
-    const now = new Date();
-    const dateInfo = formatIndonesianDateInfo(now);
-    const orderCode = generateDraftOrderCode(pickupQueue.length + 17, now);
     const { detectedSatuan, aiTags } = parsePickupNoteLocally(note, locationType);
     const checklist = PICKUP_CLOTHING_ITEMS.map((item) => ({
       id: item.id,
@@ -134,28 +127,36 @@ export function PublicPickupPage(): JSX.Element {
       quantity: quantities[item.id] ?? 0,
     })).filter((item) => item.quantity > 0);
 
-    const newQueueItem: PickupQueueItem = {
-      id: `pickup-${Date.now()}`,
-      orderCode,
-      receivedTime: dateInfo.timeWib.replace(' WIB', ''),
-      customerName: customerName.trim(),
-      customerPhone: normalizePhone(customerPhone),
-      locationType,
-      pickupLocation: locationType === 'RUMAH' ? customAddress.trim() : displayLocation,
-      bagType,
-      bagLabel: activeBagLabel,
-      checklist,
-      totalPieces,
-      detectedSatuan,
-      note: note.trim(),
-      aiTags,
-      status: 'MENUNGGU_JEMPUT',
-    };
+    setIsSubmitting(true);
+    try {
+      const createdItem = await addPickupQueueItem({
+        customer_name: customerName.trim(),
+        customer_phone: normalizePhone(customerPhone),
+        location_type: locationType,
+        pickup_location: locationType === 'RUMAH' ? customAddress.trim() : displayLocation,
+        bag_type: bagType,
+        bag_label: activeBagLabel,
+        checklist,
+        total_pieces: totalPieces,
+        detected_satuan: detectedSatuan,
+        note: note.trim(),
+        ai_tags: aiTags,
+        source: 'PUBLIC_FORM',
+      });
 
-    addPickupQueueItem(newQueueItem);
-    setSubmittedItem(newQueueItem);
-    window.scrollTo({ top: 0 });
-    pushToast('success', `Permintaan #${orderCode} terkirim`, 'Masuk ke antrean pick-up kasir.');
+      setSubmittedItem(createdItem);
+      window.scrollTo({ top: 0 });
+      pushToast('success', `Permintaan #${createdItem.orderCode} terkirim`, 'Masuk ke antrean pick-up kasir.');
+    } catch (err) {
+      const apiErr = err as ApiErrorShape;
+      pushToast(
+        'error',
+        'Gagal mengirim permintaan pick-up',
+        apiErr?.message || 'Periksa koneksi internet Anda lalu coba kirim ulang.'
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const resetForm = (): void => {
@@ -503,8 +504,8 @@ export function PublicPickupPage(): JSX.Element {
                 <span className="text-ui text-ink-3">Total</span>
                 <TotalPieces value={totalPieces} className="text-[24px] font-extrabold text-ink" />
               </div>
-              <Button type="submit" form="public-pickup-form" size="lg" className="mt-5 w-full">
-                Kirim permintaan pick-up
+              <Button type="submit" form="public-pickup-form" size="lg" disabled={isSubmitting} className="mt-5 w-full">
+                {isSubmitting ? 'Mengirim permintaan...' : 'Kirim permintaan pick-up'}
               </Button>
               <p className="mt-3 text-caption leading-relaxed text-ink-3">
                 Harga final dihitung setelah cucian ditimbang di outlet.
@@ -520,8 +521,8 @@ export function PublicPickupPage(): JSX.Element {
             <p className="text-caption text-ink-3">Total</p>
             <TotalPieces value={totalPieces} className="text-base font-extrabold text-ink" />
           </div>
-          <Button type="submit" form="public-pickup-form" size="lg" className="flex-1">
-            Kirim permintaan
+          <Button type="submit" form="public-pickup-form" size="lg" disabled={isSubmitting} className="flex-1">
+            {isSubmitting ? 'Mengirim...' : 'Kirim permintaan'}
           </Button>
         </div>
       </div>

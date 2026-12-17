@@ -734,7 +734,7 @@ export function OrdersPage(): JSX.Element {
         <>
           <Button variant="secondary" disabled={isLoading} onClick={() => void loadOrders()}>
             <RefreshCw aria-hidden="true" className={cn(isLoading && 'motion-safe:animate-spin')} />
-            Segarkan
+            Refresh
           </Button>
           <Link
             to="/kasir"

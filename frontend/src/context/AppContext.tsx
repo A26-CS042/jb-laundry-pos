@@ -2,12 +2,10 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import {
   AiInboxMessage,
   AiInboxStatus,
-  AiIntentType,
   AuthUser,
   BackendOrderStatus,
   ChatParserHistoryItem,
   CreatedOrderData,
-  LiveChatThreadMessage,
   OrderRecord,
   PaymentMethod,
   PickupQueueItem,
@@ -18,21 +16,26 @@ import {
 } from '../types/pos';
 import {
   BackendAuthUser,
+  createPickupRequest,
+  CreatePickupRequestPayload,
+  deletePickupRequest,
+  fetchChatInbox,
   fetchCurrentUser,
   fetchOrdersWithMeta,
+  fetchPickupQueue,
   loginAccount,
   logoutAccount,
+  patchChatInbox,
+  patchPickupStatus,
+  replyChatInbox,
 } from '../services/posApi';
 import { ApiErrorShape, UNAUTHORIZED_EVENT } from '../lib/axios';
 import { formatCompletionEstimate, formatIndonesianDateInfo, formatWeightId } from '../utils/format';
 import { getSavedOrderCashier } from '../utils/orderCashierStore';
 
 const USER_STORAGE_KEY = 'jb_laundry_user';
-const LIVE_CHAT_STORAGE_KEY = 'jb_laundry_live_chats_v1';
-const PICKUP_QUEUE_STORAGE_KEY = 'jb_laundry_pickup_queue_v1';
-
-const LEGACY_DUMMY_PICKUP_IDS = new Set(['pickup-014', 'pickup-015', 'pickup-016']);
-const LEGACY_DUMMY_INBOX_IDS = new Set(['inbox-1', 'inbox-2', 'inbox-3', 'inbox-4', 'inbox-5']);
+const LEGACY_LIVE_CHAT_STORAGE_KEY = 'jb_laundry_live_chats_v1';
+const LEGACY_PICKUP_QUEUE_STORAGE_KEY = 'jb_laundry_pickup_queue_v1';
 
 const DEFAULT_STAFF_USER: AuthUser = {
   name: 'Staf Kasir',
@@ -119,19 +122,6 @@ export function mapBackendOrderToRecord(o: CreatedOrderData): OrderRecord {
   };
 }
 
-export interface SendCustomerChatParams {
-  sessionId: string;
-  customerName: string;
-  text: string;
-  intent: AiIntentType;
-  confidence: number;
-  isFallback?: boolean;
-  botReply?: LiveChatThreadMessage;
-  routeLabel?: string;
-  suggestedReply?: string;
-  timeLabel: string;
-}
-
 interface AppContextValue {
   user: AuthUser;
   isAuthenticated: boolean;
@@ -146,19 +136,17 @@ interface AppContextValue {
   updateOrderStatus: (orderId: string, status: UiOrderStatus) => void;
   markOrderPaid: (orderId: string, method: PaymentMethod) => void;
   pickupQueue: PickupQueueItem[];
-  addPickupQueueItem: (item: PickupQueueItem) => void;
-  updatePickupStatus: (pickupId: string, status: PickupQueueStatus) => void;
-  completePickupItem: (pickupId: string) => void;
+  refreshPickupQueue: () => Promise<void>;
+  addPickupQueueItem: (payload: CreatePickupRequestPayload) => Promise<PickupQueueItem>;
+  updatePickupStatus: (pickupId: string, status: PickupQueueStatus) => Promise<void>;
+  completePickupItem: (pickupId: string) => Promise<void>;
   aiInbox: AiInboxMessage[];
-  addAiInboxMessage: (item: AiInboxMessage) => void;
-  updateAiInboxStatus: (inboxId: string, status: AiInboxStatus) => void;
-  markOwnerNotified: (inboxId: string) => void;
-  sendCustomerChatMessage: (params: SendCustomerChatParams) => void;
-  sendAdminReplyToChat: (inboxId: string, replyText: string) => void;
-  toggleChatAi: (inboxId: string, enabled?: boolean) => void;
-  markAdminInboxRead: (inboxId: string) => void;
-  markCustomerChatRead: (sessionId: string) => void;
-  resetCustomerChatThread: (sessionId: string) => void;
+  refreshAiInbox: () => Promise<void>;
+  updateAiInboxStatus: (inboxId: string, status: AiInboxStatus) => Promise<void>;
+  markOwnerNotified: (inboxId: string) => Promise<void>;
+  sendAdminReplyToChat: (inboxId: string, replyText: string) => Promise<boolean>;
+  toggleChatAi: (inboxId: string, enabled?: boolean) => Promise<void>;
+  markAdminInboxRead: (inboxId: string) => Promise<void>;
   isChatOpen: boolean;
   openChatWidget: () => void;
   closeChatWidget: () => void;
@@ -198,33 +186,15 @@ function clearLegacyStoredAuth(): void {
     localStorage.removeItem(USER_STORAGE_KEY);
     sessionStorage.removeItem(USER_STORAGE_KEY);
     localStorage.removeItem('token');
+    localStorage.removeItem(LEGACY_LIVE_CHAT_STORAGE_KEY);
+    localStorage.removeItem(LEGACY_PICKUP_QUEUE_STORAGE_KEY);
   } catch {
     // Abaikan error storage
   }
 }
 
-function readStoredArray<T>(key: string, fallback: T[]): T[] {
-  try {
-    const raw = localStorage.getItem(key);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        return parsed as T[];
-      }
-    }
-  } catch {
-    // Abaikan error localStorage
-  }
-  return fallback;
-}
-
-function writeStoredArray<T>(key: string, value: T[]): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Abaikan error localStorage
-  }
-}
+const SYNC_POLL_INTERVAL_MS = 6000;
+const SYNC_FOCUS_MIN_GAP_MS = 3000;
 
 export function AppProvider({ children }: { children: React.ReactNode }): JSX.Element {
   const [user, setUser] = useState<AuthUser>(DEFAULT_STAFF_USER);
@@ -235,20 +205,8 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
 
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [ordersTotalCount, setOrdersTotalCount] = useState<number>(0);
-  const [pickupQueue, setPickupQueue] = useState<PickupQueueItem[]>(() => {
-    const stored = readStoredArray<PickupQueueItem>(PICKUP_QUEUE_STORAGE_KEY, []);
-    return stored.filter((item) => !LEGACY_DUMMY_PICKUP_IDS.has(item.id));
-  });
-  const [aiInbox, setAiInbox] = useState<AiInboxMessage[]>(() => {
-    const stored = readStoredArray<AiInboxMessage>(LIVE_CHAT_STORAGE_KEY, []);
-    const filtered = stored.filter(
-      (item) => !LEGACY_DUMMY_INBOX_IDS.has(item.id) && item.source === 'WEB_CHAT'
-    );
-    if (filtered.length !== stored.length) {
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, filtered);
-    }
-    return filtered;
-  });
+  const [pickupQueue, setPickupQueue] = useState<PickupQueueItem[]>([]);
+  const [aiInbox, setAiInbox] = useState<AiInboxMessage[]>([]);
   const [chatHistory, setChatHistory] = useState<ChatParserHistoryItem[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
@@ -324,42 +282,30 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
       setIsMobileReportSheetOpen(false);
       setOrders([]);
       setOrdersTotalCount(0);
+      setPickupQueue([]);
+      setAiInbox([]);
     };
 
     window.addEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
     return () => window.removeEventListener(UNAUTHORIZED_EVENT, handleUnauthorized);
   }, [pushToast]);
 
-  // Sinkronisasi real-time antar tab browser untuk chat pelanggan <-> admin & antrean pick-up
-  useEffect(() => {
-    const handleStorageChange = (event: StorageEvent): void => {
-      if (event.key === LIVE_CHAT_STORAGE_KEY && event.newValue) {
-        try {
-          const parsed = JSON.parse(event.newValue);
-          if (Array.isArray(parsed)) {
-            setAiInbox(
-              (parsed as AiInboxMessage[]).filter(
-                (item) => !LEGACY_DUMMY_INBOX_IDS.has(item.id) && item.source === 'WEB_CHAT'
-              )
-            );
-          }
-        } catch {
-          // Abaikan JSON invalid
-        }
-      } else if (event.key === PICKUP_QUEUE_STORAGE_KEY && event.newValue) {
-        try {
-          const parsed = JSON.parse(event.newValue);
-          if (Array.isArray(parsed)) {
-            setPickupQueue(parsed as PickupQueueItem[]);
-          }
-        } catch {
-          // Abaikan JSON invalid
-        }
-      }
-    };
+  const refreshPickupQueue = useCallback(async () => {
+    try {
+      const items = await fetchPickupQueue();
+      setPickupQueue(items);
+    } catch {
+      // Abaikan gangguan jaringan sementara agar daftar saat ini tetap tampil
+    }
+  }, []);
 
-    window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
+  const refreshAiInbox = useCallback(async () => {
+    try {
+      const items = await fetchChatInbox();
+      setAiInbox(items);
+    } catch {
+      // Abaikan gangguan jaringan sementara agar kotak masuk saat ini tetap tampil
+    }
   }, []);
 
   const refreshOrders = useCallback(async () => {
@@ -373,27 +319,78 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     }
   }, []);
 
-  // Muat daftar pesanan HANYA setelah sesi login terverifikasi (mencegah 401 saat mount publik)
+  // Muat & sinkronkan pesanan, antrean pick-up, dan kotak masuk chat HANYA saat terautentikasi
   useEffect(() => {
     if (!isAuthenticated) {
       setOrders([]);
       setOrdersTotalCount(0);
+      setPickupQueue([]);
+      setAiInbox([]);
       return;
     }
 
     let active = true;
-    fetchOrdersWithMeta({ page: 1, limit: 50 })
-      .then(({ items, meta }) => {
-        if (!active) return;
-        setOrders(items.map(mapBackendOrderToRecord));
-        setOrdersTotalCount(meta.total);
-      })
-      .catch(() => {
-        // Biarkan daftar pesanan kosong / sesuai kondisi saat ini bila backend belum terjangkau
-      });
+    let lastRefreshAt = 0;
+
+    const loadAllOperationalData = async (): Promise<void> => {
+      const now = Date.now();
+      if (now - lastRefreshAt < SYNC_FOCUS_MIN_GAP_MS) return;
+      lastRefreshAt = now;
+
+      const [ordersRes, pickupsRes, inboxRes] = await Promise.allSettled([
+        fetchOrdersWithMeta({ page: 1, limit: 50 }),
+        fetchPickupQueue(),
+        fetchChatInbox(),
+      ]);
+
+      if (!active) return;
+      if (ordersRes.status === 'fulfilled') {
+        setOrders(ordersRes.value.items.map(mapBackendOrderToRecord));
+        setOrdersTotalCount(ordersRes.value.meta.total);
+      }
+      if (pickupsRes.status === 'fulfilled') {
+        setPickupQueue(pickupsRes.value);
+      }
+      if (inboxRes.status === 'fulfilled') {
+        setAiInbox(inboxRes.value);
+      }
+    };
+
+    const syncQueuesOnly = async (): Promise<void> => {
+      if (document.hidden) return;
+      const [pickupsRes, inboxRes] = await Promise.allSettled([
+        fetchPickupQueue(),
+        fetchChatInbox(),
+      ]);
+      if (!active) return;
+      if (pickupsRes.status === 'fulfilled') {
+        setPickupQueue(pickupsRes.value);
+      }
+      if (inboxRes.status === 'fulfilled') {
+        setAiInbox(inboxRes.value);
+      }
+    };
+
+    void loadAllOperationalData();
+
+    const intervalId = window.setInterval(() => {
+      void syncQueuesOnly();
+    }, SYNC_POLL_INTERVAL_MS);
+
+    const handleVisibilityOrFocus = (): void => {
+      if (!document.hidden) {
+        void loadAllOperationalData();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [isAuthenticated]);
 
@@ -413,6 +410,8 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     setIsMobileReportSheetOpen(false);
     setOrders([]);
     setOrdersTotalCount(0);
+    setPickupQueue([]);
+    setAiInbox([]);
   }, []);
 
   const addOrder = useCallback((order: OrderRecord) => {
@@ -456,232 +455,166 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
     );
   }, []);
 
-  const addPickupQueueItem = useCallback((item: PickupQueueItem) => {
-    setPickupQueue((prev) => {
-      const next = [item, ...prev];
-      writeStoredArray(PICKUP_QUEUE_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const completePickupItem = useCallback((pickupId: string) => {
-    setPickupQueue((prev) => {
-      const next = prev.filter((item) => item.id !== pickupId);
-      writeStoredArray(PICKUP_QUEUE_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const updatePickupStatus = useCallback((pickupId: string, status: PickupQueueStatus) => {
-    setPickupQueue((prev) => {
-      const next = prev.map((item) =>
-        item.id === pickupId ? { ...item, status } : item
-      );
-      writeStoredArray(PICKUP_QUEUE_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const addAiInboxMessage = useCallback((item: AiInboxMessage) => {
-    setAiInbox((prev) => {
-      const next = [item, ...prev];
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const updateAiInboxStatus = useCallback((inboxId: string, status: AiInboxStatus) => {
-    setAiInbox((prev) => {
-      const next = prev.map((item) => (item.id === inboxId ? { ...item, status } : item));
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const markOwnerNotified = useCallback((inboxId: string) => {
-    setAiInbox((prev) => {
-      const next = prev.map((item) =>
-        item.id === inboxId ? { ...item, ownerNotified: true } : item
-      );
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const sendCustomerChatMessage = useCallback((params: SendCustomerChatParams) => {
-    const cleanName = params.customerName.trim() || 'Pelanggan Web';
-    const customerMsg: LiveChatThreadMessage = {
-      id: `cust-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-      sender: 'customer',
-      senderName: cleanName,
-      text: params.text,
-      timeLabel: params.timeLabel,
-      state: 'sent',
-    };
-
-    setAiInbox((prev) => {
-      const existing = prev.find((item) => item.sessionId === params.sessionId);
-      let next: AiInboxMessage[];
-
-      if (existing) {
-        const baseMessages: LiveChatThreadMessage[] = existing.messages ?? [
-          {
-            id: `cust-init-${existing.id}`,
-            sender: 'customer',
-            senderName: existing.customerName,
-            text: existing.rawText,
-            timeLabel: existing.timeLabel,
-            state: 'sent',
-          },
-        ];
-        const appended = params.botReply
-          ? [...baseMessages, customerMsg, params.botReply]
-          : [...baseMessages, customerMsg];
-
-        const updated: AiInboxMessage = {
-          ...existing,
-          customerName: cleanName,
-          initials: getInitials(cleanName),
-          timeLabel: params.timeLabel,
-          rawText: params.text,
-          intent: params.intent,
-          confidence: params.confidence,
-          isFallback: Boolean(params.isFallback),
-          status: 'MENUNGGU_ADMIN',
-          routeLabel: params.routeLabel ?? existing.routeLabel,
-          suggestedReply: params.suggestedReply ?? existing.suggestedReply,
-          messages: appended,
-          aiEnabled: existing.aiEnabled ?? true,
-          unreadByAdmin: (existing.unreadByAdmin ?? 0) + 1,
-        };
-        next = [updated, ...prev.filter((item) => item.id !== existing.id)];
-      } else {
-        const newThread: AiInboxMessage = {
-          id: `webchat-${params.sessionId}`,
-          initials: getInitials(cleanName),
-          customerName: cleanName,
-          customerPhone: '',
-          timeLabel: params.timeLabel,
-          rawText: params.text,
-          intent: params.intent,
-          confidence: params.confidence,
-          isFallback: Boolean(params.isFallback),
-          status: 'MENUNGGU_ADMIN',
-          routeLabel: params.routeLabel ?? 'Web Chat Pelanggan -> Dibalas Admin di Web',
-          suggestedReply: params.suggestedReply ?? '',
-          source: 'WEB_CHAT',
-          sessionId: params.sessionId,
-          messages: params.botReply ? [customerMsg, params.botReply] : [customerMsg],
-          aiEnabled: true,
-          unreadByAdmin: 1,
-          unreadByCustomer: 0,
-        };
-        next = [newThread, ...prev];
-      }
-
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
-
-  const sendAdminReplyToChat = useCallback(
-    (inboxId: string, replyText: string) => {
-      const trimmed = replyText.trim();
-      if (!trimmed) return;
-
-      const now = new Date();
-      const timeLabel = `${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')}`;
-      const adminMsg: LiveChatThreadMessage = {
-        id: `admin-${now.getTime()}-${Math.random().toString(36).slice(2, 5)}`,
-        sender: 'admin',
-        senderName: user.name,
-        senderRole: user.role,
-        text: trimmed,
-        timeLabel,
-        state: 'text',
-      };
-
-      setAiInbox((prev) => {
-        const next = prev.map((item) => {
-          if (item.id !== inboxId) return item;
-          const baseMessages: LiveChatThreadMessage[] = item.messages ?? [
-            {
-              id: `cust-init-${item.id}`,
-              sender: 'customer',
-              senderName: item.customerName,
-              text: item.rawText,
-              timeLabel: item.timeLabel,
-              state: 'sent',
-            },
-          ];
-          return {
-            ...item,
-            status: 'DIBALAS_ADMIN' as AiInboxStatus,
-            aiEnabled: false,
-            timeLabel,
-            messages: [...baseMessages, adminMsg],
-            unreadByAdmin: 0,
-            unreadByCustomer: (item.unreadByCustomer ?? 0) + 1,
-          };
-        });
-        writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-        return next;
-      });
+  const addPickupQueueItem = useCallback(
+    async (payload: CreatePickupRequestPayload): Promise<PickupQueueItem> => {
+      const created = await createPickupRequest(payload);
+      setPickupQueue((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+      return created;
     },
-    [user.name, user.role]
+    []
   );
 
-  const toggleChatAi = useCallback((inboxId: string, enabled?: boolean) => {
+  const completePickupItem = useCallback(
+    async (pickupId: string): Promise<void> => {
+      await deletePickupRequest(pickupId);
+      setPickupQueue((prev) => prev.filter((item) => item.id !== pickupId));
+    },
+    []
+  );
+
+  const updatePickupStatus = useCallback(
+    async (pickupId: string, status: PickupQueueStatus): Promise<void> => {
+      let previousStatus: PickupQueueStatus | null = null;
+      setPickupQueue((prev) =>
+        prev.map((item) => {
+          if (item.id === pickupId) {
+            previousStatus = item.status;
+            return { ...item, status };
+          }
+          return item;
+        })
+      );
+
+      try {
+        const updated = await patchPickupStatus(pickupId, status);
+        setPickupQueue((prev) =>
+          prev.map((item) => (item.id === pickupId ? updated : item))
+        );
+      } catch (err) {
+        if (previousStatus) {
+          setPickupQueue((prev) =>
+            prev.map((item) =>
+              item.id === pickupId ? { ...item, status: previousStatus as PickupQueueStatus } : item
+            )
+          );
+        }
+        const apiErr = err as ApiErrorShape;
+        pushToast(
+          'error',
+          'Gagal memperbarui status jemput',
+          apiErr?.message || 'Periksa koneksi internet Anda lalu coba lagi.'
+        );
+        throw err;
+      }
+    },
+    [pushToast]
+  );
+
+  const replaceThreadInInbox = useCallback((updated: AiInboxMessage) => {
     setAiInbox((prev) => {
-      const next = prev.map((item) => {
-        if (item.id !== inboxId) return item;
-        const currentEnabled = item.aiEnabled ?? true;
-        return {
-          ...item,
-          aiEnabled: typeof enabled === 'boolean' ? enabled : !currentEnabled,
-        };
-      });
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-      return next;
+      const exists = prev.some((item) => item.id === updated.id || item.sessionId === updated.sessionId);
+      if (!exists) return [updated, ...prev];
+      return prev.map((item) =>
+        item.id === updated.id || item.sessionId === updated.sessionId ? updated : item
+      );
     });
   }, []);
 
-  const markAdminInboxRead = useCallback((inboxId: string) => {
-    setAiInbox((prev) => {
-      const target = prev.find((item) => item.id === inboxId);
-      if (!target || !target.unreadByAdmin) return prev;
-      const next = prev.map((item) =>
-        item.id === inboxId ? { ...item, unreadByAdmin: 0 } : item
-      );
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
+  const updateAiInboxStatus = useCallback(
+    async (inboxId: string, status: AiInboxStatus): Promise<void> => {
+      try {
+        const updated = await patchChatInbox(inboxId, { status });
+        replaceThreadInInbox(updated);
+      } catch (err) {
+        const apiErr = err as ApiErrorShape;
+        pushToast(
+          'error',
+          'Gagal memperbarui status percakapan',
+          apiErr?.message || 'Coba ulangi beberapa saat lagi.'
+        );
+        throw err;
+      }
+    },
+    [pushToast, replaceThreadInInbox]
+  );
 
-  const markCustomerChatRead = useCallback((sessionId: string) => {
-    setAiInbox((prev) => {
-      const target = prev.find((item) => item.sessionId === sessionId);
-      if (!target || !target.unreadByCustomer) return prev;
-      const next = prev.map((item) =>
-        item.sessionId === sessionId ? { ...item, unreadByCustomer: 0 } : item
-      );
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
+  const markOwnerNotified = useCallback(
+    async (inboxId: string): Promise<void> => {
+      try {
+        const updated = await patchChatInbox(inboxId, { owner_notified: true });
+        replaceThreadInInbox(updated);
+      } catch (err) {
+        const apiErr = err as ApiErrorShape;
+        pushToast(
+          'error',
+          'Gagal mencatat laporan ke Owner',
+          apiErr?.message || 'Coba ulangi beberapa saat lagi.'
+        );
+        throw err;
+      }
+    },
+    [pushToast, replaceThreadInInbox]
+  );
 
-  const resetCustomerChatThread = useCallback((sessionId: string) => {
-    // Biarkan riwayat percakapan tetap tersimpan di kotak masuk admin, hanya reset badge unread pelanggan
-    setAiInbox((prev) => {
-      const target = prev.find((item) => item.sessionId === sessionId);
-      if (!target || !target.unreadByCustomer) return prev;
-      const next = prev.map((item) =>
-        item.sessionId === sessionId ? { ...item, unreadByCustomer: 0 } : item
+  const sendAdminReplyToChat = useCallback(
+    async (inboxId: string, replyText: string): Promise<boolean> => {
+      const trimmed = replyText.trim();
+      if (!trimmed) return false;
+      try {
+        const updated = await replyChatInbox(inboxId, trimmed);
+        replaceThreadInInbox(updated);
+        return true;
+      } catch (err) {
+        const apiErr = err as ApiErrorShape;
+        pushToast(
+          'error',
+          'Gagal mengirim balasan',
+          apiErr?.message || 'Koneksi ke server terganggu. Coba kirim ulang.'
+        );
+        return false;
+      }
+    },
+    [pushToast, replaceThreadInInbox]
+  );
+
+  const toggleChatAi = useCallback(
+    async (inboxId: string, enabled?: boolean): Promise<void> => {
+      const target = aiInbox.find((item) => item.id === inboxId || item.sessionId === inboxId);
+      const nextEnabled =
+        typeof enabled === 'boolean' ? enabled : !(target?.aiEnabled ?? true);
+
+      try {
+        const updated = await patchChatInbox(inboxId, { ai_enabled: nextEnabled });
+        replaceThreadInInbox(updated);
+      } catch (err) {
+        const apiErr = err as ApiErrorShape;
+        pushToast(
+          'error',
+          'Gagal mengubah status Asisten AI',
+          apiErr?.message || 'Periksa koneksi internet Anda lalu coba lagi.'
+        );
+        throw err;
+      }
+    },
+    [aiInbox, pushToast, replaceThreadInInbox]
+  );
+
+  const markAdminInboxRead = useCallback(
+    async (inboxId: string): Promise<void> => {
+      setAiInbox((prev) =>
+        prev.map((item) =>
+          item.id === inboxId || item.sessionId === inboxId ? { ...item, unreadByAdmin: 0 } : item
+        )
       );
-      writeStoredArray(LIVE_CHAT_STORAGE_KEY, next);
-      return next;
-    });
-  }, []);
+      try {
+        const updated = await patchChatInbox(inboxId, { mark_read: true });
+        replaceThreadInInbox(updated);
+      } catch {
+        // Biarkan non-blokir bila mark-read gagal sementara
+      }
+    },
+    [replaceThreadInInbox]
+  );
 
   const addChatHistory = useCallback((item: ChatParserHistoryItem) => {
     setChatHistory((prev) => [item, ...prev].slice(0, 10));
@@ -703,19 +636,17 @@ export function AppProvider({ children }: { children: React.ReactNode }): JSX.El
         updateOrderStatus,
         markOrderPaid,
         pickupQueue,
+        refreshPickupQueue,
         addPickupQueueItem,
         updatePickupStatus,
         completePickupItem,
         aiInbox,
-        addAiInboxMessage,
+        refreshAiInbox,
         updateAiInboxStatus,
         markOwnerNotified,
-        sendCustomerChatMessage,
         sendAdminReplyToChat,
         toggleChatAi,
         markAdminInboxRead,
-        markCustomerChatRead,
-        resetCustomerChatThread,
         isChatOpen,
         openChatWidget,
         closeChatWidget,

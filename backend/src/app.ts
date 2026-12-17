@@ -11,13 +11,18 @@ import morgan from 'morgan';
 import { CLIENT_ORIGINS, isOriginAllowed, NODE_ENV, REQUEST_BODY_LIMIT, TRUST_PROXY } from './config/env';
 import v1Router from './routes/v1';
 import errorHandler from './middlewares/error.middleware';
+import requestIdMiddleware from './middlewares/requestId.middleware';
+import { getRequestId } from './utils/requestContext';
 import { error } from './utils/response';
+
+morgan.token('request-id', () => getRequestId() ?? '-');
 
 export const app: Application = express();
 
 app.set('trust proxy', TRUST_PROXY);
 
 app.use(helmet());
+app.use(requestIdMiddleware);
 
 app.use(
   cors({
@@ -25,14 +30,20 @@ app.use(
       callback(null, isOriginAllowed(origin, CLIENT_ORIGINS));
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key'],
-    exposedHeaders: ['Idempotency-Replayed'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Idempotency-Key', 'X-Request-Id'],
+    exposedHeaders: ['Idempotency-Replayed', 'X-Request-Id'],
     credentials: true,
   })
 );
 
 if (NODE_ENV !== 'test') {
-  app.use(morgan(NODE_ENV === 'development' ? 'dev' : 'combined'));
+  app.use(
+    morgan(
+      NODE_ENV === 'development'
+        ? ':method :url :status :response-time ms [req=:request-id]'
+        : ':remote-addr - :remote-user [:date[clf]] ":method :url HTTP/:http-version" :status :res[content-length] [req=:request-id]'
+    )
+  );
 }
 
 app.use(express.json({ limit: REQUEST_BODY_LIMIT }));

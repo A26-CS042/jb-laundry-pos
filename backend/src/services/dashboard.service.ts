@@ -47,21 +47,21 @@ const rangeMeta = (range: DateRange) => ({ ...range, timezone: BUSINESS_TIMEZONE
 // Rekap kas
 // ---------------------------------------------------------------------------
 
-export const getCashSummary = async (query: Partial<DateRange>) => {
-  const range = resolveRange(query, DEFAULT_SUMMARY_DAYS);
-  const { start, end } = toUtcBounds(range);
+export interface OperationalSummary {
+  count: number;
+  total_weight_kg: number;
+  total_billed: number;
+  outstanding: number;
+}
+
+/**
+ * Agregasi operasional order pada rentang [start, end) dalam 2 query paralel
+ * agar dapat dipakai bersama oleh rekap kas dasbor dan laporan cetak PDF.
+ */
+export const getOperationalSummary = async (start: Date, end: Date): Promise<OperationalSummary> => {
   const ordersInRange = { created_at: { gte: start, lt: end }, order_status: notCancelled };
 
-  const [byMethod, orderTotals, paidTowardOrders] = await Promise.all([
-    prisma.transaction.groupBy({
-      by: ['payment_method'],
-      where: {
-        paid_at: { gte: start, lt: end },
-        order: { order_status: notCancelled },
-      },
-      _sum: { amount: true },
-      _count: { _all: true },
-    }),
+  const [orderTotals, paidTowardOrders] = await Promise.all([
     prisma.order.aggregate({
       where: ordersInRange,
       _count: { _all: true },
@@ -73,14 +73,41 @@ export const getCashSummary = async (query: Partial<DateRange>) => {
     }),
   ]);
 
+  const totalBilled = orderTotals._sum.total_price ?? 0;
+
+  return {
+    count: orderTotals._count._all,
+    total_weight_kg: round(Number(orderTotals._sum.weight_kg ?? 0), 2),
+    total_billed: totalBilled,
+    // Piutang dari order periode ini, termasuk yang dicicil setelah periode berakhir.
+    outstanding: Math.max(totalBilled - (paidTowardOrders._sum.amount ?? 0), 0),
+  };
+};
+
+export const getCashSummary = async (query: Partial<DateRange>) => {
+  const range = resolveRange(query, DEFAULT_SUMMARY_DAYS);
+  const { start, end } = toUtcBounds(range);
+
+  const [byMethod, orders] = await Promise.all([
+    prisma.transaction.groupBy({
+      by: ['payment_method'],
+      where: {
+        paid_at: { gte: start, lt: end },
+        order: { order_status: notCancelled },
+      },
+      _sum: { amount: true },
+      _count: { _all: true },
+    }),
+    getOperationalSummary(start, end),
+  ]);
+
+  const byMethodMap = new Map(byMethod.map((r) => [r.payment_method, r]));
   const methods = Object.fromEntries(
     PAYMENT_METHODS.map((method) => {
-      const row = byMethod.find((r) => r.payment_method === method);
+      const row = byMethodMap.get(method);
       return [method, { amount: row?._sum.amount ?? 0, transactions: row?._count._all ?? 0 }];
     })
   ) as Record<PaymentMethod, { amount: number; transactions: number }>;
-
-  const totalBilled = orderTotals._sum.total_price ?? 0;
 
   return {
     range: rangeMeta(range),
@@ -89,13 +116,7 @@ export const getCashSummary = async (query: Partial<DateRange>) => {
       transactions: PAYMENT_METHODS.reduce((sum, m) => sum + methods[m].transactions, 0),
       by_method: methods,
     },
-    orders: {
-      count: orderTotals._count._all,
-      total_weight_kg: round(Number(orderTotals._sum.weight_kg ?? 0), 2),
-      total_billed: totalBilled,
-      // Piutang dari order periode ini, termasuk yang dicicil setelah periode berakhir.
-      outstanding: Math.max(totalBilled - (paidTowardOrders._sum.amount ?? 0), 0),
-    },
+    orders,
   };
 };
 
@@ -118,25 +139,46 @@ export interface OrderTrendRow {
 }
 
 /** Seri lengkap untuk Recharts: periode tanpa transaksi tetap muncul dengan nilai 0. */
-export const buildTrendSeries = (buckets: string[], cashRows: CashTrendRow[], orderRows: OrderTrendRow[]) =>
-  buckets.map((bucket) => {
-    const cash = cashRows.filter((r) => r.bucket === bucket);
-    const amountOf = (method: PaymentMethod): number =>
-      Number(cash.find((r) => r.payment_method === method)?.amount ?? 0);
-    const order = orderRows.find((r) => r.bucket === bucket);
+export const buildTrendSeries = (buckets: string[], cashRows: CashTrendRow[], orderRows: OrderTrendRow[]) => {
+  const cashByBucket = new Map<
+    string,
+    { CASH: number; QRIS: number; BCA_TRANSFER: number; transactions: number }
+  >();
+  for (const row of cashRows) {
+    let entry = cashByBucket.get(row.bucket);
+    if (!entry) {
+      entry = { CASH: 0, QRIS: 0, BCA_TRANSFER: 0, transactions: 0 };
+      cashByBucket.set(row.bucket, entry);
+    }
+    entry[row.payment_method] += Number(row.amount);
+    entry.transactions += Number(row.transactions);
+  }
+
+  const orderByBucket = new Map<string, OrderTrendRow>();
+  for (const row of orderRows) {
+    orderByBucket.set(row.bucket, row);
+  }
+
+  return buckets.map((bucket) => {
+    const cash = cashByBucket.get(bucket);
+    const cashAmount = cash?.CASH ?? 0;
+    const qrisAmount = cash?.QRIS ?? 0;
+    const bcaAmount = cash?.BCA_TRANSFER ?? 0;
+    const order = orderByBucket.get(bucket);
 
     return {
       period_start: bucket,
-      cash_in_total: PAYMENT_METHODS.reduce((sum, m) => sum + amountOf(m), 0),
-      cash: amountOf('CASH'),
-      qris: amountOf('QRIS'),
-      bca_transfer: amountOf('BCA_TRANSFER'),
-      transactions: cash.reduce((sum, r) => sum + Number(r.transactions), 0),
+      cash_in_total: cashAmount + qrisAmount + bcaAmount,
+      cash: cashAmount,
+      qris: qrisAmount,
+      bca_transfer: bcaAmount,
+      transactions: cash?.transactions ?? 0,
       orders: Number(order?.orders ?? 0),
       weight_kg: round(Number(order?.weight_kg ?? 0), 2),
       billed: Number(order?.billed ?? 0),
     };
   });
+};
 
 export const getRevenueTrend = async (query: Partial<DateRange> & { granularity: Granularity }) => {
   const range = resolveRange(query, DEFAULT_TREND_DAYS);
@@ -281,8 +323,9 @@ const loadSameWeekdays = async (target: string): Promise<DailyLoad[]> => {
       AND o.order_status <> 'CANCELLED'
     GROUP BY 1`);
 
+  const byDate = new Map(rows.map((r) => [r.bucket, r]));
   return dates.map((date) => {
-    const row = rows.find((r) => r.bucket === date);
+    const row = byDate.get(date);
     return { date, orders: Number(row?.orders ?? 0), weight_kg: Number(row?.weight_kg ?? 0) };
   });
 };

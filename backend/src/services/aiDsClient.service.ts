@@ -29,6 +29,11 @@ import {
 } from '../types/aiDs.types';
 import { buildChatFallback, buildChurnFallback, extractOrderReferenceFromText, parseLocally3D } from './aiFallback.service';
 import { lookupOrderForChat } from './chatOrderLookup.service';
+import {
+  getThreadBySessionId,
+  recordWebsiteChatTurn,
+  SerializedChatThread,
+} from './chatInbox.service';
 
 /**
  * Jika upstream mengembalikan LOOKUP_ORDER tanpa order_id, coba ekstrak kode lacak 8 karakter
@@ -66,6 +71,7 @@ export interface DemandPredictionResult {
 
 export interface WebsiteChatParams {
   sessionId?: string | null;
+  customerName?: string | null;
   messages: WebsiteChatMessageInput[];
   requestedBy?: string | null;
 }
@@ -74,9 +80,11 @@ export interface WebsiteChatGatewayData extends WebsiteChatFastApiResponse {
   reply: string;
   intent: string;
   is_fallback: boolean;
+  ai_paused?: boolean;
   ui_block: Record<string, unknown> | null;
   quick_replies: Array<{ label: string; prompt: string }>;
   server_action_result: WebsiteChatServerActionResult | null;
+  thread?: SerializedChatThread | null;
 }
 
 export class AiDsClientService {
@@ -220,9 +228,69 @@ export class AiDsClientService {
 
   /**
    * 4. Proxy Chatbot Website Multi-Turn (UDRIL + Adaptive FAISS RAG)
-   * Memanggil FastAPI endpoint: POST /api/v1/chat lalu mengeksekusi server_action ke PostgreSQL.
+   * Memanggil FastAPI endpoint: POST /api/v1/chat lalu mengeksekusi server_action ke PostgreSQL,
+   * sekaligus menyimpan thread 2-arah ke chat_threads / chat_messages bila sessionId tersedia.
    */
-  async sendWebsiteChat({ sessionId = null, messages, requestedBy = null }: WebsiteChatParams): Promise<WebsiteChatGatewayData> {
+  async sendWebsiteChat({
+    sessionId = null,
+    customerName = null,
+    messages,
+    requestedBy = null,
+  }: WebsiteChatParams): Promise<WebsiteChatGatewayData> {
+    const cleanSessionId = sessionId?.trim() || null;
+    const latestUserMessage = messages[messages.length - 1]?.content ?? '';
+
+    // Jika admin sudah mengambil alih (ai_enabled = false), jangan panggil AI lagi; simpan pesan pelanggan saja.
+    if (cleanSessionId) {
+      try {
+        const existingThread = await getThreadBySessionId(cleanSessionId);
+        if (existingThread && existingThread.ai_enabled === false) {
+          const updatedThread = await recordWebsiteChatTurn({
+            sessionId: cleanSessionId,
+            customerName,
+            customerText: latestUserMessage,
+            botMessage: null,
+            routeLabel: 'Web Chat Pelanggan -> Ditangani Admin Langsung',
+          });
+
+          return {
+            status: 'paused',
+            session_id: cleanSessionId,
+            ai_paused: true,
+            reply: '',
+            intent: updatedThread.intent,
+            is_fallback: false,
+            ui_block: null,
+            quick_replies: [],
+            server_action: null,
+            server_action_result: null,
+            thread: updatedThread,
+            message: {
+              role: 'assistant',
+              text: '',
+              blocks: [],
+              meta: {
+                routing_zone: 'admin_takeover',
+                classifier_top_intent: updatedThread.intent,
+                classifier_confidence: 1,
+                classifier_margin: 1,
+                classifier_entropy: 0,
+                resolved_intents: [updatedThread.intent],
+                source_label: 'Admin Langsung',
+                rag_used: false,
+                is_fallback: false,
+                processing_time_ms: 0,
+              },
+              quick_replies: [],
+            },
+          };
+        }
+      } catch (dbErr: unknown) {
+        const msg = dbErr instanceof Error ? dbErr.message : String(dbErr);
+        console.warn(`[WARN] [Chat Thread Check] Gagal membaca status ai_enabled thread: ${msg}`);
+      }
+    }
+
     let chatResponse: WebsiteChatFastApiResponse;
     let isFallback = false;
 
@@ -230,7 +298,7 @@ export class AiDsClientService {
       const response = await fastApiClient.post<WebsiteChatFastApiResponse>(
         '/api/v1/chat',
         {
-          ...(sessionId ? { session_id: sessionId } : {}),
+          ...(cleanSessionId ? { session_id: cleanSessionId } : {}),
           messages,
         },
         { timeout: FASTAPI_CHAT_TIMEOUT_MS }
@@ -245,11 +313,10 @@ export class AiDsClientService {
     } catch (err: unknown) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       console.warn(`[WARN] [AI Chat Fallback] Gagal menghubungi endpoint /api/v1/chat: ${errorMessage}`);
-      chatResponse = await buildChatFallback(sessionId, messages);
+      chatResponse = await buildChatFallback(cleanSessionId, messages);
       isFallback = true;
     }
 
-    const latestUserMessage = messages[messages.length - 1]?.content ?? '';
     const resolvedIntent =
       chatResponse.message.meta?.resolved_intents?.[0] ??
       chatResponse.message.meta?.classifier_top_intent ??
@@ -274,7 +341,7 @@ export class AiDsClientService {
           confidence_score: chatResponse.message.meta?.classifier_confidence ?? null,
           extracted_entities: {
             source: 'WEBSITE_CHAT',
-            session_id: chatResponse.session_id ?? sessionId,
+            session_id: chatResponse.session_id ?? cleanSessionId,
             resolved_intents: chatResponse.message.meta?.resolved_intents ?? [],
             routing_zone: chatResponse.message.meta?.routing_zone ?? null,
             server_action: serverAction,
@@ -304,15 +371,59 @@ export class AiDsClientService {
     const quickRepliesList = Array.isArray(chatResponse.message.quick_replies)
       ? chatResponse.message.quick_replies
       : [];
+    const primaryUiBlock = chatResponse.message.blocks?.[0] ?? null;
+
+    let persistedThread: SerializedChatThread | null = null;
+    if (cleanSessionId) {
+      try {
+        const storedPayload =
+          primaryUiBlock || serverActionResult
+            ? {
+                __backend_chat_payload: true,
+                raw_user_text: latestUserMessage,
+                reply: chatResponse.message.text,
+                intent: resolvedIntent,
+                is_fallback: isFallback,
+                ui_block: primaryUiBlock,
+                server_action_result: serverActionResult,
+                meta: chatResponse.message.meta,
+              }
+            : null;
+
+        persistedThread = await recordWebsiteChatTurn({
+          sessionId: cleanSessionId,
+          customerName,
+          customerText: latestUserMessage,
+          rawIntent: resolvedIntent,
+          confidence: chatResponse.message.meta?.classifier_confidence ?? null,
+          isFallback,
+          routeLabel:
+            serverActionResult?.type === 'CREATE_COMPLAINT' && savedLog?.id
+              ? `Web Chat · Tiket #KLP-${savedLog.id.slice(0, 6).toUpperCase()} -> Menunggu Admin`
+              : undefined,
+          botMessage: {
+            text: chatResponse.message.text,
+            state: String(resolvedIntent).toUpperCase() === 'OUT_OF_DOMAIN' ? 'guardrail' : 'text',
+            richBlock: storedPayload,
+            sourceMeta: String(resolvedIntent).toUpperCase().slice(0, 50),
+          },
+        });
+      } catch (threadErr: unknown) {
+        const threadMsg = threadErr instanceof Error ? threadErr.message : String(threadErr);
+        console.warn(`[WARN] [Chat Thread Persistence] Gagal menyimpan thread percakapan: ${threadMsg}`);
+      }
+    }
 
     return {
       ...chatResponse,
       reply: chatResponse.message.text,
       intent: resolvedIntent,
       is_fallback: isFallback,
-      ui_block: chatResponse.message.blocks?.[0] ?? null,
+      ai_paused: false,
+      ui_block: primaryUiBlock,
       quick_replies: quickRepliesList.map((label) => ({ label, prompt: label })),
       server_action_result: serverActionResult,
+      thread: persistedThread,
     };
   }
 }

@@ -10,7 +10,7 @@
 import { AdditionalService, ClothingType, LaundryType, PaymentMethod, Prisma } from '@prisma/client';
 import prisma from '../config/prisma';
 import { BUSINESS_NAME, BUSINESS_TIMEZONE } from '../config/env';
-import { getCashSummary } from './dashboard.service';
+import { getOperationalSummary, OperationalSummary } from './dashboard.service';
 import { IRONING_SERVICES, isWashOnlyReguler } from './pricing.service';
 import { DateRange, diffDays, listBuckets, resolveRange, toBusinessDateString, toUtcBounds } from '../utils/dateRange';
 import {
@@ -39,12 +39,7 @@ export interface ReportLine {
   };
 }
 
-export interface OperationalSummary {
-  count: number;
-  total_weight_kg: number;
-  total_billed: number;
-  outstanding: number;
-}
+export type { OperationalSummary };
 
 export interface BuildReportInput {
   range: DateRange;
@@ -83,24 +78,49 @@ export const buildCashReport = ({
   businessName = BUSINESS_NAME,
   timeZone = BUSINESS_TIMEZONE,
 }: BuildReportInput) => {
-  const sumBy = (rows: ReportLine[], method?: PaymentMethod): number =>
-    rows.filter((l) => !method || l.payment_method === method).reduce((sum, l) => sum + l.amount, 0);
-
-  const total = sumBy(lines);
   const label = periodLabel(range);
 
+  let total = 0;
+  const methodTotals = new Map<PaymentMethod, { amount: number; transactions: number }>(
+    PAYMENT_METHODS.map((method) => [method, { amount: 0, transactions: 0 }])
+  );
+  const dailyBuckets = new Map<
+    string,
+    { CASH: number; QRIS: number; BCA_TRANSFER: number; total: number; transactions: number }
+  >();
+
+  for (const l of lines) {
+    total += l.amount;
+
+    const methodAcc = methodTotals.get(l.payment_method);
+    if (methodAcc) {
+      methodAcc.amount += l.amount;
+      methodAcc.transactions += 1;
+    }
+
+    const dateKey = toBusinessDateString(l.paid_at, timeZone);
+    let dayAcc = dailyBuckets.get(dateKey);
+    if (!dayAcc) {
+      dayAcc = { CASH: 0, QRIS: 0, BCA_TRANSFER: 0, total: 0, transactions: 0 };
+      dailyBuckets.set(dateKey, dayAcc);
+    }
+    dayAcc[l.payment_method] += l.amount;
+    dayAcc.total += l.amount;
+    dayAcc.transactions += 1;
+  }
+
   const daily = listBuckets(range, 'day').map((date) => {
-    const rows = lines.filter((l) => toBusinessDateString(l.paid_at, timeZone) === date);
-    const dayTotal = sumBy(rows);
+    const acc = dailyBuckets.get(date);
+    const dayTotal = acc?.total ?? 0;
     return {
       date,
       label: formatBusinessDate(date, true),
-      cash: sumBy(rows, 'CASH'),
-      qris: sumBy(rows, 'QRIS'),
-      bca_transfer: sumBy(rows, 'BCA_TRANSFER'),
+      cash: acc?.CASH ?? 0,
+      qris: acc?.QRIS ?? 0,
+      bca_transfer: acc?.BCA_TRANSFER ?? 0,
       total: dayTotal,
       total_label: formatRupiah(dayTotal),
-      transactions: rows.length,
+      transactions: acc?.transactions ?? 0,
     };
   });
 
@@ -118,13 +138,13 @@ export const buildCashReport = ({
       transactions: lines.length,
     },
     by_method: PAYMENT_METHODS.map((method) => {
-      const amount = sumBy(lines, method);
+      const acc = methodTotals.get(method)!;
       return {
         method,
         label: PAYMENT_METHOD_LABELS[method],
-        amount,
-        amount_label: formatRupiah(amount),
-        transactions: lines.filter((l) => l.payment_method === method).length,
+        amount: acc.amount,
+        amount_label: formatRupiah(acc.amount),
+        transactions: acc.transactions,
       };
     }),
     operational: {
@@ -159,7 +179,7 @@ export const getCashReport = async (query: Partial<DateRange>): Promise<CashRepo
   const range = resolveRange(query, DEFAULT_REPORT_DAYS);
   const { start, end } = toUtcBounds(range);
 
-  const [lines, summary, services] = await Promise.all([
+  const [lines, operational, services] = await Promise.all([
     prisma.transaction.findMany({
       where: {
         paid_at: { gte: start, lt: end },
@@ -182,14 +202,14 @@ export const getCashReport = async (query: Partial<DateRange>): Promise<CashRepo
         },
       },
     }),
-    getCashSummary(range),
+    getOperationalSummary(start, end),
     prisma.service.findMany({ select: { dimension: true, code: true, name: true } }),
   ]);
 
   return buildCashReport({
     range,
     lines,
-    operational: summary.orders,
+    operational,
     serviceNames: new Map(services.map((s) => [`${s.dimension}:${s.code}`, s.name])),
   });
 };

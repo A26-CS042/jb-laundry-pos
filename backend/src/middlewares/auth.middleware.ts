@@ -95,6 +95,38 @@ export const authenticate: RequestHandler = asyncHandler(async (req, _res, next)
   next();
 });
 
+/**
+ * Autentikasi opsional untuk endpoint publik yang perilakunya membedakan staf login
+ * (mis. staf kasir memindahkan thread chat ke antrean pick-up tanpa nomor WA).
+ */
+export const optionalAuthenticate: RequestHandler = asyncHandler(async (req, _res, next) => {
+  const extracted = extractAccessToken(req.cookies?.[AUTH_COOKIE.name], req.get('authorization'));
+  if (!extracted) {
+    req.user = undefined;
+    next();
+    return;
+  }
+
+  if (
+    extracted.source === 'cookie' &&
+    MUTATING_METHODS.has(req.method) &&
+    !isTrustedMutationOrigin(resolveRequestOrigin(req.get('origin'), req.get('referer')), CLIENT_ORIGINS)
+  ) {
+    req.user = undefined;
+    next();
+    return;
+  }
+
+  try {
+    const claims = verifyAccessToken(extracted.token);
+    const user = await findActiveUser(claims.sub);
+    req.user = user ? { id: user.id, role: user.role } : undefined;
+  } catch {
+    req.user = undefined;
+  }
+  next();
+});
+
 export const authorize =
   (...roles: UserRole[]): RequestHandler =>
   (req, _res, next) => {

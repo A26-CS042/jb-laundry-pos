@@ -306,4 +306,69 @@ describe('receipt and wa.me link', () => {
     assert.equal((await api('GET', `/orders/${id}/receipt`)).status, 404);
     assert.equal((await api('GET', `/orders/${id}/whatsapp-link`)).status, 404);
   });
+
+  test('satuan_items and dry_clean_items round-trip across receipt, track, and whatsapp-link without leaking PII metadata', async () => {
+    const created = await api('POST', '/orders', {
+      ...customer(1),
+      clothing_type: 'SATUAN',
+      laundry_type: 'REGULER',
+      weight_kg: 0,
+      satuan_price: 68000,
+      notes: 'catatan rahasia kasir',
+      ai_extracted_metadata: {
+        raw_chat: 'pesan chat pribadi pelanggan',
+        satuan_items: [
+          {
+            id: 'bed-cover',
+            name: 'Bed Cover [K]',
+            quantity: 1,
+            unit_price: 28000,
+            subtotal: 28000,
+            size: 'K',
+          },
+          {
+            id: 'sprei',
+            name: 'Sprei Biasa (10 Sarung Bantal)',
+            quantity: 1,
+            unit_price: 20000,
+            subtotal: 20000,
+            sprei_type: 'BIASA',
+            pillowcase_count: 10,
+          },
+        ],
+        dry_clean_items: [
+          {
+            id: 'dc-selimut',
+            name: 'Selimut [J]',
+            quantity: 1,
+            unit_price: 20000,
+            subtotal: 20000,
+            size: 'J',
+          },
+        ],
+      },
+    });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    const { id, tracking_code } = created.json.data as { id: string; tracking_code: string };
+
+    const receiptRes = await api('GET', `/orders/${id}/receipt`);
+    assert.equal(receiptRes.status, 200);
+    assert.equal(receiptRes.json.data.pricing.satuan_items.length, 2);
+    assert.equal(receiptRes.json.data.pricing.satuan_items[1].pillowcase_count, 10);
+    assert.equal(receiptRes.json.data.pricing.dry_clean_items[0].size, 'J');
+    assert.ok(!JSON.stringify(receiptRes.json).includes('pesan chat pribadi pelanggan'));
+    assert.ok(!JSON.stringify(receiptRes.json).includes('catatan rahasia kasir'));
+
+    const trackRes = await api('GET', `/orders/track/${tracking_code}`);
+    assert.equal(trackRes.status, 200);
+    assert.equal(trackRes.json.data.pricing.satuan_items.length, 2);
+    assert.equal(trackRes.json.data.pricing.dry_clean_items.length, 1);
+    assert.ok(!JSON.stringify(trackRes.json).includes('pesan chat pribadi pelanggan'));
+
+    const waRes = await api('GET', `/orders/${id}/whatsapp-link`);
+    assert.equal(waRes.status, 200);
+    assert.ok(waRes.json.data.text.includes('Rincian satuan: 1x Bed Cover [K] (Rp28.000), 1x Sprei Biasa (10 Sarung Bantal) (Rp20.000)'));
+    assert.ok(waRes.json.data.text.includes('Rincian dry clean: 1x Selimut [J] (Rp20.000)'));
+    assert.ok(!waRes.json.data.text.includes('pesan chat pribadi pelanggan'));
+  });
 });

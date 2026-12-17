@@ -19,6 +19,18 @@ const IRONING_SERVICES = [AdditionalService.SETRIKA, AdditionalService.SETRIKA_E
 const MAX_WEIGHT_KG = 50;
 const MAX_SATUAN_PRICE = 100_000_000;
 
+const receiptSatuanItemSchema = Joi.object({
+  id: Joi.string().trim().min(1).max(60).required(),
+  name: Joi.string().trim().min(1).max(120).required(),
+  quantity: Joi.number().integer().min(1).max(500).required(),
+  unit_price: Joi.number().integer().min(1).max(MAX_SATUAN_PRICE).required(),
+  subtotal: Joi.number().integer().min(1).max(MAX_SATUAN_PRICE).required(),
+  size: Joi.string().valid('K', 'B', 'J').optional(),
+  sprei_type: Joi.string().valid('BIASA', 'RAMPLE').optional(),
+  // Tidak membatasi angka maksimum sarung bantal sesuai kebutuhan fleksibel UMKM.
+  pillowcase_count: Joi.number().integer().min(0).optional(),
+});
+
 export const createOrder = Joi.object({
   customer_name: Joi.string().trim().min(2).max(100).required().messages({
     'string.empty': 'Nama pelanggan tidak boleh kosong.',
@@ -104,7 +116,12 @@ export const createOrder = Joi.object({
   }),
   raw_whatsapp_text: Joi.string().allow(null, ''),
   ai_intent_result: Joi.string().max(50).allow(null, ''),
-  ai_extracted_metadata: Joi.object().allow(null),
+  ai_extracted_metadata: Joi.object({
+    satuan_items: Joi.array().items(receiptSatuanItemSchema).max(50).optional(),
+    dry_clean_items: Joi.array().items(receiptSatuanItemSchema).max(50).optional(),
+  })
+    .unknown(true)
+    .allow(null),
 });
 
 export const listOrdersQuery = Joi.object({

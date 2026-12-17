@@ -256,6 +256,52 @@ function formatClockDot(date: Date): string {
 }
 
 /**
+ * Memformat timestamp ISO/Date ke waktu WIB (jam & tanggal+jam) secara konsisten lintas device.
+ */
+export function formatWibDateTimeLabel(value: string | Date): {
+  timeLabel: string;
+  dateTimeLabel: string;
+} {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return { timeLabel: '-', dateTimeLabel: '-' };
+  }
+
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Jakarta',
+      day: '2-digit',
+      month: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+
+    const getPart = (type: string): string =>
+      parts.find((p) => p.type === type)?.value ?? '';
+
+    const day = Number(getPart('day'));
+    const monthIdx = Math.max(0, Math.min(11, Number(getPart('month')) - 1));
+    const hh = getPart('hour').padStart(2, '0');
+    const mm = getPart('minute').padStart(2, '0');
+    const timeLabel = `${hh}.${mm}`;
+    const monthShort = ID_MONTHS_SHORT[monthIdx] || '';
+    return {
+      timeLabel,
+      dateTimeLabel: `${day} ${monthShort} · ${timeLabel} WIB`,
+    };
+  } catch {
+    const timeLabel = formatClockDot(date);
+    const info = formatIndonesianDateInfo(date);
+    return {
+      timeLabel,
+      dateTimeLabel: `${date.getDate()} ${ID_MONTHS_SHORT[date.getMonth()]} · ${info.timeWib}`,
+    };
+  }
+}
+
+/**
  * Menghasilkan label tanggal & shift operasional saat ini dalam Bahasa Indonesia.
  */
 export function formatIndonesianDateInfo(date: Date): {

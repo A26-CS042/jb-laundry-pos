@@ -37,6 +37,7 @@ import {
   parseWeightInput,
   sanitizeWeightInput,
   toWhatsAppLink,
+  validateIndonesianPhone08,
   validateLaundryWeight,
 } from '../utils/format';
 import { formatChecklistSummary } from '../utils/pickupAi';
@@ -49,6 +50,7 @@ import {
   SATUAN_CATALOG,
 } from '../utils/pricing';
 import { createOrder, fetchTariffCatalog } from '../services/posApi';
+import { ApiErrorShape } from '../lib/axios';
 import { saveOrderCashier } from '../utils/orderCashierStore';
 
 type AdditionalOption = 'TIDAK_ADA' | 'SETRIKA' | 'TREATMENT';
@@ -103,12 +105,14 @@ function FieldLabel({ htmlFor, children }: { htmlFor?: string; children: React.R
 }
 
 export function AntreanPickUpPage(): JSX.Element {
-  const { user, pickupQueue, updatePickupStatus, completePickupItem, addOrder, pushToast } = useApp();
+  const { user, pickupQueue, refreshPickupQueue, updatePickupStatus, completePickupItem, addOrder, pushToast } = useApp();
 
   const [tariffCatalog, setTariffCatalog] = useState<TariffCatalog>(DEFAULT_TARIFF_CATALOG);
   const [sortOrder, setSortOrder] = useState<'oldest' | 'newest'>('oldest');
   const [selectedId, setSelectedId] = useState<string>('');
   const [weightInput, setWeightInput] = useState<string>('');
+  const [customerPhoneDraft, setCustomerPhoneDraft] = useState<string>('');
+  const [phoneError, setPhoneError] = useState<string | undefined>(undefined);
   const [speedPackage, setSpeedPackage] = useState<SpeedPackage>('REGULER');
   const [additionalOption, setAdditionalOption] = useState<AdditionalOption>('TIDAK_ADA');
   const [satuanDraft, setSatuanDraft] = useState<
@@ -123,6 +127,10 @@ export function AntreanPickUpPage(): JSX.Element {
 
   const now = useMemo(() => new Date(), []);
   const dateInfo = useMemo(() => formatIndonesianDateInfo(now), [now]);
+
+  useEffect(() => {
+    void refreshPickupQueue();
+  }, [refreshPickupQueue]);
 
   useEffect(() => {
     let active = true;
@@ -149,6 +157,8 @@ export function AntreanPickUpPage(): JSX.Element {
     setSatuanDraft(selectedItem.detectedSatuan);
     setWeightInput('');
     setWeightError(undefined);
+    setCustomerPhoneDraft(selectedItem.customerPhone || '');
+    setPhoneError(undefined);
     setSpeedPackage('REGULER');
     const hasStain = selectedItem.aiTags.some((t) =>
       /noda/i.test(t.label)
@@ -156,21 +166,25 @@ export function AntreanPickUpPage(): JSX.Element {
     setAdditionalOption(hasStain && tariffCatalog.treatmentActive ? 'TREATMENT' : 'TIDAK_ADA');
   }, [selectedItem?.id]);
 
-  const handleTogglePickupStatus = (item: PickupQueueItem): void => {
-    if (item.status === 'MENUNGGU_JEMPUT') {
-      updatePickupStatus(item.id, 'MENUNGGU_TIMBANG');
-      pushToast(
-        'success',
-        'Pesanan sudah dijemput',
-        `${item.customerName} (${item.orderCode}) berstatus Menunggu Timbang.`
-      );
-    } else {
-      updatePickupStatus(item.id, 'MENUNGGU_JEMPUT');
-      pushToast(
-        'info',
-        'Status jemput dibatalkan',
-        `${item.customerName} (${item.orderCode}) dikembalikan ke Menunggu Jemput.`
-      );
+  const handleTogglePickupStatus = async (item: PickupQueueItem): Promise<void> => {
+    const nextStatus = item.status === 'MENUNGGU_JEMPUT' ? 'MENUNGGU_TIMBANG' : 'MENUNGGU_JEMPUT';
+    try {
+      await updatePickupStatus(item.id, nextStatus);
+      if (nextStatus === 'MENUNGGU_TIMBANG') {
+        pushToast(
+          'success',
+          'Pesanan sudah dijemput',
+          `${item.customerName} (${item.orderCode}) berstatus Menunggu Timbang.`
+        );
+      } else {
+        pushToast(
+          'info',
+          'Status jemput dibatalkan',
+          `${item.customerName} (${item.orderCode}) dikembalikan ke Menunggu Jemput.`
+        );
+      }
+    } catch {
+      // Toast error sudah ditangani AppContext
     }
   };
 
@@ -314,6 +328,17 @@ export function AntreanPickUpPage(): JSX.Element {
   const handleSaveAndSendNota = async (): Promise<void> => {
     if (!selectedItem || isSaving) return;
 
+    const effectivePhone = (selectedItem.customerPhone || customerPhoneDraft).trim();
+    const nextPhoneErr = validateIndonesianPhone08(effectivePhone, 'final');
+    if (nextPhoneErr) {
+      setPhoneError(nextPhoneErr);
+      const phoneEl = document.getElementById('pickup-drawer-phone');
+      phoneEl?.focus();
+      pushToast('error', 'Nomor WhatsApp belum valid', nextPhoneErr);
+      return;
+    }
+    setPhoneError(undefined);
+
     if (weightInput.trim()) {
       const err = validateLaundryWeight(weightInput, 'final');
       if (err) {
@@ -377,6 +402,7 @@ export function AntreanPickUpPage(): JSX.Element {
       .join(' · ')
       .slice(0, 500);
 
+    const normalizedCustomerPhone = normalizePhone(effectivePhone);
     let savedId = selectedItem.orderCode;
     let savedCode = selectedItem.orderCode;
     let savedTrackingCode: string | null = null;
@@ -387,7 +413,7 @@ export function AntreanPickUpPage(): JSX.Element {
     try {
       const res = await createOrder({
         customer_name: selectedItem.customerName,
-        customer_phone: normalizePhone(selectedItem.customerPhone),
+        customer_phone: normalizedCustomerPhone,
         pickup_address: selectedItem.pickupLocation,
         order_source: 'WHATSAPP',
         clothing_type: clothingType,
@@ -405,8 +431,15 @@ export function AntreanPickUpPage(): JSX.Element {
       if (typeof res.data.additional_fee === 'number') {
         authoritativeAdditionalFee = res.data.additional_fee;
       }
-    } catch {
-      // Tetap lanjut menyimpan lokal agar kasir bisa bekerja saat offline
+    } catch (err) {
+      const apiErr = err as ApiErrorShape;
+      setIsSaving(false);
+      pushToast(
+        'error',
+        'Gagal menerbitkan nota',
+        apiErr?.message || 'Pesanan belum tersimpan ke server. Item tetap aman di antrean.'
+      );
+      return;
     }
 
     const actualRawKiloan =
@@ -438,7 +471,7 @@ export function AntreanPickUpPage(): JSX.Element {
       orderCode: savedCode,
       trackingCode: savedTrackingCode,
       customerName: selectedItem.customerName,
-      customerPhone: normalizePhone(selectedItem.customerPhone),
+      customerPhone: normalizedCustomerPhone,
       pickupAddress: selectedItem.pickupLocation,
       orderSource: 'WHATSAPP',
       serviceSummary,
@@ -480,7 +513,7 @@ export function AntreanPickUpPage(): JSX.Element {
       (validWeightKg > 0
         ? `- Kiloan (${washMode === 'IRON_ONLY' ? 'Setrika Saja' : 'Cuci Komplit'} ${pkgLabel.split(' ')[0]}): ${formatWeightId(
             validWeightKg
-          )} kg x ${formatRupiah(pricing.pricePerKg)} = ${formatRupiah(pricing.rawKiloanPrice)}\n`
+          )} kg x ${formatRupiah(authoritativePricePerKg)} = ${formatRupiah(actualRawKiloan)}\n`
         : '') +
       selectedSatuanEntries
         .map(
@@ -488,28 +521,32 @@ export function AntreanPickUpPage(): JSX.Element {
             `- ${s.item.name} x${s.quantity} = ${formatRupiah(s.subtotal)}\n`
         )
         .join('') +
-      (pricing.additionalFee > 0
-        ? `- Treatment Noda / Khusus = ${formatRupiah(pricing.additionalFee)}\n`
+      (authoritativeAdditionalFee > 0
+        ? `- Treatment Noda / Khusus = ${formatRupiah(authoritativeAdditionalFee)}\n`
         : '') +
-      (pricing.roundingDelta !== 0
-        ? `Pembulatan tunai: ${formatRupiah(pricing.roundingDelta)}\n`
+      (authoritativeTotal - actualSubtotalRaw !== 0
+        ? `Pembulatan tunai: ${formatRupiah(authoritativeTotal - actualSubtotalRaw)}\n`
         : '') +
-      `*Total Tagihan: ${formatRupiah(pricing.totalPrice)}*\n` +
+      `*Total Tagihan: ${formatRupiah(authoritativeTotal)}*\n` +
       `Status: *DITERIMA* (Belum Lunas)\n` +
       `Estimasi Selesai: ${est.dateLabel}, ${est.timeLabel}\n` +
       `Nota Digital: ${receiptUrl}\n` +
       `--------------------------------\n` +
       `Terima kasih telah mempercayakan cucian Anda di JB Laundry!`;
 
-    completePickupItem(selectedItem.id);
+    try {
+      await completePickupItem(selectedItem.id);
+    } catch {
+      // Nota sudah berhasil diterbitkan di server; antrean akan tersinkron pada polling berikutnya
+    }
     setIsSaving(false);
     setReadyNotice({
       orderId: savedId,
       orderCode: savedCode,
       trackingCode: savedTrackingCode,
       customerName: selectedItem.customerName,
-      customerPhone: selectedItem.customerPhone,
-      totalPrice: pricing.totalPrice,
+      customerPhone: normalizedCustomerPhone,
+      totalPrice: authoritativeTotal,
       estimateDateLabel: est.dateLabel,
       estimateTimeLabel: est.timeLabel,
       waText,
@@ -517,7 +554,7 @@ export function AntreanPickUpPage(): JSX.Element {
     pushToast(
       'success',
       `Nota #${savedCode} diterbitkan`,
-      `Total ${formatRupiah(pricing.totalPrice)} siap dikirim ke WhatsApp pelanggan.`
+      `Total ${formatRupiah(authoritativeTotal)} siap dikirim ke WhatsApp pelanggan.`
     );
   };
 
@@ -539,7 +576,9 @@ export function AntreanPickUpPage(): JSX.Element {
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 rounded-inset bg-canvas px-4 py-3.5 text-ui">
         <div className="min-w-0">
           <dt className="text-caption text-ink-3">WhatsApp</dt>
-          <dd className="mt-0.5 truncate font-semibold tabular-nums text-ink">{selectedItem.customerPhone}</dd>
+          <dd className="mt-0.5 truncate font-semibold tabular-nums text-ink">
+            {selectedItem.customerPhone || 'Belum diisi (dari Chat Web)'}
+          </dd>
         </div>
         <div className="min-w-0">
           <dt className="text-caption text-ink-3">Wadah</dt>
@@ -550,6 +589,30 @@ export function AntreanPickUpPage(): JSX.Element {
           <dd className="mt-0.5 text-ink">{formatChecklistSummary(selectedItem.checklist) || 'Tidak diisi pelanggan'}</dd>
         </div>
       </dl>
+
+      {!selectedItem.customerPhone && (
+        <div className="flex flex-col gap-1.5">
+          <FieldLabel htmlFor="pickup-drawer-phone">Nomor WhatsApp pelanggan</FieldLabel>
+          <Input
+            id="pickup-drawer-phone"
+            type="tel"
+            inputMode="tel"
+            value={customerPhoneDraft}
+            onChange={(event) => {
+              const val = event.target.value;
+              setCustomerPhoneDraft(val);
+              setPhoneError(validateIndonesianPhone08(val, 'live'));
+            }}
+            onBlur={() => {
+              if (!customerPhoneDraft.trim()) return;
+              setPhoneError(validateIndonesianPhone08(customerPhoneDraft, 'final'));
+            }}
+            placeholder="08xx-xxxx-xxxx"
+            helperText="Wajib diisi sebelum menerbitkan nota digital."
+            error={phoneError}
+          />
+        </div>
+      )}
 
       <div className="flex flex-col gap-1.5">
         <FieldLabel htmlFor="pickup-weight-input">Berat hasil timbang</FieldLabel>
@@ -785,7 +848,7 @@ export function AntreanPickUpPage(): JSX.Element {
                       {waiting ? 'Menunggu timbang' : 'Menunggu jemput'}
                     </StatusDot>
                     <span className="text-caption tabular-nums text-ink-3">
-                      {item.orderCode} · masuk {item.receivedTime}
+                      {item.orderCode} · masuk {item.dateTimeLabel || item.receivedTime}
                     </span>
                   </div>
                   <p className="mt-2 text-section font-bold text-ink">{item.customerName}</p>
@@ -806,7 +869,7 @@ export function AntreanPickUpPage(): JSX.Element {
                 <div className="flex flex-wrap shrink-0 items-center gap-2 self-stretch sm:self-start">
                   <Button
                     variant="secondary"
-                    onClick={() => handleTogglePickupStatus(item)}
+                    onClick={() => void handleTogglePickupStatus(item)}
                     className={cn(
                       'flex-1 sm:flex-none',
                       !waiting && 'text-brand-700'
@@ -815,16 +878,18 @@ export function AntreanPickUpPage(): JSX.Element {
                     {waiting ? <RotateCcw aria-hidden="true" /> : <CheckCircle2 aria-hidden="true" />}
                     {waiting ? 'Batalkan Jemput' : 'Sudah Dijemput'}
                   </Button>
-                  <a
-                    href={chatHref(item)}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={`Chat ${item.customerName} di WhatsApp`}
-                    title="Chat di WhatsApp"
-                    className="flex size-11 shrink-0 items-center justify-center rounded-full text-success transition-colors duration-150 ease-out hover:bg-success-soft [&_svg]:size-5"
-                  >
-                    <MessageCircle />
-                  </a>
+                  {item.customerPhone && (
+                    <a
+                      href={chatHref(item)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Chat ${item.customerName} di WhatsApp`}
+                      title="Chat di WhatsApp"
+                      className="flex size-11 shrink-0 items-center justify-center rounded-full text-success transition-colors duration-150 ease-out hover:bg-success-soft [&_svg]:size-5"
+                    >
+                      <MessageCircle />
+                    </a>
+                  )}
                   <Button
                     variant={selectedItem?.id === item.id && drawerOpen ? 'primary' : 'secondary'}
                     onClick={() => handleSelectCard(item)}
@@ -869,15 +934,20 @@ export function AntreanPickUpPage(): JSX.Element {
             </>
           ) : selectedItem ? (
             <>
-              <a
-                href={chatHref(selectedItem)}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-11 items-center gap-2 rounded-full px-4 text-[15px] font-semibold text-success transition-colors duration-150 ease-out hover:bg-success-soft [&_svg]:size-[18px]"
-              >
-                <MessageCircle aria-hidden="true" />
-                Chat dulu
-              </a>
+              {(selectedItem.customerPhone || customerPhoneDraft.trim()) && (
+                <a
+                  href={toWhatsAppLink(
+                    selectedItem.customerPhone || customerPhoneDraft,
+                    `Halo Kak ${selectedItem.customerName}, kami dari JB Laundry mengonfirmasi permintaan pick-up #${selectedItem.orderCode}.`
+                  )}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex h-11 items-center gap-2 rounded-full px-4 text-[15px] font-semibold text-success transition-colors duration-150 ease-out hover:bg-success-soft [&_svg]:size-[18px]"
+                >
+                  <MessageCircle aria-hidden="true" />
+                  Chat dulu
+                </a>
+              )}
               <Button disabled={isSaving} onClick={handleSaveAndSendNota}>
                 <Send aria-hidden="true" />
                 {isSaving ? 'Menyimpan…' : 'Simpan & terbitkan nota'}

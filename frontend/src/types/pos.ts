@@ -689,6 +689,9 @@ export interface PickupQueueItem {
   id: string;
   orderCode: string;
   receivedTime: string;
+  dateTimeLabel?: string;
+  createdAt?: string;
+  source?: 'PUBLIC_FORM' | 'WEB_CHAT';
   customerName: string;
   customerPhone: string;
   locationType: PickupLocationType;
@@ -719,6 +722,8 @@ export interface LiveChatThreadMessage {
   senderRole?: UserRole;
   text: string;
   timeLabel: string;
+  dateTimeLabel?: string;
+  createdAt?: string;
   state?: 'sent' | 'text' | 'guardrail' | 'error';
   richBlock?: ChatRichBlock;
   sourceMeta?: ChatMetaIntent;
@@ -730,6 +735,8 @@ export interface AiInboxMessage {
   customerName: string;
   customerPhone: string;
   timeLabel: string;
+  dateTimeLabel?: string;
+  createdAt?: string;
   rawText: string;
   intent: AiIntentType;
   confidence: number;

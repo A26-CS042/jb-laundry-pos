@@ -4,14 +4,14 @@ import { MessageCircle, Pencil, User, X } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useApp } from '../../context/AppContext';
 import {
-  AiIntentType,
+  AiInboxMessage,
   ChatPrefillData,
   ChatQuickChipItem,
   ChatWidgetMessage,
   LiveChatThreadMessage,
   TariffCatalog,
 } from '../../types/pos';
-import { formatIndonesianDateInfo, toWhatsAppLink } from '../../utils/format';
+import { formatWibDateTimeLabel, toWhatsAppLink } from '../../utils/format';
 import {
   buildLocalChatReply,
   createWelcomeMessage,
@@ -20,13 +20,15 @@ import {
   OUTLET_WA_PHONE,
   resolveServerChatReply,
 } from '../../utils/chatbotEngine';
-import { getPublicPickupUrl } from '../../config/outlet';
-import { buildIntentAutoReply } from '../../utils/pickupAi';
 import { DEFAULT_TARIFF_CATALOG } from '../../utils/pricing';
 import {
   ChatMessageTurnInput,
+  fetchCustomerChatSession,
   fetchTariffCatalog,
+  mapBackendThreadToInboxMessage,
+  markCustomerChatSessionRead,
   sendChatbotMessage,
+  updateCustomerChatSessionName,
 } from '../../services/posApi';
 import { ChatHeaderWidget } from './ChatHeaderWidget';
 import { ChatMessageBubble, ChatTypingBubble } from './ChatMessageBubble';
@@ -35,47 +37,63 @@ import { ChatComposerBar } from './ChatComposerBar';
 const TEASER_STORAGE_KEY = 'jb_asisten_teaser_seen';
 const CHAT_SESSION_STORAGE_KEY = 'jb_asisten_session_id';
 const CHAT_NAME_STORAGE_KEY = 'jb_asisten_customer_name';
+const VALID_SESSION_ID_REGEX = /^[a-zA-Z0-9._-]{12,120}$/;
+
+function generateHighEntropyToken(): string {
+  if (typeof crypto !== 'undefined') {
+    if (typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+    if (typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  }
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}${Math.random()
+    .toString(36)
+    .slice(2, 8)}`;
+}
 
 function createNewSessionId(): string {
-  const generated = `sess-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const generated = `sess-${generateHighEntropyToken()}`;
   try {
+    localStorage.setItem(CHAT_SESSION_STORAGE_KEY, generated);
     sessionStorage.setItem(CHAT_SESSION_STORAGE_KEY, generated);
   } catch {
-    // Abaikan error sessionStorage
+    // Abaikan error storage
   }
   return generated;
 }
 
 function getOrCreateSessionId(): string {
   try {
-    const existing = sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY);
-    if (existing) return existing;
+    const fromLocal = localStorage.getItem(CHAT_SESSION_STORAGE_KEY);
+    if (fromLocal && VALID_SESSION_ID_REGEX.test(fromLocal)) return fromLocal;
+    const fromSession = sessionStorage.getItem(CHAT_SESSION_STORAGE_KEY);
+    if (fromSession && VALID_SESSION_ID_REGEX.test(fromSession)) {
+      localStorage.setItem(CHAT_SESSION_STORAGE_KEY, fromSession);
+      return fromSession;
+    }
   } catch {
-    // Abaikan error sessionStorage
+    // Abaikan error storage
   }
   return createNewSessionId();
 }
 
 function readStoredCustomerName(): string {
   try {
-    const saved = sessionStorage.getItem(CHAT_NAME_STORAGE_KEY);
-    if (saved && saved.trim()) return saved.trim();
+    const fromLocal = localStorage.getItem(CHAT_NAME_STORAGE_KEY);
+    if (fromLocal && fromLocal.trim()) return fromLocal.trim();
+    const fromSession = sessionStorage.getItem(CHAT_NAME_STORAGE_KEY);
+    if (fromSession && fromSession.trim()) {
+      localStorage.setItem(CHAT_NAME_STORAGE_KEY, fromSession.trim());
+      return fromSession.trim();
+    }
   } catch {
-    // Abaikan error sessionStorage
+    // Abaikan error storage
   }
   return 'Pelanggan Web';
-}
-
-function mapSourceMetaToIntent(
-  meta?: ChatWidgetMessage['sourceMeta'],
-  state?: ChatWidgetMessage['state']
-): AiIntentType {
-  if (state === 'guardrail') return 'OUT_OF_DOMAIN';
-  if (meta === 'PEMESANAN') return 'PEMESANAN';
-  if (meta === 'INFO_LAYANAN' || meta === 'INFO_FAQ') return 'TANYA_TARIF';
-  if (meta === 'LACAK_STATUS') return 'TANYA_STATUS';
-  if (meta === 'KELUHAN') return 'KELUHAN';
-  return 'TANYA_STATUS';
 }
 
 export function AsistenChatWidget(): JSX.Element | null {
@@ -83,13 +101,9 @@ export function AsistenChatWidget(): JSX.Element | null {
   const navigate = useNavigate();
   const {
     orders,
-    aiInbox,
     isChatOpen,
     openChatWidget,
     closeChatWidget,
-    sendCustomerChatMessage,
-    markCustomerChatRead,
-    resetCustomerChatThread,
     pushToast,
   } = useApp();
 
@@ -116,6 +130,7 @@ export function AsistenChatWidget(): JSX.Element | null {
   const [teaserUnread, setTeaserUnread] = useState<number>(0);
 
   const [quickChips, setQuickChips] = useState<ChatQuickChipItem[]>(DEFAULT_QUICK_CHIPS);
+  const [customerThread, setCustomerThread] = useState<AiInboxMessage | null>(null);
   const [pendingUserMsg, setPendingUserMsg] = useState<ChatWidgetMessage | null>(null);
   const [inputValue, setInputValue] = useState<string>('');
   const [isSending, setIsSending] = useState<boolean>(false);
@@ -184,11 +199,55 @@ export function AsistenChatWidget(): JSX.Element | null {
     }
   }, [isHiddenRoute, isChatOpen, closeChatWidget]);
 
-  const activeThread = useMemo(
-    () => aiInbox.find((item) => item.sessionId === sessionId),
-    [aiInbox, sessionId]
-  );
+  // Muat dan sinkronkan thread sesi pelanggan dari PostgreSQL agar balasan admin tampil real-time lintas device
+  const hasActiveServerThread = customerThread !== null;
+  useEffect(() => {
+    if (isHiddenRoute || !VALID_SESSION_ID_REGEX.test(sessionId)) return;
 
+    let active = true;
+
+    const pullSession = async (): Promise<void> => {
+      if (document.hidden) return;
+      const fetched = await fetchCustomerChatSession(sessionId);
+      if (!active || !fetched) return;
+      setCustomerThread(fetched);
+      if (fetched.customerName && fetched.customerName !== 'Pelanggan Web') {
+        setCustomerName((prev) => (prev === 'Pelanggan Web' ? fetched.customerName : prev));
+      }
+    };
+
+    void pullSession();
+
+    const shouldPoll = isChatOpen || hasActiveServerThread;
+    if (!shouldPoll) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const pollIntervalMs = isChatOpen ? 4000 : 15000;
+    const timer = window.setInterval(() => {
+      void pullSession();
+    }, pollIntervalMs);
+
+    const onVisibilityOrFocus = (): void => {
+      if (!document.hidden) {
+        void pullSession();
+      }
+    };
+
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+    };
+  }, [isHiddenRoute, sessionId, isChatOpen, hasActiveServerThread]);
+
+  const activeThread = customerThread;
   const isAiActiveForThread = activeThread ? (activeThread.aiEnabled ?? true) : true;
 
   const messages: ChatWidgetMessage[] = useMemo(() => {
@@ -233,10 +292,11 @@ export function AsistenChatWidget(): JSX.Element | null {
         // Abaikan error sessionStorage
       }
       if (adminUnreadCount > 0) {
-        markCustomerChatRead(sessionId);
+        setCustomerThread((prev) => (prev ? { ...prev, unreadByCustomer: 0 } : prev));
+        void markCustomerChatSessionRead(sessionId);
       }
     }
-  }, [isChatOpen, adminUnreadCount, markCustomerChatRead, sessionId]);
+  }, [isChatOpen, adminUnreadCount, sessionId]);
 
   // Auto-scroll ke pesan terbaru
   useEffect(() => {
@@ -286,17 +346,25 @@ export function AsistenChatWidget(): JSX.Element | null {
     setNameDraft(cleaned);
     setIsEditingName(false);
     try {
+      localStorage.setItem(CHAT_NAME_STORAGE_KEY, cleaned);
       sessionStorage.setItem(CHAT_NAME_STORAGE_KEY, cleaned);
     } catch {
-      // Abaikan error sessionStorage
+      // Abaikan error storage
+    }
+    if (customerThread) {
+      setCustomerThread((prev) => (prev ? { ...prev, customerName: cleaned } : prev));
+      void updateCustomerChatSessionName(sessionId, cleaned);
     }
   };
 
   const handleResetChat = (): void => {
-    resetCustomerChatThread(sessionId);
+    if (customerThread && (customerThread.unreadByCustomer ?? 0) > 0) {
+      void markCustomerChatSessionRead(sessionId);
+    }
     const nextSession = createNewSessionId();
     welcomeMsgRef.current = createWelcomeMessage();
     setSessionId(nextSession);
+    setCustomerThread(null);
     setPendingUserMsg(null);
     setQuickChips(DEFAULT_QUICK_CHIPS);
     setInputValue('');
@@ -330,26 +398,10 @@ export function AsistenChatWidget(): JSX.Element | null {
     setPendingUserMsg(optimisticUser);
     setInputValue('');
 
-    const dateInfo = formatIndonesianDateInfo(now);
-
-    if (!isAiActiveForThread) {
-      sendCustomerChatMessage({
-        sessionId,
-        customerName,
-        text: trimmed,
-        intent: activeThread?.intent ?? 'TANYA_STATUS',
-        confidence: 100,
-        isFallback: false,
-        botReply: undefined,
-        routeLabel: 'Web Chat Pelanggan -> Ditangani Admin Langsung',
-        suggestedReply: '',
-        timeLabel: dateInfo.timeWib.replace(' WIB', ''),
-      });
-      setPendingUserMsg(null);
-      return;
+    const waitingForAdminOnly = !isAiActiveForThread;
+    if (!waitingForAdminOnly) {
+      setIsSending(true);
     }
-
-    setIsSending(true);
 
     // Susun riwayat multi-turn untuk POST /api/v1/chat (CS042-57)
     const historyTurns: ChatMessageTurnInput[] = (activeThread?.messages ?? [])
@@ -364,92 +416,150 @@ export function AsistenChatWidget(): JSX.Element | null {
         content: m.text.trim(),
       }));
 
-    const apiResponse = await sendChatbotMessage(trimmed, sessionId, historyTurns);
-
-    // Simulasi jeda singkat agar state Sending / Typing terlihat alami saat offline fallback
-    if (!apiResponse) {
-      await new Promise((resolve) => window.setTimeout(resolve, 420));
-    }
-
-    const pickupUrl = getPublicPickupUrl();
-
-    let botReplyForThread: LiveChatThreadMessage;
-    let nextQuickChips: ChatQuickChipItem[];
-    let mappedIntent: AiIntentType;
-    let confidence: number;
-    let isFallback: boolean;
-    let complaintToLog: { ticketCode: string; summary: string } | undefined;
+    // Selalu kirim ke POST /api/v1/chat agar pesan pelanggan tersimpan di PostgreSQL meskipun AI dijeda admin.
+    const apiResponse = await sendChatbotMessage(trimmed, sessionId, historyTurns, customerName);
 
     if (apiResponse) {
+      setPendingUserMsg(null);
+      setIsSending(false);
+
+      if (apiResponse.ai_paused) {
+        if (apiResponse.thread) {
+          setCustomerThread(mapBackendThreadToInboxMessage(apiResponse.thread));
+        }
+        return;
+      }
+
       const serverResult = resolveServerChatReply(apiResponse, trimmed, new Date());
-      botReplyForThread = {
-        id: serverResult.botMessage.id,
-        sender: 'bot',
-        senderName: 'Asisten JB Laundry',
-        text: serverResult.botMessage.text,
-        timeLabel: serverResult.botMessage.timeLabel,
-        state: serverResult.botMessage.state,
-        richBlock: serverResult.botMessage.richBlock,
-        sourceMeta: serverResult.botMessage.sourceMeta,
-      };
-      nextQuickChips = serverResult.quickChips;
-      mappedIntent = serverResult.intent;
-      confidence = serverResult.confidence;
-      isFallback = serverResult.isFallback;
-      complaintToLog = serverResult.complaintToLog;
-      setIsOnline(!isFallback);
-    } else {
-      const localResult = buildLocalChatReply(trimmed, orders, tariffCatalog, new Date());
-      botReplyForThread = {
-        id: localResult.botMessage.id,
-        sender: 'bot',
-        senderName: 'Asisten JB Laundry',
-        text: localResult.botMessage.text,
-        timeLabel: localResult.botMessage.timeLabel,
-        state: localResult.botMessage.state,
-        richBlock: localResult.botMessage.richBlock,
-        sourceMeta:
-          localResult.botMessage.state === 'guardrail'
-            ? undefined
-            : localResult.botMessage.sourceMeta ?? 'FALLBACK',
-      };
-      nextQuickChips = localResult.quickChips;
-      mappedIntent = mapSourceMetaToIntent(
-        localResult.botMessage.sourceMeta,
-        localResult.botMessage.state
-      );
-      confidence = 65;
-      isFallback = true;
-      complaintToLog = localResult.complaintToLog;
-      setIsOnline(false);
+      setQuickChips(serverResult.quickChips);
+      setIsOnline(!serverResult.isFallback);
+
+      if (apiResponse.thread) {
+        setCustomerThread(mapBackendThreadToInboxMessage(apiResponse.thread));
+      } else {
+        const wibInfo = formatWibDateTimeLabel(now);
+        const customerEntry: LiveChatThreadMessage = {
+          id: `cust-${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`,
+          sender: 'customer',
+          senderName: customerName,
+          text: trimmed,
+          timeLabel: wibInfo.timeLabel,
+          dateTimeLabel: wibInfo.dateTimeLabel,
+          state: 'sent',
+        };
+        const botEntry: LiveChatThreadMessage = {
+          id: serverResult.botMessage.id,
+          sender: 'bot',
+          senderName: 'Asisten JB Laundry',
+          text: serverResult.botMessage.text,
+          timeLabel: serverResult.botMessage.timeLabel,
+          state: serverResult.botMessage.state,
+          richBlock: serverResult.botMessage.richBlock,
+          sourceMeta: serverResult.botMessage.sourceMeta,
+        };
+        setCustomerThread((prev) => ({
+          id: prev?.id ?? `local-${sessionId}`,
+          initials: prev?.initials ?? 'PW',
+          customerName,
+          customerPhone: '',
+          timeLabel: wibInfo.timeLabel,
+          dateTimeLabel: wibInfo.dateTimeLabel,
+          rawText: trimmed,
+          intent: serverResult.intent,
+          confidence: serverResult.confidence,
+          isFallback: serverResult.isFallback,
+          status: 'MENUNGGU_ADMIN',
+          routeLabel: 'Web Chat Pelanggan -> Kotak Masuk Admin',
+          suggestedReply: '',
+          source: 'WEB_CHAT',
+          sessionId,
+          messages: [...(prev?.messages ?? []), customerEntry, botEntry],
+          aiEnabled: prev?.aiEnabled ?? true,
+          unreadByAdmin: (prev?.unreadByAdmin ?? 0) + 1,
+          unreadByCustomer: prev?.unreadByCustomer ?? 0,
+        }));
+      }
+
+      if (serverResult.complaintToLog) {
+        pushToast(
+          'info',
+          `Tiket keluhan ${serverResult.complaintToLog.ticketCode}`,
+          'Pesan diteruskan ke Admin di menu Chat Pelanggan.'
+        );
+      }
+      return;
     }
+
+    // Fallback saat backend benar-benar tidak terjangkau
+    await new Promise((resolve) => window.setTimeout(resolve, 350));
+    const wibInfo = formatWibDateTimeLabel(now);
+    const customerEntry: LiveChatThreadMessage = {
+      id: `cust-${now.getTime()}-${Math.random().toString(36).slice(2, 6)}`,
+      sender: 'customer',
+      senderName: customerName,
+      text: trimmed,
+      timeLabel: wibInfo.timeLabel,
+      dateTimeLabel: wibInfo.dateTimeLabel,
+      state: 'sent',
+    };
+
+    if (waitingForAdminOnly) {
+      setPendingUserMsg(null);
+      setIsSending(false);
+      setIsOnline(false);
+      setCustomerThread((prev) =>
+        prev
+          ? {
+              ...prev,
+              rawText: trimmed,
+              messages: [...(prev.messages ?? []), customerEntry],
+            }
+          : prev
+      );
+      pushToast('error', 'Koneksi server terputus', 'Pesan belum terkirim ke admin. Periksa koneksi internet Anda.');
+      return;
+    }
+
+    const localResult = buildLocalChatReply(trimmed, orders, tariffCatalog, new Date());
+    const localBotEntry: LiveChatThreadMessage = {
+      id: localResult.botMessage.id,
+      sender: 'bot',
+      senderName: 'Asisten JB Laundry',
+      text: localResult.botMessage.text,
+      timeLabel: localResult.botMessage.timeLabel,
+      state: localResult.botMessage.state,
+      richBlock: localResult.botMessage.richBlock,
+      sourceMeta:
+        localResult.botMessage.state === 'guardrail'
+          ? undefined
+          : localResult.botMessage.sourceMeta ?? 'FALLBACK',
+    };
 
     setPendingUserMsg(null);
-    setQuickChips(nextQuickChips);
+    setQuickChips(localResult.quickChips);
     setIsSending(false);
-
-    sendCustomerChatMessage({
-      sessionId,
+    setIsOnline(false);
+    setCustomerThread((prev) => ({
+      id: prev?.id ?? `local-${sessionId}`,
+      initials: prev?.initials ?? 'PW',
       customerName,
-      text: trimmed,
-      intent: mappedIntent,
-      confidence,
-      isFallback,
-      botReply: botReplyForThread,
-      routeLabel: complaintToLog
-        ? `Web Chat · Tiket ${complaintToLog.ticketCode} -> Menunggu Admin`
-        : 'Web Chat Pelanggan -> Kotak Masuk Admin',
-      suggestedReply: buildIntentAutoReply(mappedIntent, customerName, pickupUrl),
-      timeLabel: dateInfo.timeWib.replace(' WIB', ''),
-    });
-
-    if (complaintToLog) {
-      pushToast(
-        'info',
-        `Tiket keluhan ${complaintToLog.ticketCode}`,
-        'Pesan diteruskan ke Admin di menu Chat Pelanggan.'
-      );
-    }
+      customerPhone: '',
+      timeLabel: wibInfo.timeLabel,
+      dateTimeLabel: wibInfo.dateTimeLabel,
+      rawText: trimmed,
+      intent: prev?.intent ?? 'TANYA_STATUS',
+      confidence: 65,
+      isFallback: true,
+      status: 'MENUNGGU_ADMIN',
+      routeLabel: 'Mode Fallback Lokal',
+      suggestedReply: '',
+      source: 'WEB_CHAT',
+      sessionId,
+      messages: [...(prev?.messages ?? []), customerEntry, localBotEntry],
+      aiEnabled: prev?.aiEnabled ?? true,
+      unreadByAdmin: prev?.unreadByAdmin ?? 0,
+      unreadByCustomer: prev?.unreadByCustomer ?? 0,
+    }));
   };
 
   const handleQuickChipClick = (chip: ChatQuickChipItem): void => {

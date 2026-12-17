@@ -30,6 +30,7 @@ import {
   getPaymentMethodLabel,
   toWhatsAppLink,
 } from '../utils/format';
+import { deserializeReceiptSatuanItems } from '../utils/pricing';
 import {
   BackendPublicOrderTrack,
   fetchTariffCatalog,
@@ -441,6 +442,18 @@ export function CustomerHomePage(): JSX.Element {
       ? 'Lunas'
       : 'Bayar saat pengambilan'
     : '';
+  const trackedSatuanItems = trackedOrder
+    ? deserializeReceiptSatuanItems(trackedOrder.pricing.satuan_items)
+    : [];
+  const trackedDryCleanItems = trackedOrder
+    ? deserializeReceiptSatuanItems(trackedOrder.pricing.dry_clean_items)
+    : [];
+  const trackedItemizedTotal =
+    trackedSatuanItems.reduce((sum, entry) => sum + entry.subtotal, 0) +
+    trackedDryCleanItems.reduce((sum, entry) => sum + entry.subtotal, 0);
+  const trackedUnitemizedSatuan = trackedOrder
+    ? Math.max(0, trackedOrder.pricing.satuan_price - trackedItemizedTotal)
+    : 0;
 
   const waLink = toWhatsAppLink(OUTLET_WA_PHONE, 'Halo JB Laundry, saya mau tanya soal cucian.');
 
@@ -673,14 +686,42 @@ export function CustomerHomePage(): JSX.Element {
                 </div>
               )}
 
-              {trackedOrder.pricing.satuan_price > 0 && (
+              {trackedSatuanItems.map((entry) => (
+                <div key={`track-satuan-${entry.item.id}-${entry.item.name}`} className="flex items-start justify-between gap-4 py-2.5">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-ink">Satuan · {entry.item.name}</p>
+                    <p className="mt-0.5 text-caption tabular-nums text-ink-3">
+                      {entry.quantity} × {formatRupiah(entry.item.price)}
+                    </p>
+                  </div>
+                  <p className="shrink-0 font-semibold tabular-nums text-ink">
+                    {formatRupiah(entry.subtotal)}
+                  </p>
+                </div>
+              ))}
+
+              {trackedDryCleanItems.map((entry) => (
+                <div key={`track-dc-${entry.item.id}-${entry.item.name}`} className="flex items-start justify-between gap-4 py-2.5">
+                  <div className="min-w-0">
+                    <p className="font-semibold text-ink">Dry clean · {entry.item.name}</p>
+                    <p className="mt-0.5 text-caption tabular-nums text-ink-3">
+                      {entry.quantity} × {formatRupiah(entry.item.price)}
+                    </p>
+                  </div>
+                  <p className="shrink-0 font-semibold tabular-nums text-ink">
+                    {formatRupiah(entry.subtotal)}
+                  </p>
+                </div>
+              ))}
+
+              {trackedUnitemizedSatuan > 0 && (
                 <div className="flex items-start justify-between gap-4 py-2.5">
                   <div>
                     <p className="font-semibold text-ink">Cucian Satuan</p>
                     <p className="mt-0.5 text-caption text-ink-3">Sesuai item pada nota</p>
                   </div>
                   <p className="shrink-0 font-semibold tabular-nums text-ink">
-                    {formatRupiah(trackedOrder.pricing.satuan_price)}
+                    {formatRupiah(trackedUnitemizedSatuan)}
                   </p>
                 </div>
               )}
@@ -1035,14 +1076,42 @@ export function CustomerHomePage(): JSX.Element {
               </div>
             )}
 
-            {trackedOrder.pricing.satuan_price > 0 && (
+            {trackedSatuanItems.map((entry) => (
+              <div key={`print-satuan-${entry.item.id}-${entry.item.name}`} className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-ink">Satuan · {entry.item.name}</p>
+                  <p className="text-xs text-ink-3 tabular-nums">
+                    {entry.quantity} × {formatRupiah(entry.item.price)}
+                  </p>
+                </div>
+                <p className="text-sm font-semibold text-ink tabular-nums shrink-0">
+                  {formatRupiah(entry.subtotal)}
+                </p>
+              </div>
+            ))}
+
+            {trackedDryCleanItems.map((entry) => (
+              <div key={`print-dc-${entry.item.id}-${entry.item.name}`} className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-ink">Dry clean · {entry.item.name}</p>
+                  <p className="text-xs text-ink-3 tabular-nums">
+                    {entry.quantity} × {formatRupiah(entry.item.price)}
+                  </p>
+                </div>
+                <p className="text-sm font-semibold text-ink tabular-nums shrink-0">
+                  {formatRupiah(entry.subtotal)}
+                </p>
+              </div>
+            ))}
+
+            {trackedUnitemizedSatuan > 0 && (
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-ink">Cucian Satuan</p>
                   <p className="text-xs text-ink-3">Sesuai item pada nota</p>
                 </div>
                 <p className="text-sm font-semibold text-ink tabular-nums">
-                  {formatRupiah(trackedOrder.pricing.satuan_price)}
+                  {formatRupiah(trackedUnitemizedSatuan)}
                 </p>
               </div>
             )}

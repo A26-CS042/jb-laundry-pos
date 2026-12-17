@@ -56,6 +56,7 @@ import {
   getTariffMapForMode,
   getWashModeLabel,
   isWashModeAvailable,
+  MAX_SATUAN_PRICE,
   parseFlexiblePillowcaseCount,
   resolveSafeSpeedPackage,
   SATUAN_CATALOG,
@@ -521,11 +522,14 @@ export function CashierPosPage(): JSX.Element {
       }
       if (entry.item.price <= 0) {
         itemErr.price = 'Isi harga per item.';
+      } else if (entry.item.price > MAX_SATUAN_PRICE || entry.subtotal > MAX_SATUAN_PRICE) {
+        itemErr.price = 'Nominal melebihi batas maksimal Rp100.000.000.';
       }
       if (itemErr.size || itemErr.price) {
         nextSatuanItemErrors[entry.item.id] = itemErr;
         errors.satuan =
           errors.satuan ||
+          itemErr.price ||
           'Lengkapi ukuran dan harga per item untuk semua item satuan yang dipilih.';
       }
     }
@@ -537,13 +541,20 @@ export function CashierPosPage(): JSX.Element {
       }
       if (entry.item.price <= 0) {
         itemErr.price = 'Isi harga per item.';
+      } else if (entry.item.price > MAX_SATUAN_PRICE || entry.subtotal > MAX_SATUAN_PRICE) {
+        itemErr.price = 'Nominal melebihi batas maksimal Rp100.000.000.';
       }
       if (itemErr.size || itemErr.price) {
         nextDryCleanItemErrors[entry.item.id] = itemErr;
         errors.satuan =
           errors.satuan ||
+          itemErr.price ||
           'Lengkapi ukuran dan harga per item untuk semua item dry clean yang dipilih.';
       }
+    }
+
+    if (pricing.combinedSatuanPrice > MAX_SATUAN_PRICE) {
+      errors.satuan = 'Total nominal satuan/dry clean melebihi batas maksimal Rp100.000.000.';
     }
 
     if (paymentSchedule === 'FULL' && paymentMethod === 'CASH') {
@@ -945,7 +956,10 @@ export function CashierPosPage(): JSX.Element {
             mappedErrors.customer_phone = item.message;
           } else if (item.field === 'weight_kg' && item.message) {
             mappedErrors.weight_kg = item.message;
-          } else if (item.field === 'satuan_price' && item.message) {
+          } else if (
+            (item.field === 'satuan_price' || item.field?.startsWith('ai_extracted_metadata')) &&
+            item.message
+          ) {
             mappedErrors.satuan = item.message;
           }
         }

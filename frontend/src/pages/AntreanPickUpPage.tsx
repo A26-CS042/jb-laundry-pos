@@ -60,6 +60,7 @@ import {
   formatThousandsId,
   getActiveSpeedPackages,
   isWashModeAvailable,
+  MAX_SATUAN_PRICE,
   parseFlexiblePillowcaseCount,
   resolveSafeSpeedPackage,
   SATUAN_CATALOG,
@@ -403,6 +404,10 @@ export function AntreanPickUpPage(): JSX.Element {
       setPickerError('Ketik harga per item terlebih dahulu.');
       return;
     }
+    if (pickerPrice > MAX_SATUAN_PRICE) {
+      setPickerError('Harga per item maksimal Rp100.000.000.');
+      return;
+    }
     setPickerError(undefined);
     if (!weightInput.trim()) {
       setWeightError(undefined);
@@ -508,6 +513,18 @@ export function AntreanPickUpPage(): JSX.Element {
         'error',
         'Harga item satuan belum diisi',
         `Lengkapi harga per item untuk ${unpricedSatuan.name} atau hapus item tersebut.`
+      );
+      return;
+    }
+    const overMaxSatuan = satuanDraft.find(
+      (item) => item.price > MAX_SATUAN_PRICE || item.price * item.quantity > MAX_SATUAN_PRICE
+    );
+    if (overMaxSatuan || pricing.combinedSatuanPrice > MAX_SATUAN_PRICE) {
+      setPickerError('Nominal item satuan melebihi batas maksimal Rp100.000.000.');
+      pushToast(
+        'error',
+        'Nominal item satuan terlalu besar',
+        'Nominal satuan tidak boleh melebihi Rp100.000.000.'
       );
       return;
     }

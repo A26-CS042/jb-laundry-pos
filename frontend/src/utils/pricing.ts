@@ -15,6 +15,7 @@ import {
 } from '../types/pos';
 
 export const DRY_CLEAN_SURCHARGE_PER_ITEM = 14000;
+export const MAX_SATUAN_PRICE = 100_000_000;
 
 /**
  * Tarif & aturan pembulatan resmi JB Laundry (selaras 100% dengan backend & Project Hub DS/AI):
@@ -189,11 +190,11 @@ export function serializeSelectedSatuanItems(
     .filter((entry) => entry.quantity > 0 && entry.item.price > 0)
     .map((entry) => {
       const unitPrice = Math.round(entry.item.price);
-      const quantity = Math.max(1, Math.round(entry.quantity));
+      const quantity = Math.min(500, Math.max(1, Math.round(entry.quantity)));
       const subtotal = entry.subtotal > 0 ? Math.round(entry.subtotal) : quantity * unitPrice;
       const serialized: SerializedReceiptSatuanItem = {
-        id: entry.item.id,
-        name: entry.item.name,
+        id: entry.item.id.trim().slice(0, 60),
+        name: entry.item.name.trim().slice(0, 120),
         quantity,
         unit_price: unitPrice,
         subtotal,

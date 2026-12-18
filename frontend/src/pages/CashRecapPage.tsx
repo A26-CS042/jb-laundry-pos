@@ -589,7 +589,7 @@ export function CashRecapPage(): JSX.Element {
         avgPerOrder: avgPerTx,
         avgPerOrderNote: `${formatWeightId(cached.summary.orders.total_weight_kg)} kg total berat order aktif`,
         unpaidTotal: cached.summary.orders.outstanding,
-        unpaidCount: unpaidCountRef.current,
+        unpaidCount: cached.summary.orders.unpaid_count ?? unpaidCountRef.current,
         methodBreakdown: cached.summary.cash_in.by_method,
         ...(granularityRef.current === 'day'
           ? {
@@ -657,7 +657,7 @@ export function CashRecapPage(): JSX.Element {
         avgPerOrder: avgPerTx,
         avgPerOrderNote: `${formatWeightId(summary.orders.total_weight_kg)} kg total berat order aktif`,
         unpaidTotal: summary.orders.outstanding,
-        unpaidCount: unpaidCountRef.current,
+        unpaidCount: summary.orders.unpaid_count ?? unpaidCountRef.current,
         methodBreakdown: summary.cash_in.by_method,
         isFromBackend: true,
       }));
@@ -937,7 +937,7 @@ export function CashRecapPage(): JSX.Element {
       churnRiskFilter === 'ALL'
         ? allChurnRisks
         : allChurnRisks.filter((item) => item.riskLevel === churnRiskFilter);
-    return filtered.slice(0, 12);
+    return filtered;
   }, [allChurnRisks, churnRiskFilter]);
 
   const visibleChurnRisks = useMemo(
@@ -1450,7 +1450,7 @@ export function CashRecapPage(): JSX.Element {
             <Link to="/pesanan?payment=UNPAID" className={cn(summaryCardClass, 'group block')}>
               <p className="text-ui font-semibold text-ink-2">Piutang belum lunas</p>
               <p className="mt-1 text-[26px] font-extrabold tabular-nums leading-tight text-warning">{formatRupiah(data.unpaidTotal)}</p>
-              <p className="mt-1 text-ui tabular-nums text-ink-3">{unpaidOrders.length} nota aktif, ditagih saat diambil</p>
+              <p className="mt-1 text-ui tabular-nums text-ink-3">{data.unpaidCount} nota belum lunas pada periode ini</p>
               <p className="mt-4 inline-flex items-center gap-1 border-t border-ink/[0.08] pt-3 text-caption font-bold text-brand-700 [&_svg]:size-3.5">
                 Lihat nota belum lunas
                 <ChevronRight aria-hidden="true" className="transition-transform duration-150 ease-out group-hover:translate-x-0.5" />

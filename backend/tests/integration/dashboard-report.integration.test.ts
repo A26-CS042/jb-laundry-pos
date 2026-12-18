@@ -51,13 +51,13 @@ describe('GET /dashboard/summary', () => {
     assert.equal(r.json.data.cash_in.by_method.CASH.amount, 21000);
     assert.equal(r.json.data.cash_in.by_method.QRIS.amount, 10000);
     assert.equal(r.json.data.cash_in.by_method.BCA_TRANSFER.amount, 0);
-    assert.deepEqual(r.json.data.orders, { count: 2, total_weight_kg: 5, total_billed: 41000, outstanding: 0 });
+    assert.deepEqual(r.json.data.orders, { count: 2, total_weight_kg: 5, total_billed: 41000, outstanding: 0, unpaid_count: 0 });
   });
 
   test('weekly range excludes cancelled orders and reports outstanding', async () => {
     const r = await api('GET', '/dashboard/summary?from=2026-10-05&to=2026-10-11');
     assert.equal(r.json.data.cash_in.total, 41000);
-    assert.deepEqual(r.json.data.orders, { count: 3, total_weight_kg: 5, total_billed: 76000, outstanding: 35000 });
+    assert.deepEqual(r.json.data.orders, { count: 3, total_weight_kg: 5, total_billed: 76000, outstanding: 35000, unpaid_count: 1 });
   });
 
   test('empty range keeps all three methods at 0', async () => {

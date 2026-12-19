@@ -71,9 +71,11 @@ Skema basis data dikelola menggunakan Prisma ORM dan PostgreSQL yang terdiri dar
 | `chat_messages` | Riwayat pesan pelanggan, asisten AI, dan balasan admin per sesi. |
 
 Dokumentasi teknis dan operasional lengkap:
+- Design mockup : [docs/Mockup_JB_Laundry.png](./docs/Mockup_JB_Laundry.png)
 - Relasi tabel & kamus data database: [backend/prisma/ERD.md](./backend/prisma/ERD.md)
 - Kontrak API lengkap: [docs/api-contract.md](./docs/api-contract.md)
 - Panduan Pengguna Ringkas (User Manual): [docs/USER_MANUAL_JB_LAUNDRY.md](./docs/USER_MANUAL_JB_LAUNDRY.md) & [docs/User_Manual_JB_Laundry_A26_CS042.pdf](./docs/User_Manual_JB_Laundry_A26_CS042.pdf)
+- Hasil Pengujian Blackbox: [docs/Pengujian_Blackbox_Frontend_JB_Laundry_A26_CS042.pdf](./docs/Pengujian_Blackbox_Frontend_JB_Laundry_A26_CS042.pdf)
 - Protokol Uji Coba & Lembar Feedback UAT UMKM: [docs/UAT_CHECKLIST_DAN_LEMBAR_FEEDBACK_UMKM.md](./docs/UAT_CHECKLIST_DAN_LEMBAR_FEEDBACK_UMKM.md) & [docs/Lembar_Feedback_UAT_JB_Laundry_A26_CS042.pdf](./docs/Lembar_Feedback_UAT_JB_Laundry_A26_CS042.pdf)
 
 ---

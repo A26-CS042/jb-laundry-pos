@@ -52,16 +52,17 @@ export interface OperationalSummary {
   total_weight_kg: number;
   total_billed: number;
   outstanding: number;
+  unpaid_count?: number;
 }
 
 /**
- * Agregasi operasional order pada rentang [start, end) dalam 2 query paralel
+ * Agregasi operasional order pada rentang [start, end) dalam query paralel
  * agar dapat dipakai bersama oleh rekap kas dasbor dan laporan cetak PDF.
  */
 export const getOperationalSummary = async (start: Date, end: Date): Promise<OperationalSummary> => {
   const ordersInRange = { created_at: { gte: start, lt: end }, order_status: notCancelled };
 
-  const [orderTotals, paidTowardOrders] = await Promise.all([
+  const [orderTotals, paidTowardOrders, unpaidCount] = await Promise.all([
     prisma.order.aggregate({
       where: ordersInRange,
       _count: { _all: true },
@@ -70,6 +71,9 @@ export const getOperationalSummary = async (start: Date, end: Date): Promise<Ope
     prisma.transaction.aggregate({
       where: { order: ordersInRange },
       _sum: { amount: true },
+    }),
+    prisma.order.count({
+      where: { ...ordersInRange, payment_status: 'UNPAID' },
     }),
   ]);
 
@@ -81,6 +85,7 @@ export const getOperationalSummary = async (start: Date, end: Date): Promise<Ope
     total_billed: totalBilled,
     // Piutang dari order periode ini, termasuk yang dicicil setelah periode berakhir.
     outstanding: Math.max(totalBilled - (paidTowardOrders._sum.amount ?? 0), 0),
+    unpaid_count: unpaidCount,
   };
 };
 

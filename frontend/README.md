@@ -23,8 +23,10 @@ Seluruh kode frontend ditulis dengan TypeScript dan dipisahkan berdasarkan tangg
 
 Referensi desain, kontrak API, dan panduan operasional:
 * Pedoman token & gaya desain: [`style.md`](./style.md)
+* Mockup: [`docs/Mockup - JB Laundry.png`](../docs/Mockup_JB_Laundry.png)
 * Kontrak API lengkap: [`docs/api-contract.md`](../docs/api-contract.md)
 * Panduan Pengguna Ringkas: [`docs/USER_MANUAL_JB_LAUNDRY.md`](../docs/USER_MANUAL_JB_LAUNDRY.md)
+* Hasil Pengujian Black Box: [`docs/Pengujian_Blackbox_Frontend_JB_Laundry_A26_CS042.pdf`](../docs/Pengujian_Blackbox_Frontend_JB_Laundry_A26_CS042.pdf)
 
 ---
 

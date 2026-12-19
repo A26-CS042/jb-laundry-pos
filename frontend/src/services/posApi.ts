@@ -1145,7 +1145,7 @@ export async function fetchDashboardSummary(from: string, to: string) {
         transactions: number;
         by_method: Record<'CASH' | 'QRIS' | 'BCA_TRANSFER', { amount: number; transactions: number }>;
       };
-      orders: { count: number; total_weight_kg: number; total_billed: number; outstanding: number };
+      orders: { count: number; total_weight_kg: number; total_billed: number; outstanding: number; unpaid_count?: number };
     }>;
     return res?.data || null;
   } catch {

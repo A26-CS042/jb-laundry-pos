@@ -496,12 +496,12 @@ Default: hari ini. Rekap kas masuk per metode (ketiga metode selalu ada) dan rin
         "BCA_TRANSFER": { "amount": 0, "transactions": 0 }
       }
     },
-    "orders": { "count": 2, "total_weight_kg": 5, "total_billed": 41000, "outstanding": 0 }
+    "orders": { "count": 2, "total_weight_kg": 5, "total_billed": 41000, "outstanding": 0, "unpaid_count": 0 }
   }
 }
 ```
 
-`outstanding` = sisa tagihan order periode ini (termasuk pembayaran yang masuk setelah periode).
+`outstanding` = sisa tagihan order periode ini (termasuk pembayaran yang masuk setelah periode); `unpaid_count` = jumlah nota non-batal pada periode terpilih yang masih berstatus `UNPAID`.
 
 #### `GET /dashboard/revenue-trend?from&to&granularity`
 
